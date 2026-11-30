@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -89,10 +90,20 @@ func WithDatabase(dsn, database string) (string, error) {
 	u.Path = "/" + database
 	// pgx lets dbname/database query parameters override the path, so a
 	// retained one would point the tests back at the original database.
-	q := u.Query()
-	q.Del("dbname")
-	q.Del("database")
-	u.RawQuery = q.Encode()
+	// Filter the raw pairs instead of round-tripping through url.Values:
+	// pgx reads '+' in values literally, so re-encoding a space as '+'
+	// would change passwords and other parameters.
+	var kept []string
+	for pair := range strings.SplitSeq(u.RawQuery, "&") {
+		rawKey, _, _ := strings.Cut(pair, "=")
+		if key, err := url.PathUnescape(rawKey); err == nil && (key == "dbname" || key == "database") {
+			continue
+		}
+		if pair != "" {
+			kept = append(kept, pair)
+		}
+	}
+	u.RawQuery = strings.Join(kept, "&")
 	return u.String(), nil
 }
 
