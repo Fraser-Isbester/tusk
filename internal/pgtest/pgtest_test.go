@@ -13,7 +13,10 @@ func TestWithDatabaseOverridesQueryParams(t *testing.T) {
 		"postgres://u:p@localhost:5432/dev?sslmode=disable",
 		"postgres://u:p@localhost:5432/postgres?dbname=dev&sslmode=disable",
 		"postgresql://u:p@localhost/?database=dev",
-		"postgres://u:p@localhost/?db%6Eame=dev", // pgx percent-decodes keys
+		"postgres://u:p@localhost/?db%6Eame=dev",                     // pgx percent-decodes keys
+		"postgres://u@localhost/dev?application_name=a#b&dbname=dev", // '#' is data to pgx
+		"postgres://u:p?w@localhost/dev?dbname=dev",                  // '?' in userinfo
+		"postgres://u@localhost/dev?",
 	} {
 		got, err := WithDatabase(dsn, "tusk_test_x")
 		if err != nil {
@@ -38,6 +41,7 @@ func TestWithDatabasePreservesQueryValues(t *testing.T) {
 		"postgres://u@localhost/dev?password=a+b",
 		"postgres://u@localhost/dev?password=a%2Bb&dbname=dev",
 		"postgres://u@localhost/dev?application_name=a%26b%20c",
+		"postgres://u@localhost/dev?application_name=a#b%20c",
 	} {
 		want, err := pgx.ParseConfig(dsn)
 		if err != nil {

@@ -12,7 +12,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"net/url"
 	"os"
 	"strings"
 
@@ -81,30 +80,33 @@ func (t *TempDB) Drop(ctx context.Context) error {
 	return err
 }
 
-// WithDatabase rewrites the database in a URL-form DSN.
+// WithDatabase retargets a URL-form DSN at database by appending a dbname
+// query parameter: pgx lets the query override the path, and the last
+// occurrence of a key wins. Appending, rather than parsing and re-encoding
+// with net/url, leaves every other byte as pgx would read it ('+' and '#'
+// are literal data to pgx, but not to net/url). database must not need
+// percent-encoding; UniqueName's output never does.
 func WithDatabase(dsn, database string) (string, error) {
-	u, err := url.Parse(dsn)
-	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+	rest, ok := strings.CutPrefix(dsn, "postgres://")
+	if !ok {
+		rest, ok = strings.CutPrefix(dsn, "postgresql://")
+	}
+	if !ok {
 		return "", fmt.Errorf("%s must be a postgres:// URL", EnvDSN)
 	}
-	u.Path = "/" + database
-	// pgx lets dbname/database query parameters override the path, so a
-	// retained one would point the tests back at the original database.
-	// Filter the raw pairs instead of round-tripping through url.Values:
-	// pgx reads '+' in values literally, so re-encoding a space as '+'
-	// would change passwords and other parameters.
-	var kept []string
-	for pair := range strings.SplitSeq(u.RawQuery, "&") {
-		rawKey, _, _ := strings.Cut(pair, "=")
-		if key, err := url.PathUnescape(rawKey); err == nil && (key == "dbname" || key == "database") {
-			continue
-		}
-		if pair != "" {
-			kept = append(kept, pair)
+	// Like pgx, treat an '@' before the first '/' as the end of userinfo, so
+	// a '?' in a password doesn't count as the start of the query.
+	if i := strings.IndexAny(rest, "@/"); i >= 0 && rest[i] == '@' {
+		rest = rest[i+1:]
+	}
+	sep := "?"
+	if i := strings.IndexByte(rest, '?'); i >= 0 {
+		sep = "&"
+		if q := rest[i+1:]; q == "" || strings.HasSuffix(q, "&") {
+			sep = ""
 		}
 	}
-	u.RawQuery = strings.Join(kept, "&")
-	return u.String(), nil
+	return dsn + sep + "dbname=" + database, nil
 }
 
 // Client opens a dedicated connection that plays the role of an application
