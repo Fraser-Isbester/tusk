@@ -2,7 +2,7 @@
 
 ## Project
 
-Tusk is a k9s-style terminal UI for PostgreSQL monitoring, written in Go. It connects to live Postgres instances and provides real-time views of queries, transactions, sessions, locks, tables, indexes, slow statements (`pg_stat_statements`), databases, and roles. It includes a CEL-based rules engine for policy enforcement with a copilot-style manual action system.
+Tusk is a k9s-style terminal UI for PostgreSQL monitoring, written in Go. It connects to live Postgres instances and provides real-time views of queries, transactions, sessions, locks, tables, indexes, slow statements (`pg_stat_statements`), databases, roles, and replication. It includes a CEL-based rules engine for policy enforcement with a copilot-style manual action system.
 
 ## Architecture
 
@@ -52,6 +52,15 @@ scripts/                   Load testing and seed data
 - Global single-letter keys must not fire while a text input has focus (`App.textInputFocused`)
 - Query identity: `(PID, BackendStart)` for sessions, `(PID, XactStart)` for transactions
 - SQL formatting is display-only via `formatSQL()` before `highlightSQL()`
+
+## Replication view
+
+`:replication` (aliases `repl`, `wal`) is `views.Replication`, fed by `db.GetReplication` -> `*db.ReplicationStatus` (`InRecovery`, `Replicas`, `Slots`, and `Standby` only when in recovery). It polls every 5s. Each kind of row has a `views.pane` (a bordered table plus a footer of notes) stacked by a `views.paneStack`: `standby` (only on a standby), `replicas` (a primary's standbys, or a standby's cascaded ones) and `slots`. The page is the stack's `Primitive()` (`App.registerViews` uses `pagePrimitive`); `Table()` returns the pane with the cursor, and Tab / Shift-Tab move between panes. Row keys are `replica/<pid>`, `slot/<name>` and `standby`; selection is restored by key (`reselectKey`) within each pane. The pane/stack types are shared: a view with several kinds of rows should use them instead of one table with section rows (title and note rows widen the first column). Rules that matter when changing it:
+
+- WAL lag is measured against `pg_current_wal_lsn()` on a primary and `pg_last_wal_receive_lsn()` on a standby (the former errors during recovery); the role comes from `pg_is_in_recovery()`, read in the same statement as `server_version_num` on every fetch (a pool outlives a pg_upgrade). Slot columns that only exist from Postgres 17 (`inactive_since`, `invalidation_reason`) are selected only when `server_version_num >= 170000`; everything else is the same on 14-18.
+- NULL is not zero: lags are `*int64` / `*time.Duration`, nil renders `-`. A walsender whose `state` is NULL is `Hidden` (the role lacks `pg_read_all_stats`) and renders as `hidden` with the privilege hint. No walsenders and no slots on a primary is the "No replication configured" state, distinct from a failed fetch.
+- `db.GetReplicationSlots` returns the slot list alone, sorted by retained WAL, for views that only need slots.
+- Integration specs create physical slots (`pg_create_physical_replication_slot`) and drop them afterwards; they skip, never fail, when the server forbids it. A standby spec needs `TUSK_TEST_STANDBY_DSN` and skips without it. A replication-protocol connection (`replication=true`) is a walsender from connect and stands in for a standby.
 
 ## Blocking view
 

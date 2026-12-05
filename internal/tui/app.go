@@ -165,7 +165,7 @@ func (a *App) buildLayout() {
 		SetTextAlign(tview.AlignLeft)
 	a.header.SetBackgroundColor(tcell.ColorDefault)
 
-	a.viewOrder = []string{"queries", "transactions", "sessions", "tables", "locks", "blocking", "indexes", "slow", "databases", "roles", "rules", "violations"}
+	a.viewOrder = []string{"queries", "transactions", "sessions", "tables", "locks", "blocking", "indexes", "slow", "databases", "roles", "replication", "rules", "violations"}
 
 	a.tabBar = tview.NewTextView().
 		SetDynamicColors(true).
@@ -247,12 +247,24 @@ func (a *App) registerViews() {
 	rv := views.NewRolesView(a.db, a.refresher)
 	rv.SetHealth(a.health)
 	a.viewMap["roles"] = rv
+	rpv := views.NewReplicationView(a.db, a.refresher)
+	rpv.SetHealth(a.health)
+	a.viewMap["replication"] = rpv
 	a.viewMap["rules"] = views.NewRulesView(a.engine, a.refresher)
 	a.viewMap["violations"] = views.NewViolationsView(a.engine, a.refresher)
 
 	for name, v := range a.viewMap {
-		a.pages.AddPage(name, v.Table(), true, false)
+		a.pages.AddPage(name, pagePrimitive(v), true, false)
 	}
+}
+
+// pagePrimitive is what a view puts on its page: its table, or, for a view
+// made of several panes, all of them. Table still names the pane with focus.
+func pagePrimitive(v View) tview.Primitive {
+	if p, ok := v.(interface{ Primitive() tview.Primitive }); ok {
+		return p.Primitive()
+	}
+	return v.Table()
 }
 
 func (a *App) switchView(name string) {
@@ -1072,6 +1084,7 @@ func helpLines() []string {
 		fmt.Sprintf("    %s:db%s    %sDatabases, with sizes (also :databases)%s", k, r, d, r),
 		fmt.Sprintf("    %s:blocking%s %sTree of root blockers and who waits behind them (also :tree, :blockers)%s", k, r, d, r),
 		fmt.Sprintf("    %s:roles%s %sRoles and their privileges%s", k, r, d, r),
+		fmt.Sprintf("    %s:repl%s  %sReplication: standbys, slots, lag, retained WAL (also :replication, :wal)%s", k, r, d, r),
 		fmt.Sprintf("    %s/%s      %sFilter rows%s", k, r, d, r),
 		fmt.Sprintf("    %s?%s      %sThis help (h also works)%s", k, r, d, r),
 		fmt.Sprintf("    %sq%s      %sQuit%s", k, r, d, r),
@@ -1086,6 +1099,10 @@ func helpLines() []string {
 		"",
 		h + "  Slow / Databases / Roles Views" + r,
 		fmt.Sprintf("    %sEnter%s  %sSlow: full statement. Databases, Roles: that database's or role's queries%s", k, r, d, r),
+		"",
+		h + "  Replication View" + r,
+		fmt.Sprintf("    %sPrimary%s  %sone row per standby, then slots sorted by retained WAL; inactive slots are highlighted%s", k, r, d, r),
+		fmt.Sprintf("    %sStandby%s  %sreceiver status, received vs replayed WAL, replay delay and pause state%s", k, r, d, r),
 		"",
 		h + "  Blocking View" + r,
 		fmt.Sprintf("    %sEnter%s  %sRoot: its transaction or query. Waiter: the lock holding it up%s", k, r, d, r),
