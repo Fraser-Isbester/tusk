@@ -500,6 +500,10 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 	return e.execute(context.Background(), rule, v.Target, id)
 }
 
+// Violation returns a copy of the violation with the given id (see
+// Violation.ID), as ManualAction would see it.
+func (e *Engine) Violation(id uint64) (Violation, bool) { return e.violations.get(id) }
+
 // RecentViolations returns violation history within TTL, newest first.
 func (e *Engine) RecentViolations() []Violation {
 	return e.violations.Recent()

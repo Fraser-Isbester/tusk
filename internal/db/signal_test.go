@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -194,3 +196,13 @@ var _ = Describe("signal call sites", func() {
 func cancelPID(d *db.DB, pid int) {
 	_, _ = d.Pool().Exec(context.Background(), "SELECT pg_cancel_backend($1)", pid)
 }
+
+var _ = Describe("IsInsufficientPrivilege", func() {
+	It("goes by SQLSTATE 42501, wrapped or not, and never by message text", func() {
+		Expect(db.IsInsufficientPrivilege(&pgconn.PgError{Code: "42501"})).To(BeTrue())
+		Expect(db.IsInsufficientPrivilege(fmt.Errorf("pg_cancel_backend for pid 1: %w", &pgconn.PgError{Code: "42501", Message: "anything"}))).To(BeTrue())
+		Expect(db.IsInsufficientPrivilege(&pgconn.PgError{Code: "57014", Message: "insufficient privilege"})).To(BeFalse())
+		Expect(db.IsInsufficientPrivilege(errors.New("insufficient_privilege 42501"))).To(BeFalse())
+		Expect(db.IsInsufficientPrivilege(nil)).To(BeFalse())
+	})
+})
