@@ -117,6 +117,7 @@ func (v *Queries) ItemCount() int {
 
 // Start subscribes to the shared snapshot stream.
 func (v *Queries) Start(app *tview.Application) {
+	v.Stop() // a second Start must not orphan the first subscription
 	snaps, unsubscribe := v.poller.Subscribe()
 	done := make(chan struct{})
 	v.done = done

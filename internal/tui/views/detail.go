@@ -253,6 +253,21 @@ func renderTwoColumns(b *strings.Builder, left, right []kv) {
 	}
 }
 
+// DetailView is a detail page: a split-pane layout plus a way to stop its
+// background refresh. Stop is safe to call repeatedly and on views that never
+// started a refresh.
+type DetailView struct {
+	*tview.Flex
+	stop func()
+}
+
+// Stop ends the page's background refresh, if any.
+func (d *DetailView) Stop() {
+	if d.stop != nil {
+		d.stop()
+	}
+}
+
 // Navigator is a callback for pushing detail pages onto the app's view stack.
 type Navigator func(name string, detail tview.Primitive)
 
@@ -304,7 +319,7 @@ func setupPaneNav(layout *tview.Flex, panes []borderedPrimitive, app *tview.Appl
 // ---------------------------------------------------------------------------
 
 // NewQueryDetailView creates a split-pane detail view for a query.
-func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *tview.Flex {
+func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	query := newTextPane("Query")
 	activityTable := newTablePane("Activity")
@@ -336,7 +351,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, hist
 
 	if q.State == "completed" {
 		setupPaneNav(layout, []borderedPrimitive{info, query, activityTable}, app, nil)
-		return layout
+		return &DetailView{Flex: layout}
 	}
 
 	pid := q.PID
@@ -391,6 +406,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, hist
 					}
 					renderAll(q)
 				})
+				poller.Refresh()
 			}()
 			return nil
 		case 't':
@@ -404,6 +420,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, hist
 					}
 					renderAll(q)
 				})
+				poller.Refresh()
 			}()
 			return nil
 		case 'q':
@@ -415,7 +432,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, hist
 		return evt
 	})
 
-	return layout
+	return &DetailView{Flex: layout, stop: stopRefresh}
 }
 
 func renderQueryInfo(tv *tview.TextView, q db.Query, statusMsg string) {
@@ -508,7 +525,7 @@ func newTablePane(title string) *tview.Table {
 
 // NewTransactionDetailView creates a split-pane detail view for a transaction.
 // The main pane shows all queries executed in this transaction (from history).
-func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *tview.Flex {
+func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	queriesTable := newTablePane("Queries")
 	activityTable := newTablePane("Activity")
@@ -600,6 +617,7 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.
 		case 't':
 			go func() {
 				_ = dbConn.TerminateBackend(context.Background(), pid)
+				poller.Refresh()
 			}()
 			return nil
 		case 'q':
@@ -611,7 +629,7 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.
 		return evt
 	})
 
-	return layout
+	return &DetailView{Flex: layout, stop: stopRefresh}
 }
 
 func renderTxnInfo(tv *tview.TextView, t db.Transaction) {
@@ -850,6 +868,7 @@ func handleActivitySelect(row int, items map[int]activityItem, pid int, table *t
 		}
 		go func() {
 			result := engine.ManualAction(item.ruleName, item.targetPID)
+			poller.Refresh()
 			// Re-render the activity table to show the new events
 			app.QueueUpdateDraw(func() {
 				renderActivityTable(table, pid, poller, engine)
@@ -864,7 +883,7 @@ func handleActivitySelect(row int, items map[int]activityItem, pid int, table *t
 // ---------------------------------------------------------------------------
 
 // NewLockDetailView creates a split-pane detail view for a lock.
-func NewLockDetailView(l db.Lock, dbConn *db.DB) *tview.Flex {
+func NewLockDetailView(l db.Lock, dbConn *db.DB, poller *snapshot.Poller) *tview.Flex {
 	meta := newTextPane("Lock Info")
 	blocked := newTextPane(fmt.Sprintf("Blocked (PID %d)", l.BlockedPID))
 	blocker := newTextPane(fmt.Sprintf("Blocker (PID %d)", l.BlockingPID))
@@ -903,6 +922,7 @@ func NewLockDetailView(l db.Lock, dbConn *db.DB) *tview.Flex {
 		if evt.Rune() == 't' {
 			go func() {
 				_ = dbConn.TerminateBackend(context.Background(), l.BlockingPID)
+				poller.Refresh()
 			}()
 			return nil
 		}

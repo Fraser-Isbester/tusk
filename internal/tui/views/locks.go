@@ -52,6 +52,7 @@ func (v *Locks) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v
 
 // Start subscribes to the shared snapshot stream.
 func (v *Locks) Start(app *tview.Application) {
+	v.Stop() // a second Start must not orphan the first subscription
 	snaps, unsubscribe := v.poller.Subscribe()
 	done := make(chan struct{})
 	v.done = done
@@ -187,5 +188,6 @@ func (v *Locks) terminateBlocker() {
 	go func() {
 		ctx := context.Background()
 		_ = v.db.TerminateBackend(ctx, pid)
+		v.poller.Refresh()
 	}()
 }
