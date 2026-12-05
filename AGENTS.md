@@ -18,6 +18,7 @@ internal/tui/theme/        Color palette and styles
 internal/tui/views/        Individual view implementations (queries, transactions, etc.)
 internal/tui/refresh/      Shared pause/interval source (Refresher) and the pausable snapshot Display
 internal/health/           Fetch health Tracker (Report/Status) and error Classify; drives the status-bar indicator and view stale marks
+internal/sqlscan/          Lexical SQL scanner: statement boundaries, $n placeholders, clean ends; no deps
 internal/clipboard/        Clipboard interface, OSC 52 encoder, native tools, mode selection; no UI deps
 scripts/                   Load testing and seed data
 ```
@@ -62,6 +63,19 @@ scripts/                   Load testing and seed data
 - `Copy` blocks, so `App.copyText` runs it in a goroutine and reports through `App.post` (`QueueUpdateDraw`). The OSC 52 writer is `App.writeTerminal`: it `QueueUpdate`s the write to `/dev/tty` onto the event loop, the goroutine that tcell draws on, so the sequence never interleaves with a frame. It is deliberately not `tcell.Screen.SetClipboard`, which silently does nothing unless tcell's terminfo entry for `$TERM` is XTermLike (false for `screen`, `linux`, most tmux setups). Never write to stdout or the tty from another goroutine.
 - Every `Clipboard` sanitizes its text (`clipboard.Sanitize`: ESC, BEL, C0/C1 controls, CR, bidi overrides). OSC 52 payloads over `MaxOSC52Base64` are cut on a rune boundary with a visible notice and `Copy` returns `*clipboard.TruncatedError` (the copy happened; show a warning).
 - Status messages go through `App.flashStatus`: they replace the key hints for 4s and the status clock repaints the hints once (`flashExpired`). Specs inject `App.now`, `App.tty`, `App.post` and `WithClipboard(fake)`; run the app on a `tcell.SimulationScreen` and touch widgets only through `QueueUpdate`.
+
+## EXPLAIN (`e`)
+
+`e` is a global key (`App.explainSelected`, `internal/tui/explain.go`): it asks the active list view, or the front detail page, for a `views.ExplainTarget` through `views.Explainable`, and opens the `explain-detail` page (`views.NewExplainView`). Where nothing is `Explainable` it returns the event, so the Rules view's `e` (edit) still works. `Queries`, `Transactions`, `SlowQueries` and `*views.DetailView` (`DetailView.explain`, set by the query, transaction and slow-query detail constructors) implement it. The page fetches in a goroutine and renders through `QueueUpdateDraw`; `Stop` cancels the fetch. `*db.DB` is the default `views.Explainer`; specs use `WithExplainer(fake)`.
+
+The statement is untrusted (it comes from `pg_stat_activity` / `pg_stat_statements`). `db.(*DB).Explain` has six independent layers, documented in the comment at the top of `internal/db/explain.go`; do not remove one because another exists, and do not add a way to pass options through:
+
+1. `db.PlanExplain` refuses empty, hidden, other-database, truncated (`track_activity_query_size`), multi-statement (`sqlscan`) and non-plannable text without a round trip. Placeholders are found by `sqlscan`, never a regex.
+2. `explainPrefix` is a fixed option allowlist by server version (no ANALYZE; `GENERIC_PLAN` from 16).
+3. The extended protocol (`ExecParams`), which rejects several commands at Parse. `Conn.Exec` with no arguments uses the simple protocol: never send the statement through it. The one exception, `GENERIC_PLAN`, is Parsed with `Prepare` first (a bound value, even NULL, turns it into a custom plan).
+4. `BEGIN READ ONLY` and `ROLLBACK` (`beginPlanning` / `rollback`), 5. `SET LOCAL statement_timeout` / `lock_timeout`, 6. a dedicated pool connection.
+
+Errors are classified with `health.ClassifyPlan` (SQLSTATE only). Specs: `sqlscan_test.go`, `db/explain_test.go` (refusals, options per version), `db/explain_integration_test.go` (the whole stack against a server: injection, DML untouched, lock and statement timeouts, real truncation), `db/explain_layers_integration_test.go` (each layer alone, package `db`), `tui/app_explain_test.go`, `views/explain_test.go`. Residual risk (planning takes locks and evaluates immutable functions) is stated in the README and the page footer; keep them in step.
 
 ## Replication view
 
