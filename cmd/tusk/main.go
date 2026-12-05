@@ -13,6 +13,7 @@ import (
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/tui"
+	"github.com/fraser-isbester/tusk/internal/version"
 )
 
 // session is a validated, live connection plus everything the TUI needs to
@@ -31,10 +32,11 @@ func main() {
 	var profileFlag string
 
 	rootCmd := &cobra.Command{
-		Use:   "tusk [connection-string]",
-		Short: "Tusk — a terminal UI for PostgreSQL administration",
-		Long:  "A k9s-style terminal UI for real-time PostgreSQL management.",
-		Args:  cobra.MaximumNArgs(1),
+		Use:     "tusk [connection-string]",
+		Version: version.String(),
+		Short:   "Tusk — a terminal UI for PostgreSQL administration",
+		Long:    "A k9s-style terminal UI for real-time PostgreSQL management.",
+		Args:    cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			cfg, err := config.Load()
 			if err != nil {
@@ -88,6 +90,7 @@ func main() {
 		},
 	}
 
+	rootCmd.SetVersionTemplate("tusk {{.Version}}\n")
 	rootCmd.Flags().StringVarP(&profileFlag, "profile", "P", "", "connection profile name from config file")
 
 	if err := rootCmd.Execute(); err != nil {

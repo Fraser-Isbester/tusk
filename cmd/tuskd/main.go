@@ -19,6 +19,7 @@ import (
 	"github.com/fraser-isbester/tusk/internal/connect"
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
+	"github.com/fraser-isbester/tusk/internal/version"
 )
 
 func main() {
@@ -26,9 +27,10 @@ func main() {
 	var intervalFlag time.Duration
 
 	rootCmd := &cobra.Command{
-		Use:   "tuskd",
-		Short: "Tusk daemon — continuously monitors PostgreSQL and enforces rules",
-		Long:  "A lightweight daemon that polls PostgreSQL and evaluates rules without any TUI dependencies.",
+		Use:     "tuskd",
+		Version: version.String(),
+		Short:   "Tusk daemon — continuously monitors PostgreSQL and enforces rules",
+		Long:    "A lightweight daemon that polls PostgreSQL and evaluates rules without any TUI dependencies.",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if intervalFlag <= 0 {
 				return fmt.Errorf("interval must be positive, got %s", intervalFlag)
@@ -74,7 +76,7 @@ func main() {
 
 			engine := rules.NewEngine(compiled, database, 5*time.Minute, 1000)
 
-			log.Printf("tuskd: profile=%s rules=%d interval=%s", profileName, engine.RuleCount(), intervalFlag)
+			log.Printf("tuskd %s: profile=%s rules=%d interval=%s", version.String(), profileName, engine.RuleCount(), intervalFlag)
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
@@ -82,6 +84,7 @@ func main() {
 		},
 	}
 
+	rootCmd.SetVersionTemplate("tuskd {{.Version}}\n")
 	rootCmd.Flags().StringVarP(&profileFlag, "profile", "P", "", "connection profile name from config file")
 	rootCmd.Flags().DurationVarP(&intervalFlag, "interval", "i", 2*time.Second, "polling interval")
 
