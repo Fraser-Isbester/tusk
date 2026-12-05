@@ -25,6 +25,7 @@ type session struct {
 	refresh     time.Duration // the profile's refresh_interval; 0 when unset
 	connUser    string
 	readonly    bool
+	clipboard   string // the profile's raw clipboard setting; "" falls back to the top-level one
 	ruleConfigs []rules.RuleConfig
 }
 
@@ -64,6 +65,7 @@ func main() {
 					refresh:     res.Profile.RefreshInterval,
 					connUser:    res.Profile.User,
 					readonly:    res.Profile.Readonly,
+					clipboard:   res.Profile.Clipboard,
 					ruleConfigs: res.Profile.Rules,
 				}
 			}
@@ -92,8 +94,13 @@ func main() {
 				return fmt.Errorf("profile %q: %w", sess.profileName, err)
 			}
 
+			clipMode, err := config.ResolveClipboard(cfg, sess.clipboard)
+			if err != nil {
+				return fmt.Errorf("profile %q: %w", sess.profileName, err)
+			}
+
 			app := tui.NewApp(sess.db, cfg, sess.profileName, sess.color, sess.connUser, sess.readonly, engine,
-				tui.WithRefreshInterval(refresh))
+				tui.WithRefreshInterval(refresh), tui.WithClipboardMode(clipMode))
 			if err := app.Run(); err != nil {
 				return fmt.Errorf("running tusk: %w", err)
 			}
@@ -159,6 +166,7 @@ func connectProfile(profile config.Profile, name string) (*session, string) {
 		refresh:     profile.RefreshInterval,
 		connUser:    profile.User,
 		readonly:    profile.Readonly,
+		clipboard:   profile.Clipboard,
 		ruleConfigs: profile.Rules,
 	}, ""
 }

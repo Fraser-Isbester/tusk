@@ -12,6 +12,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/blocking"
+	"github.com/fraser-isbester/tusk/internal/clipboard"
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/health"
@@ -89,6 +90,18 @@ type App struct {
 
 	engine *rules.Engine
 
+	// Clipboard (see copy.go). clip is chosen at startup; tty writes OSC 52
+	// sequences and post runs a function on the event loop, both replaceable
+	// by specs. flash is the status-bar message shown in place of the hints.
+	clip     clipboard.Clipboard
+	clipSel  clipboard.Selection
+	clipMode clipboard.Mode
+	tty      func(seq string) error
+	post     func(func())
+	now      func() time.Time
+	flashMu  sync.Mutex
+	flash    flash
+
 	connUser string
 
 	promptActive bool
@@ -102,6 +115,19 @@ type Option func(*options)
 
 type options struct {
 	refreshInterval time.Duration
+	clipMode        clipboard.Mode
+	clip            clipboard.Clipboard
+}
+
+// WithClipboardMode picks the clipboard mechanism (the `clipboard:` setting).
+// The default is clipboard.Auto.
+func WithClipboardMode(m clipboard.Mode) Option {
+	return func(o *options) { o.clipMode = m }
+}
+
+// WithClipboard replaces the clipboard outright, for specs.
+func WithClipboard(c clipboard.Clipboard) Option {
+	return func(o *options) { o.clip = c }
 }
 
 // WithRefreshInterval sets how often the snapshot poller, the fast views and
@@ -141,6 +167,19 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		refresher:    refresher,
 		display:      refresh.NewDisplay(poller, refresher),
 		health:       tracker,
+		tty:          clipboard.DevTTY(),
+		now:          time.Now,
+	}
+	a.post = func(f func()) { a.app.QueueUpdateDraw(f) }
+	a.clipMode = o.clipMode
+	if a.clipMode == "" {
+		a.clipMode = clipboard.Auto
+	}
+	if o.clip != nil {
+		a.clip = o.clip
+	} else {
+		a.clipSel = clipboard.Select(a.clipMode, clipboard.OSEnv(), a.writeTerminal)
+		a.clip = a.clipSel.Clipboard
 	}
 
 	if c, err := theme.ParseColor(profileColor); err != nil {
@@ -356,6 +395,12 @@ func (a *App) setupKeys() {
 				return nil
 			case 'r':
 				a.refresher.Refresh()
+				return nil
+			case 'y':
+				a.copySelected(false)
+				return nil
+			case 'Y':
+				a.copySelected(true)
 				return nil
 			case 'q':
 				a.app.Stop()
@@ -768,6 +813,9 @@ func (a *App) updateStatus() {
 		pauseLabel = "resume"
 	}
 	hints := []hint{{":", "cmd"}, {"/", "filter"}, {"?", "help"}, {"p", pauseLabel}, {"r", "refresh"}}
+	if a.clipMode != clipboard.Off {
+		hints = append(hints, hint{"y", "copy"})
+	}
 	switch a.activeView {
 	case "queries", "transactions":
 		hints = append(hints, hint{"c", "cancel"}, hint{"t", "terminate"})
@@ -794,7 +842,13 @@ func (a *App) updateStatus() {
 		badges = " " + b
 	}
 	badges += " " + a.healthBadge(a.health.Status(), time.Now())
-	a.status.SetText(fmt.Sprintf(" %s%s          %s", pill, badges, strings.Join(parts, " ")))
+	right := strings.Join(parts, " ")
+	if f, ok := a.activeFlash(); ok {
+		// A message replaces the hints until it expires (the status clock
+		// repaints them); it is plain text, never parsed as tags.
+		right = fmt.Sprintf("[%s]%s[-]", f.color, tview.Escape(f.msg))
+	}
+	a.status.SetText(fmt.Sprintf(" %s%s          %s", pill, badges, right))
 }
 
 // startServerInfoPoller refreshes the header and tab bar on the shared
@@ -1106,6 +1160,10 @@ func helpLines() []string {
 		h + "  Refresh" + r,
 		fmt.Sprintf("    %sp%s      %sPause / resume the display (rules keep running)%s", k, r, d, r),
 		fmt.Sprintf("    %sr%s      %sRefresh once, even while paused%s", k, r, d, r),
+		"",
+		h + "  Copy" + r,
+		fmt.Sprintf("    %sy%s      %sCopy the SQL (query, statement, transaction) or the row%s", k, r, d, r),
+		fmt.Sprintf("    %sY%s      %sCopy the whole row or page as Key: value lines%s", k, r, d, r),
 		"",
 		h + "  Query / Transaction Views" + r,
 		fmt.Sprintf("    %sc%s      %sCancel query (pg_cancel_backend)%s", k, r, d, r),
@@ -1549,7 +1607,8 @@ func (a *App) startStatusClock(ctx context.Context) {
 			select {
 			case <-t.C:
 				badge := a.healthBadge(a.health.Status(), time.Now())
-				if a.refresher.Paused() || badge != lastBadge {
+				expired := a.flashExpired()
+				if a.refresher.Paused() || badge != lastBadge || expired {
 					lastBadge = badge
 					a.app.QueueUpdateDraw(func() {
 						a.updateStatus()
