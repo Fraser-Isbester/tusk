@@ -116,7 +116,7 @@ func (a *App) showPicker(page, title string, rows []pickerRow, choose func(name 
 	table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetTitle(title+"— Enter switches, Esc closes ").
 		SetTitleColor(theme.ColorLogo).SetBorderPadding(0, 0, 1, 1)
 
-	width := len(title) + 30
+	width := len(title) + 45
 	current := 0
 	for i, r := range rows {
 		mark := " "

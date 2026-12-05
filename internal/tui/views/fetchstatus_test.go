@@ -16,6 +16,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/db/dbtest"
 	"github.com/fraser-isbester/tusk/internal/snapshot"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh/refreshtest"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
@@ -84,7 +85,7 @@ var _ = Describe("fetch failure display", func() {
 	BeforeEach(func() {
 		rec = &recorder{}
 		rows, err = nil, nil
-		v = NewTablesView(nil, nil)
+		v = NewTablesView(&dbtest.Fake{}, nil)
 		v.SetHealth(rec)
 		v.fetch = func(context.Context) ([]db.TableInfo, error) { return rows, err }
 	})
@@ -221,7 +222,7 @@ var _ = Describe("fetch failure display", func() {
 // The same marks come from the shared snapshot for the feed-driven views.
 var _ = Describe("snapshot view failure display", func() {
 	It("Queries keeps rows, marks them stale, and recovers", func() {
-		v := NewQueriesView(nil, nil)
+		v := NewQueriesView(&dbtest.Fake{}, nil)
 		good := snapshot.Snapshot{At: time.Now(), Queries: []db.Query{activeQuery(1, "app"), activeQuery(2, "app")}}
 
 		v.update(good)
@@ -241,7 +242,7 @@ var _ = Describe("snapshot view failure display", func() {
 	})
 
 	It("Locks and Transactions fail independently of Queries", func() {
-		q, l, t := NewQueriesView(nil, nil), NewLocksView(nil, nil), NewTransactionsView(nil, nil)
+		q, l, t := NewQueriesView(&dbtest.Fake{}, nil), NewLocksView(&dbtest.Fake{}, nil), NewTransactionsView(&dbtest.Fake{}, nil)
 		snap := snapshot.Snapshot{
 			At:         time.Now(),
 			LocksErr:   &pgconn.PgError{Code: "42501"},
@@ -269,7 +270,7 @@ var _ = Describe("snapshot view failure display", func() {
 var _ = Describe("Tables refresh loop under failure", func() {
 	It("goes stale on a failing tick and recovers on the next good one", func() {
 		r, _ := refreshtest.New(2 * time.Second)
-		v := NewTablesView(nil, r)
+		v := NewTablesView(&dbtest.Fake{}, r)
 
 		var mu sync.Mutex
 		rows, err := tbl("users"), error(nil)

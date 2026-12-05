@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/db/dbtest"
 	"github.com/fraser-isbester/tusk/internal/snapshot"
 )
 
@@ -26,7 +27,7 @@ var _ = Describe("Queries.update", func() {
 	var v *Queries
 
 	BeforeEach(func() {
-		v = NewQueriesView(nil, nil)
+		v = NewQueriesView(&dbtest.Fake{}, nil)
 	})
 
 	It("moves queries that disappeared into completed, marked as such", func() {
