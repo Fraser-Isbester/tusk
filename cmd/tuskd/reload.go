@@ -56,8 +56,9 @@ type reloader struct {
 	load        func() (*config.Config, error)
 	profile     string // resolved at startup; never re-derived from default_profile
 	engine      ruleStore
-	reopenAudit func() error // nil when there is nothing to reopen
-	conn        connSettings // connection settings the daemon started with
+	reopenAudit func() error   // nil when there is nothing to reopen
+	conn        connSettings   // connection settings the daemon started with
+	obs         reloadObserver // nil when metrics are off
 
 	mu sync.Mutex
 }
@@ -79,9 +80,15 @@ func (r *reloader) Reload() error {
 		}
 	}
 
-	if err := r.reloadRules(); err != nil {
+	err := r.reloadRules()
+	if err != nil {
 		slog.Error("reload: keeping previous rules", "err", err)
 		errs = append(errs, err)
+	}
+	// Only the rules reload counts as a config reload; an audit reopen
+	// failure is reported through the audit write error counter instead.
+	if r.obs != nil {
+		r.obs.ObserveReload(err, r.engine.Rules())
 	}
 	return errors.Join(errs...)
 }
