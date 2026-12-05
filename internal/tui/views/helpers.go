@@ -12,6 +12,11 @@ import (
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
+// ReadOnlyMessage is shown instead of attempting a cancel or terminate when the
+// profile is read-only. The db layer refuses the signal regardless; this is
+// what the user sees.
+const ReadOnlyMessage = "profile is read-only: cancel and terminate are disabled"
+
 // formatSize converts bytes to a human-readable string (B, KB, MB, GB, TB).
 func formatSize(bytes int64) string {
 	const (

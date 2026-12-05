@@ -90,7 +90,7 @@ WantedBy=multi-user.target
 
 ## Configuration
 
-`~/.config/tusk/config.yaml`
+`~/.config/tusk/config.yaml`. The file is read strictly: an unknown key is a load error that names the key, its line and the profile (with a "did you mean" hint), so a typo such as `read_only: true` cannot silently leave a profile writable. Older configs with keys tusk never read now need those keys removed.
 
 ```yaml
 default_profile: dev
@@ -138,9 +138,28 @@ profiles:
 | `action` | `terminate`, `cancel`, or `log` |
 | `cooldown` | Minimum interval between action firings per target (backend, plus transaction or query) |
 | `dry_run` | Record violations but don't execute the action |
-| `readonly` | Profile-level: forces all rules to dry-run |
+| `readonly` | Profile-level: no cancel or terminate by any path (see [Read-only profiles](#read-only-profiles)) |
 
 Actions are verified against the backend's `backend_start` (and the transaction or query's start) before signaling, so the connecting role needs `pg_read_all_stats` (or `pg_monitor`) to see those for other users' sessions, plus `pg_signal_backend` (or superuser) to signal them. Without it, actions are skipped and logged rather than sent.
+
+### Read-only profiles
+
+`readonly: true` on a profile (or `tusk --readonly` for an ad-hoc connection string) means
+tusk never cancels a query or terminates a backend through that connection, by any path:
+
+- the `c` and `t` keys in the list and detail views show "profile is read-only" instead of signaling, and their hints are dimmed;
+- rule actions `cancel` and `terminate` are forced to `dry_run`: violations are recorded and annotated, nothing is sent;
+- firing a `cancel` or `terminate` action by hand from the Activity pane is refused, and the refusal is logged on the violation as `blocked by guard readonly`;
+- the database layer itself refuses to send the signal functions (`db.ErrReadOnly`), so a code path that forgot to check is still blocked;
+- the header shows a `READONLY` badge, and `tuskd` logs at startup that the profile is readonly and every action is a dry-run.
+
+Still allowed: everything that reads (all views, violations, the dry-run annotations) and `log` actions, which only write a log line, including when fired manually.
+
+What it does not do: it is a check inside tusk, not a database privilege restriction. It does not
+stop another client using the same credentials, and it does not rely on `default_transaction_read_only`
+or session settings, which do not block `pg_cancel_backend` / `pg_terminate_backend`. Inside tusk the check is structural (every signal goes through one guarded function, and a test enforces that on the source), but it covers tusk's own code only. For a hard guarantee,
+also connect as a role that is not a superuser and has not been granted `pg_signal_backend`, so the server refuses the
+signal whatever tusk does. (Seeing other users' session details still needs `pg_read_all_stats` or `pg_monitor`, which do not allow signaling.)
 
 ### CEL expression fields
 
