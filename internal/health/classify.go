@@ -30,6 +30,16 @@ const (
 	KindAuth
 	// KindExtension is a missing or unloaded extension reported by the db layer.
 	KindExtension
+	// KindSyntax is text the server could not parse (SQLSTATE class 42, 42601).
+	KindSyntax
+	// KindMissing is an object, column, function or schema that does not exist
+	// for the role and search_path in use.
+	KindMissing
+	// KindParameter is a statement with parameters whose types or values the
+	// server cannot determine.
+	KindParameter
+	// KindReadOnly is a write refused by a read-only transaction.
+	KindReadOnly
 )
 
 func (k Kind) String() string {
@@ -44,6 +54,14 @@ func (k Kind) String() string {
 		return "auth"
 	case KindExtension:
 		return "extension"
+	case KindSyntax:
+		return "syntax"
+	case KindMissing:
+		return "missing"
+	case KindParameter:
+		return "parameter"
+	case KindReadOnly:
+		return "read-only"
 	default:
 		return "other"
 	}
