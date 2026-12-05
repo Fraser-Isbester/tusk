@@ -163,6 +163,25 @@ var _ = Describe("Tracker", func() {
 		Expect(t.Status().State).To(Equal(health.Disconnected))
 	})
 
+	It("a slow source's old success does not mask an outage on the rest", func() {
+		t.Report("tables", nil) // fetches every 30s
+		advance(10 * time.Second)
+		t.Report("queries", lost)
+		t.Report("locks", lost)
+
+		st := t.Status()
+		Expect(st.State).To(Equal(health.Disconnected))
+		Expect(names(st)).To(Equal([]string{"locks", "queries"}))
+	})
+
+	It("a single connectivity failure is only degraded, however old the other successes", func() {
+		t.Report("queries", nil)
+		advance(time.Second)
+		t.Report("tables", context.DeadlineExceeded)
+
+		Expect(t.Status().State).To(Equal(health.Degraded))
+	})
+
 	It("is safe for concurrent reporters and readers", func() {
 		done := make(chan struct{})
 		go func() {

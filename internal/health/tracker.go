@@ -171,10 +171,35 @@ func (t *Tracker) Status() Status {
 	defer t.mu.Unlock()
 
 	st := Status{LastGood: t.lastGood}
-	connectivity := false
+	live := make([]string, 0, len(t.sources))
+	var connFails int
+	var lastConn time.Time // latest connectivity failure
 	for name, e := range t.sources {
 		if now.Sub(e.at) > t.ttl {
 			delete(t.sources, name)
+			continue
+		}
+		live = append(live, name)
+		if e.failing && e.problem.Kind.Connectivity() {
+			connFails++
+			if e.at.After(lastConn) {
+				lastConn = e.at
+			}
+		}
+	}
+
+	// Slow fetchers (tables, indexes) report every 30s, so their last success
+	// can be older than an outage that began after it. When several sources
+	// fail to connect, a success that predates the latest such failure is
+	// superseded, or the indicator would read "degraded" for the whole TTL.
+	// One connectivity failure is not enough: a single slow view timing out
+	// must not flash DISCONNECTED while the poller is fine.
+	superseded := connFails >= 2
+
+	connectivity := false
+	for _, name := range live {
+		e := t.sources[name]
+		if !e.failing && superseded && e.at.Before(lastConn) {
 			continue
 		}
 		st.Sources++
