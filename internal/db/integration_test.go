@@ -622,9 +622,19 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 					HaveField("Database", tmp.Name),
 					HaveField("Calls", BeNumerically(">=", 3)),
 				)))
-			qs, _ := restricted.GetSlowQueries(ctx)
+			// pg_stat_statements records a statement under GetUserId(), the
+			// effective role (SET ROLE included), and shows its text only to that
+			// role, to superusers and to pg_read_all_stats members. So the role's
+			// own statements, tusk's own monitoring queries among them, are
+			// legitimately readable; whether they rank in the top 50 depends on
+			// how much else the server has run (a fresh PG14 does, a busy PG16
+			// does not). Everything recorded under another role must be hidden.
+			qs, err := restricted.GetSlowQueries(ctx)
+			Expect(err).NotTo(HaveOccurred())
 			for _, q := range qs {
-				Expect(q.Restricted()).To(BeTrue(), "no text of another user leaks: %q", q.Query)
+				if q.User != role {
+					Expect(q.Restricted()).To(BeTrue(), "text of another user (%s) leaks: %q", q.User, q.Query)
+				}
 			}
 
 			// Granted pg_read_all_stats, the same role sees the text.
