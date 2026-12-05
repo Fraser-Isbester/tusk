@@ -10,6 +10,29 @@ import (
 	"github.com/fraser-isbester/tusk/internal/db"
 )
 
+// blockingAction stands in for a database round trip: it signals when it has
+// started, then waits to be released or for its context to end.
+type blockingAction struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func newBlockingAction() *blockingAction {
+	return &blockingAction{started: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (a *blockingAction) Name() string { return "log" }
+
+func (a *blockingAction) Execute(ctx context.Context, _ *db.DB, _ db.Target) error {
+	close(a.started)
+	select {
+	case <-a.release:
+		return ctx.Err() // nil unless the engine handed us a canceled context
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // failingAction fails every execution with a fixed error.
 type failingAction struct{ err error }
 
@@ -49,5 +72,57 @@ var _ = Describe("Engine action outcomes", func() {
 	It("records any other failure as an error", func() {
 		v := run(context.DeadlineExceeded)
 		Expect(v.LastEvent().Kind).To(Equal(EventError))
+	})
+})
+
+var _ = Describe("Engine action context", func() {
+	var (
+		engine *Engine
+		action *blockingAction
+		snap   = Snapshot{Queries: []db.Query{{
+			ResourceBase: db.ResourceBase{PID: 1, State: "active"}, Duration: time.Minute,
+		}}}
+	)
+
+	BeforeEach(func() {
+		built, err := BuildRules([]RuleConfig{{Name: "r", Resource: "query", When: "true", Action: "log"}}, false)
+		Expect(err).NotTo(HaveOccurred())
+		action = newBlockingAction()
+		built[0].Action = action
+		engine = NewEngine(built, nil, 5*time.Minute, 100)
+	})
+
+	lastKind := func() EventKind {
+		GinkgoHelper()
+		vs := engine.RecentViolations()
+		Expect(vs).To(HaveLen(1))
+		return vs[0].LastEvent().Kind
+	}
+
+	It("records sent, not error, when the caller is canceled while the action is in flight", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			engine.Evaluate(ctx, snap)
+		}()
+		Eventually(action.started).Should(BeClosed())
+
+		cancel() // daemon shutdown arrives mid-action
+		close(action.release)
+
+		Eventually(done).Should(BeClosed())
+		Expect(lastKind()).To(Equal(EventSent))
+	})
+
+	It("bounds a hung action by the action timeout", func() {
+		engine.actionTimeout = 100 * time.Millisecond
+		start := time.Now()
+		engine.Evaluate(context.Background(), snap) // never released
+
+		Expect(time.Since(start)).To(BeNumerically("<", 3*time.Second))
+		Expect(lastKind()).To(Equal(EventError))
+		vs := engine.RecentViolations()
+		Expect(vs[0].LastEvent().Message).To(ContainSubstring("deadline exceeded"))
 	})
 })

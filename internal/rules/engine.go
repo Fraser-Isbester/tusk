@@ -11,6 +11,10 @@ import (
 	"github.com/fraser-isbester/tusk/internal/db"
 )
 
+// actionTimeout bounds one action's database round trip. It matches the pool's
+// statement_timeout.
+const actionTimeout = 5 * time.Second
+
 // Snapshot holds the data fetched in one polling tick.
 type Snapshot struct {
 	Queries      []db.Query
@@ -24,6 +28,8 @@ type Engine struct {
 	database   *db.DB
 	violations *ViolationStore
 	mu         sync.RWMutex
+
+	actionTimeout time.Duration
 }
 
 // NewEngine creates a new rules engine.
@@ -32,6 +38,8 @@ func NewEngine(rules []Rule, database *db.DB, violationTTL time.Duration, maxVio
 		rules:      rules,
 		database:   database,
 		violations: NewViolationStore(violationTTL, maxViolations),
+
+		actionTimeout: actionTimeout,
 	}
 }
 
@@ -144,6 +152,11 @@ func (e *Engine) recordViolation(ctx context.Context, rule *Rule, target db.Targ
 // to the violation's log. It returns the message for display.
 func (e *Engine) execute(ctx context.Context, rule *Rule, target db.Target, vid uint64) string {
 	pid := target.Backend.PID
+	// Detached from the caller's cancellation: a shutdown arriving after the
+	// signal was sent must not turn a successful kill into a recorded failure,
+	// or abort one in flight. The timeout still bounds how long it can take.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.actionTimeout)
+	defer cancel()
 	err := rule.Action.Execute(ctx, e.database, target)
 	switch {
 	case errors.Is(err, db.ErrBackendGone):
