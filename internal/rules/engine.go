@@ -285,6 +285,7 @@ func queryActivation(q db.Query) map[string]any {
 		"database":        q.Database,
 		"client_addr":     q.ClientAddr,
 		"state":           q.State,
+		"backend_type":    q.BackendType,
 		"duration":        q.Duration,
 		"wait_event_type": q.WaitEventType,
 		"wait_event":      q.WaitEvent,
@@ -305,6 +306,7 @@ func transactionActivation(t db.Transaction) map[string]any {
 		"app":            t.App,
 		"database":       t.Database,
 		"state":          t.State,
+		"backend_type":   t.BackendType,
 		"xact_duration":  t.XactDuration,
 		"query_duration": t.QueryDuration,
 		"query":          t.QueryText,
@@ -314,14 +316,16 @@ func transactionActivation(t db.Transaction) map[string]any {
 
 func lockActivation(l db.Lock) map[string]any {
 	return map[string]any{
-		"blocked_pid":   int64(l.BlockedPID),
-		"blocking_pid":  int64(l.BlockingPID),
-		"blocked_user":  l.BlockedUser,
-		"blocking_user": l.BlockingUser,
-		"blocked_app":   l.BlockedApp,
-		"blocking_app":  l.BlockingApp,
-		"lock_type":     l.LockType,
-		"mode":          l.Mode,
-		"wait_duration": l.WaitDuration,
+		"blocked_pid":           int64(l.BlockedPID),
+		"blocking_pid":          int64(l.BlockingPID),
+		"blocked_user":          l.BlockedUser,
+		"blocking_user":         l.BlockingUser,
+		"blocked_app":           l.BlockedApp,
+		"blocking_app":          l.BlockingApp,
+		"blocked_backend_type":  l.BlockedBackendType,
+		"blocking_backend_type": l.BlockingBackendType,
+		"lock_type":             l.LockType,
+		"mode":                  l.Mode,
+		"wait_duration":         l.WaitDuration,
 	}
 }

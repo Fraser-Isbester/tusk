@@ -42,6 +42,7 @@ SELECT
     COALESCE(a.datname, ''),
     COALESCE(a.client_addr::text, ''),
     COALESCE(a.state, ''),
+    COALESCE(a.backend_type, ''),
     a.backend_start,
     COALESCE(a.wait_event_type, ''),
     COALESCE(a.wait_event, ''),
@@ -123,6 +124,7 @@ const queryTransactions = `
 SELECT a.pid, COALESCE(a.usename, '(system)'), COALESCE(a.application_name, ''),
        COALESCE(a.datname, ''),
        COALESCE(a.state, ''),
+       COALESCE(a.backend_type, ''),
        a.backend_start,
        a.xact_start,
        COALESCE(EXTRACT(EPOCH FROM (now() - a.xact_start)), 0),
@@ -139,6 +141,7 @@ SELECT blocked.pid, blocking.pid,
        ba.backend_start, bka.backend_start,
        COALESCE(ba.usename, ''), COALESCE(bka.usename, ''),
        COALESCE(ba.application_name, ''), COALESCE(bka.application_name, ''),
+       COALESCE(ba.backend_type, ''), COALESCE(bka.backend_type, ''),
        blocked.locktype, blocked.mode,
        COALESCE(EXTRACT(EPOCH FROM (now() - ba.query_start)), 0),
        COALESCE(left(ba.query, 200), ''), COALESCE(left(bka.query, 200), '')
@@ -148,6 +151,8 @@ JOIN pg_stat_activity ba ON ba.pid = blocked.pid
 JOIN pg_stat_activity bka ON bka.pid = blocking.pid
 WHERE NOT blocked.granted
 `
+
+const queryRoleAttributes = `SELECT rolname, rolsuper, rolreplication FROM pg_roles`
 
 const queryIndexes = `
 SELECT schemaname, relname, indexrelname, idx_scan, idx_tup_read, idx_tup_fetch,
@@ -284,6 +289,7 @@ func (d *DB) GetActiveQueries(ctx context.Context) ([]Query, error) {
 			&q.Database,
 			&q.ClientAddr,
 			&q.State,
+			&q.BackendType,
 			&backendStart,
 			&q.WaitEventType,
 			&q.WaitEvent,
@@ -484,6 +490,7 @@ func (d *DB) GetTransactions(ctx context.Context) ([]Transaction, error) {
 			&t.App,
 			&t.Database,
 			&t.State,
+			&t.BackendType,
 			&backendStart,
 			&xactStart,
 			&xactSec,
@@ -529,6 +536,8 @@ func (d *DB) GetLocks(ctx context.Context) ([]Lock, error) {
 			&l.BlockingUser,
 			&l.BlockedApp,
 			&l.BlockingApp,
+			&l.BlockedBackendType,
+			&l.BlockingBackendType,
 			&l.LockType,
 			&l.Mode,
 			&waitSec,
@@ -634,6 +643,36 @@ func (d *DB) signalByTarget(ctx context.Context, query, fn string, t Target) err
 		return fmt.Errorf("%s(%d) returned false", fn, t.Backend.PID)
 	}
 	return nil
+}
+
+// RoleAttr is the part of a pg_roles row that decides whether a session may be
+// signaled automatically.
+type RoleAttr struct {
+	Name        string
+	Superuser   bool
+	Replication bool
+}
+
+// RoleAttributes returns every role's superuser and replication attributes.
+func (d *DB) RoleAttributes(ctx context.Context) ([]RoleAttr, error) {
+	rows, err := d.pool.Query(ctx, queryRoleAttributes)
+	if err != nil {
+		return nil, fmt.Errorf("querying role attributes: %w", err)
+	}
+	defer rows.Close()
+
+	var roles []RoleAttr
+	for rows.Next() {
+		var r RoleAttr
+		if err := rows.Scan(&r.Name, &r.Superuser, &r.Replication); err != nil {
+			return nil, fmt.Errorf("scanning role attribute row: %w", err)
+		}
+		roles = append(roles, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating role attribute rows: %w", err)
+	}
+	return roles, nil
 }
 
 // GetTableDetail returns detailed information about a single table including

@@ -92,6 +92,7 @@ type ResourceBase struct {
 	Database     string
 	ClientAddr   string
 	State        string
+	BackendType  string    // pg_stat_activity.backend_type, e.g. "client backend"
 	BackendStart time.Time // when this backend process started — unique with PID
 }
 
@@ -199,11 +200,14 @@ type Lock struct {
 	BlockingUser  string
 	BlockedApp    string
 	BlockingApp   string
-	LockType      string
-	Mode          string
-	WaitDuration  time.Duration
-	BlockedQuery  string
-	BlockingQuery string
+	// pg_stat_activity.backend_type of each side.
+	BlockedBackendType  string
+	BlockingBackendType string
+	LockType            string
+	Mode                string
+	WaitDuration        time.Duration
+	BlockedQuery        string
+	BlockingQuery       string
 }
 
 // ColumnInfo describes a single column in a table.
