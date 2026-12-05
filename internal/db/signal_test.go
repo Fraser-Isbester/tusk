@@ -41,8 +41,6 @@ var _ = Describe("read-only DB", func() {
 		defer cancel()
 		target := db.BackendTarget(db.BackendID{PID: 1, BackendStart: time.Now()})
 		for name, err := range map[string]error{
-			"CancelQuery":          d.CancelQuery(ctx, 1),
-			"TerminateBackend":     d.TerminateBackend(ctx, 1),
 			"CancelQueryByID":      d.CancelQueryByID(ctx, target),
 			"TerminateBackendByID": d.TerminateBackendByID(ctx, target),
 			"zero target":          d.CancelQueryByID(ctx, db.Target{}),
@@ -107,6 +105,52 @@ var _ = Describe("signal call sites", func() {
 		Expect(offenders).To(BeEmpty(), "move signal SQL into internal/db/signal.go behind allowSignal")
 	})
 
+	// A bare PID names whatever backend holds it when the signal lands. Any
+	// exported function that sounds like it signals must take a verified
+	// db.Target, and none anywhere may take a PID.
+	It("exports no signaling function that takes a bare PID", func() {
+		sounds := func(name string) bool {
+			l := strings.ToLower(name)
+			return strings.Contains(l, "cancel") || strings.Contains(l, "terminate") ||
+				strings.Contains(l, "signal") || strings.Contains(l, "kill")
+		}
+		var offenders []string
+		signalers := 0
+		for path, f := range parse() {
+			for _, decl := range f.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || !fn.Name.IsExported() || !sounds(fn.Name.Name) {
+					continue
+				}
+				takesTarget, takesPID := false, false
+				for _, field := range fn.Type.Params.List {
+					if id, ok := field.Type.(*ast.Ident); ok && id.Name == "Target" {
+						takesTarget = true
+					}
+					if sel, ok := field.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "Target" {
+						takesTarget = true
+					}
+					for _, n := range field.Names {
+						if l := strings.ToLower(n.Name); l == "pid" || l == "pids" {
+							takesPID = true
+						}
+					}
+				}
+				if strings.Contains(path, "internal/db/") && fn.Recv != nil {
+					signalers++
+					if !takesTarget {
+						offenders = append(offenders, path+": "+fn.Name.Name+" does not take a db.Target")
+					}
+				}
+				if takesPID {
+					offenders = append(offenders, path+": "+fn.Name.Name+" takes a PID")
+				}
+			}
+		}
+		Expect(signalers).To(BeNumerically(">=", 2))
+		Expect(offenders).To(BeEmpty())
+	})
+
 	It("checks allowSignal in every function of signal.go that uses the pool", func() {
 		var f *ast.File
 		for path, file := range parse() {
@@ -140,6 +184,13 @@ var _ = Describe("signal call sites", func() {
 				Expect(checks).To(BeTrue(), "%s reaches the pool without calling allowSignal", fn.Name.Name)
 			}
 		}
-		Expect(checked).To(BeNumerically(">=", 3))
+		Expect(checked).To(BeNumerically(">=", 1))
 	})
 })
+
+// cancelPID cancels pid's running query for test cleanup. It is raw SQL on
+// purpose: the db package has no bare-PID signal method, so that production
+// code cannot signal a PID that was reused.
+func cancelPID(d *db.DB, pid int) {
+	_, _ = d.Pool().Exec(context.Background(), "SELECT pg_cancel_backend($1)", pid)
+}

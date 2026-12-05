@@ -39,7 +39,7 @@ type Engine struct {
 	safety   Safety
 	readOnly bool
 	dir      Directory
-	roles    *roleCache
+	guards   *Guards
 	window   actionWindow
 	// attempts numbers action attempts, to rotate through violations whose
 	// action does not end them.
@@ -109,7 +109,7 @@ func NewEngine(rules []Rule, database *db.DB, opts ...Option) *Engine {
 		o(e, &st)
 	}
 	e.violations = NewViolationStore(st.ttl, st.max)
-	e.roles = &roleCache{dir: e.dir, now: e.now}
+	e.guards = newGuards(e.safety, e.dir, e.now, e.actionTimeout)
 	return e
 }
 
@@ -118,6 +118,10 @@ func (e *Engine) ReadOnly() bool { return e.readOnly }
 
 // Safety returns the engine's blast-radius limits.
 func (e *Engine) Safety() Safety { return e.safety }
+
+// Guards returns the engine's guards, so a caller that signals sessions on a
+// person's behalf applies exactly the checks manual actions do.
+func (e *Engine) Guards() *Guards { return e.guards }
 
 // pendingAction is a cancel or terminate that passed the guards and waits for
 // the per-tick and per-minute caps at the end of the tick.
@@ -140,8 +144,8 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 			needsRoles = true
 		}
 	}
-	if needsRoles && e.needsRoles() {
-		e.roles.refresh(ctx, e.actionTimeout)
+	if needsRoles {
+		e.guards.Refresh(ctx)
 	}
 
 	for i := range rules {
@@ -234,7 +238,7 @@ func (e *Engine) recordViolation(ctx context.Context, pending *[]pendingAction, 
 
 	var blocked *block
 	if signals(rule.Action.Name()) {
-		blocked = e.check(subjectOf(v))
+		blocked = e.guards.check(subjectOf(v))
 	}
 	if blocked != nil && !rule.DryRun {
 		// Skipped without a "triggering" event: nothing is sent, and the
@@ -379,11 +383,7 @@ func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint
 	if signals(rule.Action.Name()) {
 		// The same checks again, atomically with the signal: the role cache
 		// can be a minute stale.
-		target.Guard = db.Guard{
-			ClientBackendOnly: true,
-			NotSuperuser:      e.safety.Superusers,
-			NotReplication:    e.safety.Replication,
-		}
+		target.Guard = e.guards.SignalGuard()
 	}
 	// Detached from the caller's cancellation: a shutdown arriving after the
 	// signal was sent must not turn a successful kill into a recorded failure,
@@ -406,6 +406,11 @@ func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint
 		return e.skip(vid, fmt.Sprintf("action skipped: target on PID %d is gone or was reused by another backend, transaction or query", pid)), false
 	case errors.Is(err, db.ErrIdentityUnknown):
 		return e.skip(vid, fmt.Sprintf("action skipped: cannot verify the identity of PID %d (its start times are hidden from the monitoring role; grant it pg_read_all_stats or pg_monitor)", pid)), false
+	case db.IsInsufficientPrivilege(err):
+		msg := fmt.Sprintf("action failed: insufficient privilege to signal PID %d (the monitoring role needs pg_signal_backend or membership in the session's role): %s", pid, err.Error())
+		e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventError, Message: msg})
+		log.Printf("[rules] action %s failed for PID %d: %v", rule.Action.Name(), pid, err)
+		return msg, true
 	case err != nil:
 		msg := fmt.Sprintf("action failed: %s", err.Error())
 		e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventError, Message: msg})
@@ -428,10 +433,27 @@ func (e *Engine) skip(vid uint64, msg string) string {
 // PID, or a newer transaction or query is never signaled. It refuses if the
 // rule was removed or its action changed since the violation was recorded.
 // Returns the result message for display.
-func (e *Engine) ManualAction(id uint64) string {
+func (e *Engine) ManualAction(id uint64) string { return e.manualAction(id, nil) }
+
+// ManualActionExpecting is ManualAction for a caller that showed the target to
+// a person first (a confirmation): it refuses, sending nothing, unless the
+// violation's action and target are still exactly the ones that were shown.
+func (e *Engine) ManualActionExpecting(id uint64, action string, target db.Target) string {
+	return e.manualAction(id, &expectation{action: action, target: target})
+}
+
+type expectation struct {
+	action string
+	target db.Target
+}
+
+func (e *Engine) manualAction(id uint64, want *expectation) string {
 	v, ok := e.violations.get(id)
 	if !ok {
 		return "violation not found"
+	}
+	if want != nil && (v.ActionName != want.action || v.Target.Key() != want.target.Key()) {
+		return e.skip(id, "manual action skipped: the violation changed since it was shown")
 	}
 
 	// First, before anything is recorded as triggered: a read-only profile
@@ -470,10 +492,8 @@ func (e *Engine) ManualAction(id uint64) string {
 	// guards: a protected session needs an explicit confirmation that does not
 	// exist yet, so it is refused.
 	if signals(rule.Action.Name()) {
-		if e.needsRoles() {
-			e.roles.refresh(context.Background(), e.actionTimeout)
-		}
-		if b := e.check(subjectOf(v)); b != nil {
+		e.guards.Refresh(context.Background())
+		if b := e.guards.check(subjectOf(v)); b != nil {
 			return e.skip(id, b.skipMessage())
 		}
 	}

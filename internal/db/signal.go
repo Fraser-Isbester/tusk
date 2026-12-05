@@ -2,7 +2,7 @@ package db
 
 // This file is the only place tusk sends pg_cancel_backend or
 // pg_terminate_backend. Every function here that reaches the pool calls
-// allowSignal first, and a spec (signal_guard_test.go) fails if either function
+// allowSignal first, and a spec (signal_test.go) fails if either function
 // name appears in SQL anywhere else, or a function here skips the check.
 
 import (
@@ -12,7 +12,26 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// There is deliberately no way to signal a bare PID: Postgres reuses PIDs, and
+// a pooled backend runs a different statement every few milliseconds, so a PID
+// names whatever happens to live there when the signal lands. Every exported
+// signaling method takes a Target, which the signal statement verifies; a spec
+// fails if one that does not is added.
+
+// sqlInsufficientPrivilege is SQLSTATE 42501: pg_cancel_backend and
+// pg_terminate_backend raise it for a session the role may not signal.
+const sqlInsufficientPrivilege = "42501"
+
+// IsInsufficientPrivilege reports whether err is Postgres refusing the signal
+// for lack of privilege (pg_signal_backend, or membership in the target's
+// role). It goes by SQLSTATE, never by message text, which is localized.
+func IsInsufficientPrivilege(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == sqlInsufficientPrivilege
+}
 
 // ErrReadOnly is returned, with nothing sent to the server, by every method
 // that would cancel a query or terminate a backend on a DB created with
@@ -32,9 +51,6 @@ func (d *DB) allowSignal() error {
 	}
 	return nil
 }
-
-const queryCancelBackend = `SELECT pg_cancel_backend($1)`
-const queryTerminateBackend = `SELECT pg_terminate_backend($1)`
 
 // The identity check, the guard check and the signal are one statement, so a
 // reused PID, or a newer transaction or query on the same backend, is never
@@ -63,36 +79,6 @@ var (
 	queryCancelByTarget    = fmt.Sprintf(signalByTargetSQL, "pg_cancel_backend")
 	queryTerminateByTarget = fmt.Sprintf(signalByTargetSQL, "pg_terminate_backend")
 )
-
-// CancelQuery sends pg_cancel_backend for the given PID.
-func (d *DB) CancelQuery(ctx context.Context, pid int) error {
-	if err := d.allowSignal(); err != nil {
-		return err
-	}
-	var ok bool
-	if err := d.pool.QueryRow(ctx, queryCancelBackend, pid).Scan(&ok); err != nil {
-		return fmt.Errorf("canceling query for pid %d: %w", pid, err)
-	}
-	if !ok {
-		return fmt.Errorf("pg_cancel_backend(%d) returned false", pid)
-	}
-	return nil
-}
-
-// TerminateBackend sends pg_terminate_backend for the given PID.
-func (d *DB) TerminateBackend(ctx context.Context, pid int) error {
-	if err := d.allowSignal(); err != nil {
-		return err
-	}
-	var ok bool
-	if err := d.pool.QueryRow(ctx, queryTerminateBackend, pid).Scan(&ok); err != nil {
-		return fmt.Errorf("terminating backend for pid %d: %w", pid, err)
-	}
-	if !ok {
-		return fmt.Errorf("pg_terminate_backend(%d) returned false", pid)
-	}
-	return nil
-}
 
 // CancelQueryByID cancels the current query of the target, which must match
 // exactly. It returns ErrBackendGone, without signaling anything, if no live

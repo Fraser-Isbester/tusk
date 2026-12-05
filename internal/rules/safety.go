@@ -145,8 +145,8 @@ type Directory interface {
 
 var errNoDirectory = errors.New("no role directory configured")
 
-// subject is the session an action would signal.
-type subject struct {
+// Subject is the session an action would signal.
+type Subject struct {
 	PID         int
 	BackendType string
 	User        string
@@ -252,10 +252,78 @@ func (c *roleCache) lookup(name string) (db.RoleAttr, error) {
 	return r, nil
 }
 
-func (e *Engine) needsRoles() bool { return e.safety.Superusers || e.safety.Replication }
+// Guards applies a profile's safety guards to individual sessions. The engine
+// uses it for rule actions; the TUI uses the same code to refuse a kill before
+// offering a confirmation, so the two cannot drift.
+type Guards struct {
+	safety  Safety
+	dir     Directory
+	roles   *roleCache
+	timeout time.Duration
+}
+
+// NewGuards creates the guards for a profile's safety limits. dir supplies
+// role attributes and tusk's own backends (usually the *db.DB); with a nil dir
+// the role guards refuse everything, as in the engine.
+func NewGuards(s Safety, dir Directory) *Guards {
+	return newGuards(s, dir, time.Now, actionTimeout)
+}
+
+func newGuards(s Safety, dir Directory, now func() time.Time, timeout time.Duration) *Guards {
+	return &Guards{safety: s, dir: dir, roles: &roleCache{dir: dir, now: now}, timeout: timeout}
+}
+
+func (g *Guards) needsRoles() bool { return g.safety.Superusers || g.safety.Replication }
+
+// Refresh reloads the role attributes when they are due. It queries the
+// database, so call it off the UI goroutine (Check never does).
+func (g *Guards) Refresh(ctx context.Context) {
+	if g.needsRoles() {
+		g.roles.refresh(ctx, g.timeout)
+	}
+}
+
+// Refusal says which guard stops a cancel or terminate and why.
+type Refusal struct {
+	Guard  string // e.g. "protect.superusers", "protect.self", "backend_type"
+	Detail string
+}
+
+// Message is the one-line form for the status area.
+func (r Refusal) Message() string { return fmt.Sprintf("blocked by guard %s: %s", r.Guard, r.Detail) }
+
+// Check returns the guard that refuses to signal s, or nil. It only reads
+// cached role attributes (see Refresh), so it is safe on the UI goroutine; an
+// empty or stale cache is a refusal, never a pass.
+func (g *Guards) Check(s Subject) *Refusal {
+	b := g.check(s)
+	if b == nil {
+		return nil
+	}
+	return &Refusal{Guard: b.guard, Detail: b.detail}
+}
+
+// SignalGuard is the guard to put on a db.Target, so the database re-checks
+// the session's role and backend type atomically with the signal.
+func (g *Guards) SignalGuard() db.Guard {
+	return db.Guard{
+		ClientBackendOnly: true,
+		NotSuperuser:      g.safety.Superusers,
+		NotReplication:    g.safety.Replication,
+	}
+}
+
+// GuardedRefusal names the guard behind a signal-time refusal from the database.
+func GuardedRefusal(ge *db.GuardedError) Refusal {
+	b := guardedBlock(ge)
+	return Refusal{Guard: b.guard, Detail: b.detail}
+}
+
+// Subject returns the session the violation's action would signal.
+func (v Violation) Subject() Subject { return subjectOf(v) }
 
 // check returns the guard that stops a cancel/terminate of subj, or nil.
-func (e *Engine) check(subj subject) *block {
+func (g *Guards) check(subj Subject) *block {
 	if subj.BackendType != clientBackend {
 		if subj.BackendType == "" {
 			// Hidden from roles without pg_read_all_stats, like start times.
@@ -264,26 +332,26 @@ func (e *Engine) check(subj subject) *block {
 		bt := subj.BackendType
 		return &block{guardBackendType, fmt.Sprintf("PID %d is backend type %q; only %q sessions may be signaled", subj.PID, bt, clientBackend)}
 	}
-	if subj.App == ownAppName || (e.dir != nil && e.dir.OwnBackend(subj.PID)) {
+	if subj.App == ownAppName || (g.dir != nil && g.dir.OwnBackend(subj.PID)) {
 		return &block{guardSelf, fmt.Sprintf("PID %d is one of tusk's own connections", subj.PID)}
 	}
-	if slices.Contains(e.safety.Users, subj.User) {
+	if slices.Contains(g.safety.Users, subj.User) {
 		return &block{guardUsers, fmt.Sprintf("role %q is listed in protect.users", subj.User)}
 	}
-	for _, pat := range e.safety.Apps {
+	for _, pat := range g.safety.Apps {
 		if matchGlob(pat, subj.App) {
 			return &block{guardApps, fmt.Sprintf("application_name %q matches protect.apps pattern %q", subj.App, pat)}
 		}
 	}
-	if e.needsRoles() {
-		attr, err := e.roles.lookup(subj.User)
+	if g.needsRoles() {
+		attr, err := g.roles.lookup(subj.User)
 		if err != nil {
 			return &block{guardRoleLookup, fmt.Sprintf("cannot check protected roles for PID %d: %v", subj.PID, err)}
 		}
-		if e.safety.Superusers && attr.Superuser {
+		if g.safety.Superusers && attr.Superuser {
 			return &block{guardSuperusers, fmt.Sprintf("role %q is a superuser", subj.User)}
 		}
-		if e.safety.Replication && attr.Replication {
+		if g.safety.Replication && attr.Replication {
 			return &block{guardReplication, fmt.Sprintf("role %q has the replication attribute", subj.User)}
 		}
 	}
@@ -305,19 +373,19 @@ func guardedBlock(g *db.GuardedError) block {
 
 // subjectOf is the session a violation's action would signal. For a lock
 // violation that is the blocked backend, matching the violation's target.
-func subjectOf(v Violation) subject {
+func subjectOf(v Violation) Subject {
 	switch {
 	case v.QuerySnap != nil:
 		q := v.QuerySnap
-		return subject{q.PID, q.BackendType, q.User, q.App}
+		return Subject{q.PID, q.BackendType, q.User, q.App}
 	case v.TransactionSnap != nil:
 		t := v.TransactionSnap
-		return subject{t.PID, t.BackendType, t.User, t.App}
+		return Subject{t.PID, t.BackendType, t.User, t.App}
 	case v.LockSnap != nil:
 		l := v.LockSnap
-		return subject{l.BlockedPID, l.BlockedBackendType, l.BlockedUser, l.BlockedApp}
+		return Subject{l.BlockedPID, l.BlockedBackendType, l.BlockedUser, l.BlockedApp}
 	}
-	return subject{PID: v.Target.Backend.PID}
+	return Subject{PID: v.Target.Backend.PID}
 }
 
 // actionWindow counts executed actions over a sliding minute.
