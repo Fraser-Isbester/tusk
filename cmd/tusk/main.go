@@ -89,6 +89,7 @@ func main() {
 	}
 
 	rootCmd.Flags().StringVarP(&profileFlag, "profile", "P", "", "connection profile name from config file")
+	rootCmd.AddCommand(newDoctorCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)

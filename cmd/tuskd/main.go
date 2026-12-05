@@ -75,6 +75,7 @@ func main() {
 			engine := rules.NewEngine(compiled, database, 5*time.Minute, 1000)
 
 			log.Printf("tuskd: profile=%s rules=%d interval=%s", profileName, engine.RuleCount(), intervalFlag)
+			logCapabilities(context.Background(), database, profile.Rules)
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
