@@ -476,10 +476,11 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 	})
 
 	Describe("GetSlowQueries", func() {
-		It("returns an empty, non-nil slice when pg_stat_statements is not installed", func() {
+		It("reports a missing extension, not an empty list, when pg_stat_statements is not installed", func() {
 			qs, err := database.GetSlowQueries(ctx)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(qs).NotTo(BeNil())
+			var extErr *db.ExtensionError
+			Expect(errors.As(err, &extErr)).To(BeTrue(), "got %v", err)
+			Expect(extErr.Extension()).To(Equal("pg_stat_statements"))
 			Expect(qs).To(BeEmpty())
 		})
 
