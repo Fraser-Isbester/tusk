@@ -12,9 +12,10 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/db/dbtest"
 	"github.com/fraser-isbester/tusk/internal/rules"
+	"github.com/fraser-isbester/tusk/internal/session"
 	"github.com/fraser-isbester/tusk/internal/snapshot"
-	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 )
 
 // press delivers a rune key through the application's global input handler,
@@ -31,7 +32,7 @@ var _ = Describe("pause and refresh keys", func() {
 	var a *App
 
 	BeforeEach(func() {
-		a = NewApp(nil, nil, "test", "", "tester", false, nil)
+		a = NewApp(testSession("test", ""), nil)
 		DeferCleanup(func() {
 			for _, v := range a.viewMap {
 				v.Stop()
@@ -110,7 +111,7 @@ var _ = Describe("pause and refresh keys", func() {
 
 		It("is inert in the rule form", func() {
 			cfg := &config.Config{Profiles: map[string]config.Profile{"dev": {}}}
-			a = NewApp(nil, cfg, "dev", "", "tester", false, nil)
+			a = NewApp(testSession("dev", ""), cfg)
 			DeferCleanup(func() {
 				for _, v := range a.viewMap {
 					v.Stop()
@@ -143,6 +144,7 @@ var _ = Describe("formatAge", func() {
 
 // stubSource serves one active query forever, counting fetches.
 type stubSource struct {
+	dbtest.Fake
 	mu      sync.Mutex
 	fetches int
 }
@@ -161,33 +163,34 @@ func (s *stubSource) GetLocks(context.Context) ([]db.Lock, error)               
 var _ = Describe("rules evaluation while paused", func() {
 	It("keeps evaluating while the display is frozen", func() {
 		const wait = 2 * time.Second
-		a := NewApp(nil, nil, "test", "", "tester", false, nil)
+		built, err := rules.BuildRules([]rules.RuleConfig{
+			{Name: "everything", Resource: "query", When: "true", Action: "log"},
+		}, false)
+		Expect(err).NotTo(HaveOccurred())
+		src := &stubSource{}
+		sess := testSessionWith(func(p *session.Parts) {
+			p.Source = src
+			p.Rules = built
+			p.Refresh = time.Hour
+		})
+		a := NewApp(sess, nil)
 		DeferCleanup(func() {
 			for _, v := range a.viewMap {
 				v.Stop()
 			}
 		})
 
-		built, err := rules.BuildRules([]rules.RuleConfig{
-			{Name: "everything", Resource: "query", When: "true", Action: "log"},
-		}, false)
-		Expect(err).NotTo(HaveOccurred())
-		a.engine = rules.NewEngine(built, nil, 5*time.Minute, 100)
-
-		src := &stubSource{}
-		a.poller = snapshot.NewPoller(src, time.Hour)
-		a.display = refresh.NewDisplay(a.poller, a.refresher)
-
+		// What App.Run starts: the session (poller, history, engine) and the
+		// display relay the views read.
+		sess.Start()
 		ctx, cancel := context.WithCancel(context.Background())
 		var wg sync.WaitGroup
-		DeferCleanup(func() { cancel(); wg.Wait() })
-		a.consumeSnapshots(ctx)
-		wg.Add(2)
-		go func() { defer wg.Done(); a.poller.Run(ctx) }()
+		DeferCleanup(func() { cancel(); wg.Wait(); _ = sess.Close() })
+		wg.Add(1)
 		go func() { defer wg.Done(); a.display.Run(ctx) }()
 
 		events := func() int {
-			vs := a.engine.RecentViolations()
+			vs := sess.Engine().RecentViolations()
 			if len(vs) == 0 {
 				return 0
 			}
@@ -199,7 +202,7 @@ var _ = Describe("rules evaluation while paused", func() {
 
 		press(a, 'p')
 		before := events()
-		a.poller.Refresh() // what a poller tick does while the screen is paused
+		sess.Poller.Refresh() // what a poller tick does while the screen is paused
 		Eventually(events).WithTimeout(wait).Should(BeNumerically(">", before), "enforcement continued")
 
 		now, _ := a.display.Latest()

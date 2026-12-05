@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/db/dbtest"
 	"github.com/fraser-isbester/tusk/internal/snapshot"
 )
 
@@ -182,7 +183,7 @@ var _ = Describe("copy payloads", func() {
 
 	Describe("list views", func() {
 		It("copy the selected query, not the row above or below", func() {
-			v := NewQueriesView(nil, nil)
+			v := NewQueriesView(&dbtest.Fake{}, nil)
 			a, b := activeQuery(1, "a"), activeQuery(2, "b")
 			a.QueryText, b.QueryText = "SELECT 'a'", "SELECT 'b'"
 			v.update(snapshot.Snapshot{Queries: []db.Query{a, b}})
@@ -198,18 +199,18 @@ var _ = Describe("copy payloads", func() {
 		})
 
 		It("copy nothing from an empty list", func() {
-			v := NewQueriesView(nil, nil)
+			v := NewQueriesView(&dbtest.Fake{}, nil)
 			v.render()
 			_, err := v.CopyPayload(false)
 			Expect(err).To(MatchError(ErrNothingSelected))
-			tv := NewTransactionsView(nil, nil)
+			tv := NewTransactionsView(&dbtest.Fake{}, nil)
 			tv.render()
 			_, err = tv.CopyPayload(false)
 			Expect(err).To(MatchError(ErrNothingSelected))
 		})
 
 		It("copy the selected transaction", func() {
-			v := NewTransactionsView(nil, nil)
+			v := NewTransactionsView(&dbtest.Fake{}, nil)
 			v.update(snapshot.Snapshot{Transactions: []db.Transaction{txn}})
 			v.render()
 			v.table.Select(1, 0)
@@ -219,7 +220,7 @@ var _ = Describe("copy payloads", func() {
 		})
 
 		It("copy the selected slow statement, by the rows shown after the filter", func() {
-			v := NewSlowQueriesView(nil, nil)
+			v := NewSlowQueriesView(&dbtest.Fake{}, nil)
 			other := db.SlowQuery{QueryID: 5, Query: "SELECT other", Database: "x", User: "u", Calls: 1}
 			v.Load([]db.SlowQuery{other, slow})
 			v.SetFilter("$2")

@@ -25,7 +25,7 @@ type Replication struct {
 	standby    *pane
 	replicas   *pane
 	slots      *pane
-	db         *db.DB
+	db         db.Source
 	fetch      func(context.Context) (*db.ReplicationStatus, error)
 	status     fetchStatus
 	data       *db.ReplicationStatus
@@ -38,7 +38,7 @@ type Replication struct {
 }
 
 // NewReplicationView creates the replication view.
-func NewReplicationView(database *db.DB, clock refresh.Clock) *Replication {
+func NewReplicationView(database db.Source, clock refresh.Clock) *Replication {
 	v := &Replication{
 		standby:  newPane(),
 		replicas: newPane(),

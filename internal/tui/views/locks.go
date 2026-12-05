@@ -17,7 +17,7 @@ import (
 // Locks is the lock contention view.
 type Locks struct {
 	table      *tview.Table
-	db         *db.DB
+	db         db.Source
 	data       []db.Lock
 	filterText string
 	poller     snapshot.Feed
@@ -27,7 +27,7 @@ type Locks struct {
 }
 
 // NewLocksView creates a new Locks view.
-func NewLocksView(database *db.DB, poller snapshot.Feed) *Locks {
+func NewLocksView(database db.Source, poller snapshot.Feed) *Locks {
 	v := &Locks{
 		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:     database,

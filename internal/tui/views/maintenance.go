@@ -26,7 +26,7 @@ type Maintenance struct {
 	databases  *pane
 	holders    *pane
 	tables     *pane
-	db         *db.DB
+	db         db.Source
 	fetch      func(context.Context) (*db.MaintenanceStatus, error)
 	status     fetchStatus
 	data       *db.MaintenanceStatus
@@ -43,7 +43,7 @@ type Maintenance struct {
 const maintenanceInterval = 10 * time.Second
 
 // NewMaintenanceView creates the maintenance view.
-func NewMaintenanceView(database *db.DB, clock refresh.Clock) *Maintenance {
+func NewMaintenanceView(database db.Source, clock refresh.Clock) *Maintenance {
 	v := &Maintenance{
 		jobs:      newPane(),
 		databases: newPane(),

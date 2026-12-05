@@ -17,6 +17,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/clipboard"
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/session"
 	"github.com/fraser-isbester/tusk/internal/tui/views"
 )
 
@@ -86,7 +87,7 @@ var _ = Describe("copy keys", func() {
 
 	BeforeEach(func() {
 		clip = &fakeClipboard{}
-		a = NewApp(nil, nil, "test", "", "tester", false, nil, WithClipboard(clip))
+		a = NewApp(testSession("test", ""), nil, WithClipboard(clip))
 		a.viewMap["slow"].(*views.SlowQueries).SetFetch(func(context.Context) ([]db.SlowQuery, error) {
 			return []db.SlowQuery{{QueryID: 7, Query: slowSQL, Database: "shop", User: "alice", Calls: 3, TotalTime: 30, MeanTime: 10}}, nil
 		})
@@ -234,7 +235,7 @@ var _ = Describe("copy keys", func() {
 
 var _ = Describe("clipboard modes in the app", func() {
 	It("off: no hint, and the key says why instead of copying", func() {
-		a := NewApp(nil, nil, "test", "", "tester", false, nil, WithClipboardMode(clipboard.Off))
+		a := NewApp(testSessionWith(func(p *session.Parts) { p.Clipboard = clipboard.Off }), nil)
 		DeferCleanup(func() {
 			for _, v := range a.viewMap {
 				v.Stop()
@@ -254,7 +255,7 @@ var _ = Describe("clipboard modes in the app", func() {
 	})
 
 	It("osc52: the escape sequence is written from the event loop, carrying the SQL", func() {
-		a := NewApp(nil, nil, "test", "", "tester", false, nil, WithClipboardMode(clipboard.OSC52))
+		a := NewApp(testSessionWith(func(p *session.Parts) { p.Clipboard = clipboard.OSC52 }), nil)
 		DeferCleanup(func() {
 			for _, v := range a.viewMap {
 				v.Stop()

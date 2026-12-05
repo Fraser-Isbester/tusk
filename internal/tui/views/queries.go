@@ -20,7 +20,7 @@ import (
 // Queries is the active queries view.
 type Queries struct {
 	table       *tview.Table
-	db          *db.DB
+	db          db.Source
 	queries     []db.Query
 	completed   []db.Query // recently finished queries shown in grey
 	visibleData []db.Query
@@ -37,7 +37,7 @@ type Queries struct {
 }
 
 // NewQueriesView creates a new Queries view.
-func NewQueriesView(database *db.DB, poller snapshot.Feed) *Queries {
+func NewQueriesView(database db.Source, poller snapshot.Feed) *Queries {
 	v := &Queries{
 		table: tview.NewTable().
 			SetSelectable(true, false).

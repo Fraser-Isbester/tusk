@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/db/dbtest"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh/refreshtest"
 )
@@ -29,7 +30,7 @@ var _ = Describe("Connections refresh", func() {
 
 	BeforeEach(func() {
 		r, timers = refreshtest.New(2 * time.Second)
-		v = NewConnectionsView(nil, r)
+		v = NewConnectionsView(&dbtest.Fake{}, r)
 		fetched = make(chan struct{}, 16)
 		v.fetch = func(context.Context) ([]db.ConnectionGroup, error) {
 			fetched <- struct{}{}

@@ -19,7 +19,7 @@ import (
 // Connections is the connections view.
 type Connections struct {
 	table      *tview.Table
-	db         *db.DB
+	db         db.Source
 	fetch      func(context.Context) ([]db.ConnectionGroup, error)
 	conns      []db.ConnectionGroup
 	filterText string
@@ -32,7 +32,7 @@ type Connections struct {
 }
 
 // NewConnectionsView creates a new Connections view.
-func NewConnectionsView(database *db.DB, clock refresh.Clock) *Connections {
+func NewConnectionsView(database db.Source, clock refresh.Clock) *Connections {
 	v := &Connections{
 		table: tview.NewTable().
 			SetSelectable(true, false).

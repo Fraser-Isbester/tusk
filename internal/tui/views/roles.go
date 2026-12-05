@@ -19,7 +19,7 @@ import (
 // Roles is the roles view.
 type Roles struct {
 	table      *tview.Table
-	db         *db.DB
+	db         db.Source
 	fetch      func(context.Context) ([]db.RoleInfo, error)
 	roles      []db.RoleInfo
 	shown      []db.RoleInfo // rows on screen: roles through the filter
@@ -33,7 +33,7 @@ type Roles struct {
 }
 
 // NewRolesView creates a new Roles view.
-func NewRolesView(database *db.DB, clock refresh.Clock) *Roles {
+func NewRolesView(database db.Source, clock refresh.Clock) *Roles {
 	v := &Roles{
 		table: tview.NewTable().
 			SetSelectable(true, false).

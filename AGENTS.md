@@ -9,7 +9,8 @@ Tusk is a k9s-style terminal UI for PostgreSQL monitoring, written in Go. It con
 ```
 cmd/tusk/main.go          Entry point, CLI flags, profile resolution, engine setup
 internal/config/           YAML config with profiles, connection strings, rule definitions
-internal/db/               PostgreSQL connectivity (pgx pool), query methods, data types
+internal/db/               PostgreSQL connectivity (pgx pool), query methods, data types; `db.Source` is the interface everything reads through (`dbtest.Fake` in specs)
+internal/session/          Session: pool + tunnel + poller + rules engine + history + health, one constructor (Opener.Open / New), ordered Close
 internal/snapshot/         Shared poller: one pg_stat_activity fetch per tick, fanned out to views and rules
 internal/blocking/         Pure builder: lock pairs -> blocking forest (roots, aggregates, cycles); no UI
 internal/rules/            CEL rules engine, violation store, action executors
@@ -54,6 +55,18 @@ scripts/                   Load testing and seed data
 - Global single-letter keys must not fire while a text input has focus (`App.textInputFocused`)
 - Query identity: `(PID, BackendStart)` for sessions, `(PID, XactStart)` for transactions
 - SQL formatting is display-only via `formatSQL()` before `highlightSQL()`
+
+## Sessions and switching (`:profile`, `:db`)
+
+A `session.Session` is the unit that is swapped: the `db.Source`, tunnel closer, `snapshot.Poller`, rules engine, query history and `health.Tracker`, built by one constructor. `cmd/tusk`, the setup screen and `:profile`/`:db` all go through `session.Opener.Open` (a `Dial` seam replaces `connect.Open` in specs); `session.New(Parts)` builds one around any source. `Close` is ordered and idempotent: poller and engine loop stop and are waited for, then `CloseDB`, then `CloseTunnel`. `Open` rejects an invalid profile (`InvalidProfileError`: interval, clipboard, rules) before dialing; startup exits on it instead of offering setup.
+
+The App holds exactly one session and replaces it whole (`switch.go`): `beginSwitch` connects in a goroutine behind the `connecting-detail` modal (Esc cancels, the ctx stops a tunnel still coming up), `finishSwitch` runs on the UI goroutine, `swap` stops every view, removes every page, calls `bind(newSession)` and starts the new session's `sessionRuntime`; the old session is closed in a background goroutine (`closeInBackground`, tracked by `closeWG`) after its tracked fetches finish. Rules for contributors:
+
+- `App.bind` is the only place session-derived fields (`a.db`, `a.engine`, `a.poller`, `a.health`, `a.refresher`, `a.display`, `a.queryHistory`, profile/color/readonly) are assigned, and it rebuilds every view. Never capture `a.db`/`a.display`/`a.engine` in a long-lived closure or goroutine outside `bind`/`startRuntime`; take what you need as arguments (see `fetchServerInfo`, which drops its result when the `gen` counter moved on).
+- The UI goroutine must never wait on a goroutine that can block in `QueueUpdateDraw`. `sessionRuntime` tracks only goroutines that touch the source; the status clock and the header redraw are not waited for.
+- The profile's engine is rebuilt on both `:profile` and `:db` (rules are bound to the profile, they follow it to the new database). Never move an engine, violation store, pending action or dialog between sessions.
+- `:db`/`:database` and `:profile`/`:ctx` are matched exactly in `CommandRegistry.Parse`; the databases view is `:databases`/`:dbs`.
+- Profile display uses `config.Profile.Endpoint()`, never the raw URL or DSN.
 
 ## Copying (`y` / `Y`)
 

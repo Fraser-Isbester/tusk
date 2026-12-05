@@ -19,7 +19,7 @@ import (
 // Tables is the tables view.
 type Tables struct {
 	table      *tview.Table
-	db         *db.DB
+	db         db.Source
 	fetch      func(context.Context) ([]db.TableInfo, error)
 	data       []db.TableInfo
 	filterText string
@@ -32,7 +32,7 @@ type Tables struct {
 }
 
 // NewTablesView creates a new Tables view.
-func NewTablesView(database *db.DB, clock refresh.Clock) *Tables {
+func NewTablesView(database db.Source, clock refresh.Clock) *Tables {
 	v := &Tables{
 		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:     database,
