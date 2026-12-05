@@ -80,12 +80,23 @@ var _ = Describe("tuskd against PostgreSQL", Label("integration"), func() {
 		_, err = victim.Exec(ctx, "SELECT 1")
 		Expect(err).To(HaveOccurred())
 
+		// Cancel only once the engine has recorded the outcome: the PID vanishing
+		// from pg_stat_activity can be seen before the signal's reply is read.
+		Eventually(func() []rules.ViolationEvent {
+			for _, v := range engine.RecentViolations() {
+				if v.Target.Backend.PID == pid {
+					return v.Events
+				}
+			}
+			return nil
+		}).WithTimeout(10 * time.Second).Should(ContainElement(HaveField("Kind", rules.EventSent)))
+
 		cancel()
 		Eventually(done).WithTimeout(5 * time.Second).Should(Receive(BeNil()))
 
 		vs := engine.RecentViolations()
 		Expect(vs).NotTo(BeEmpty())
-		Expect(vs[0].PID).To(Equal(pid))
+		Expect(vs[0].Target.Backend.PID).To(Equal(pid))
 		Expect(vs[0].Events).To(ContainElement(HaveField("Kind", rules.EventSent)))
 	})
 })

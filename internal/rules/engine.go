@@ -2,6 +2,7 @@ package rules
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -10,11 +11,19 @@ import (
 	"github.com/fraser-isbester/tusk/internal/db"
 )
 
-// Snapshot holds the data fetched in one polling tick.
+// actionTimeout bounds one action's database round trip. It matches the pool's
+// statement_timeout.
+const actionTimeout = 5 * time.Second
+
+// Snapshot holds the data fetched in one polling tick. A resource whose fetch
+// failed has a non-nil error and a nil slice: that is "unknown", not "empty",
+// so its rules are not evaluated and its violations are not closed.
 type Snapshot struct {
 	Queries      []db.Query
 	Transactions []db.Transaction
 	Locks        []db.Lock
+
+	QueriesErr, TransactionsErr, LocksErr error
 }
 
 // Engine evaluates rules against snapshots and manages violation history.
@@ -23,6 +32,8 @@ type Engine struct {
 	database   *db.DB
 	violations *ViolationStore
 	mu         sync.RWMutex
+
+	actionTimeout time.Duration
 }
 
 // NewEngine creates a new rules engine.
@@ -31,6 +42,8 @@ func NewEngine(rules []Rule, database *db.DB, violationTTL time.Duration, maxVio
 		rules:      rules,
 		database:   database,
 		violations: NewViolationStore(violationTTL, maxViolations),
+
+		actionTimeout: actionTimeout,
 	}
 }
 
@@ -48,61 +61,59 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 
 		switch rule.Resource {
 		case ResourceQuery:
+			if snap.QueriesErr != nil {
+				continue
+			}
 			for _, q := range snap.Queries {
 				activation := queryActivation(q)
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
 					if b, ok := matched.Value().(bool); ok && b {
 						qCopy := q
-						e.recordViolation(ctx, rule, q.PID, &qCopy, nil, nil)
+						e.recordViolation(ctx, rule, db.QueryTarget(q.ID(), q.QueryStart), &qCopy, nil, nil)
 					}
 				}
 			}
 		case ResourceTransaction:
+			if snap.TransactionsErr != nil {
+				continue
+			}
 			for _, t := range snap.Transactions {
 				activation := transactionActivation(t)
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
 					if b, ok := matched.Value().(bool); ok && b {
 						tCopy := t
-						e.recordViolation(ctx, rule, t.PID, nil, &tCopy, nil)
+						e.recordViolation(ctx, rule, db.TransactionTarget(t.ID(), t.XactStart), nil, &tCopy, nil)
 					}
 				}
 			}
 		case ResourceLock:
+			if snap.LocksErr != nil {
+				continue
+			}
 			for _, l := range snap.Locks {
 				activation := lockActivation(l)
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
 					if b, ok := matched.Value().(bool); ok && b {
 						lCopy := l
-						e.recordViolation(ctx, rule, l.BlockedPID, nil, nil, &lCopy)
+						e.recordViolation(ctx, rule, db.BackendTarget(l.BlockedID()), nil, nil, &lCopy)
 					}
 				}
 			}
 		}
 	}
 
-	// Mark violations as active/closed based on current snapshot PIDs.
-	activePIDs := make(map[int]bool, len(snap.Queries)+len(snap.Transactions)+len(snap.Locks))
-	for _, q := range snap.Queries {
-		activePIDs[q.PID] = true
-	}
-	for _, t := range snap.Transactions {
-		activePIDs[t.PID] = true
-	}
-	for _, l := range snap.Locks {
-		activePIDs[l.BlockedPID] = true
-		activePIDs[l.BlockingPID] = true
-	}
-	e.violations.MarkActive(activePIDs)
+	live := liveSet(snap)
+	e.violations.MarkActive(live)
 	e.violations.Prune()
 }
 
-func (e *Engine) recordViolation(ctx context.Context, rule *Rule, pid int, qSnap *db.Query, tSnap *db.Transaction, lSnap *db.Lock) {
+func (e *Engine) recordViolation(ctx context.Context, rule *Rule, target db.Target, qSnap *db.Query, tSnap *db.Transaction, lSnap *db.Lock) {
 	now := time.Now()
 
 	v := Violation{
 		RuleName:        rule.Name,
 		ResourceType:    rule.Resource,
-		PID:             pid,
+		Target:          target,
 		Expression:      rule.Expression,
 		ActionName:      rule.Action.Name(),
 		Active:          true,
@@ -111,14 +122,20 @@ func (e *Engine) recordViolation(ctx context.Context, rule *Rule, pid int, qSnap
 		TransactionSnap: tSnap,
 		LockSnap:        lSnap,
 		Events: []ViolationEvent{
-			{Time: now, Kind: EventDetected, Message: fmt.Sprintf("PID %d matched rule %q", pid, rule.Name)},
+			{Time: now, Kind: EventDetected, Message: fmt.Sprintf("PID %d matched rule %q", target.Backend.PID, rule.Name)},
 		},
 	}
 
-	id, shouldAct := e.violations.RecordOrUpdate(v, rule.Cooldown)
+	vid, shouldAct := e.violations.RecordOrUpdate(v, rule.Cooldown)
 
 	if !shouldAct {
 		// In cooldown — no action events to append
+		return
+	}
+	if ctx.Err() != nil {
+		// Shutting down: don't start an action. (One already in flight is
+		// allowed to finish, see execute.)
+		e.skip(vid, "action skipped: shutting down")
 		return
 	}
 
@@ -138,36 +155,63 @@ func (e *Engine) recordViolation(ctx context.Context, rule *Rule, pid int, qSnap
 			Message: fmt.Sprintf("cooldown %s", rule.Cooldown),
 		})
 	}
-	e.violations.AppendEvents(id, events...)
+	e.violations.AppendEvents(vid, events...)
 
 	if rule.DryRun {
 		return
 	}
 
 	// Execute outside the store lock: the action is a database round trip.
-	if err := rule.Action.Execute(ctx, e.database, pid); err != nil {
-		e.violations.AppendEvents(id, ViolationEvent{
-			Time:    time.Now(),
-			Kind:    EventError,
-			Message: fmt.Sprintf("action failed: %s", err.Error()),
-		})
-		log.Printf("[rules] action %s failed for PID %d: %v", rule.Action.Name(), pid, err)
-	} else {
-		e.violations.AppendEvents(id, ViolationEvent{
-			Time:    time.Now(),
-			Kind:    EventSent,
-			Message: fmt.Sprintf("executed %s on PID %d", rule.Action.Name(), pid),
-		})
-	}
+	e.execute(ctx, rule, target, vid)
 }
 
-// ManualAction manually fires an action for a violation and appends events to the log.
+// execute runs the rule's action against the target and appends the outcome
+// to the violation's log. It returns the message for display.
+func (e *Engine) execute(ctx context.Context, rule *Rule, target db.Target, vid uint64) string {
+	pid := target.Backend.PID
+	// Detached from the caller's cancellation: a shutdown arriving after the
+	// signal was sent must not turn a successful kill into a recorded failure,
+	// or abort one in flight. The timeout still bounds how long it can take.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.actionTimeout)
+	defer cancel()
+	err := rule.Action.Execute(ctx, e.database, target)
+	switch {
+	case errors.Is(err, db.ErrBackendGone):
+		return e.skip(vid, fmt.Sprintf("action skipped: target on PID %d is gone or was reused by another backend, transaction or query", pid))
+	case errors.Is(err, db.ErrIdentityUnknown):
+		return e.skip(vid, fmt.Sprintf("action skipped: cannot verify the identity of PID %d (its start times are hidden from the monitoring role; grant it pg_read_all_stats or pg_monitor)", pid))
+	case err != nil:
+		msg := fmt.Sprintf("action failed: %s", err.Error())
+		e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventError, Message: msg})
+		log.Printf("[rules] action %s failed for PID %d: %v", rule.Action.Name(), pid, err)
+		return msg
+	}
+	msg := fmt.Sprintf("executed %s on PID %d", rule.Action.Name(), pid)
+	e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSent, Message: msg})
+	return msg
+}
+
+func (e *Engine) skip(vid uint64, msg string) string {
+	e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSkipped, Message: msg})
+	return msg
+}
+
+// ManualAction fires the action of the violation with the given id (as shown
+// to the user, see Violation.ID) and appends events to its log. The signal is
+// verified against the violation's own target, so an exited backend, a reused
+// PID, or a newer transaction or query is never signaled. It refuses if the
+// rule was removed or its action changed since the violation was recorded.
 // Returns the result message for display.
-func (e *Engine) ManualAction(ruleName string, pid int) string {
+func (e *Engine) ManualAction(id uint64) string {
+	v, ok := e.violations.get(id)
+	if !ok {
+		return "violation not found"
+	}
+
 	e.mu.RLock()
 	var rule *Rule
 	for i := range e.rules {
-		if e.rules[i].Name == ruleName {
+		if e.rules[i].Name == v.RuleName {
 			rule = &e.rules[i]
 			break
 		}
@@ -175,12 +219,14 @@ func (e *Engine) ManualAction(ruleName string, pid int) string {
 	e.mu.RUnlock()
 
 	if rule == nil {
-		return fmt.Sprintf("rule %q not found", ruleName)
+		return e.skip(id, fmt.Sprintf("manual action skipped: rule %q no longer exists", v.RuleName))
 	}
-
-	id, ok := e.violations.latestID(ruleName, pid)
-	if !ok {
-		return "violation not found"
+	if !v.Active {
+		return e.skip(id, "manual action skipped: violation closed; target no longer matches")
+	}
+	if rule.Action.Name() != v.ActionName {
+		return e.skip(id, fmt.Sprintf("manual action skipped: rule %q now runs %q, but this violation recorded %q",
+			v.RuleName, rule.Action.Name(), v.ActionName))
 	}
 
 	e.violations.AppendEvents(id, ViolationEvent{
@@ -188,25 +234,7 @@ func (e *Engine) ManualAction(ruleName string, pid int) string {
 		Kind:    EventAction,
 		Message: fmt.Sprintf("manual trigger of `%s`", rule.Action.Name()),
 	})
-
-	err := rule.Action.Execute(context.Background(), e.database, pid)
-	if err != nil {
-		msg := fmt.Sprintf("action failed: %s", err.Error())
-		e.violations.AppendEvents(id, ViolationEvent{
-			Time:    time.Now(),
-			Kind:    EventError,
-			Message: msg,
-		})
-		return msg
-	}
-
-	msg := fmt.Sprintf("executed %s on PID %d", rule.Action.Name(), pid)
-	e.violations.AppendEvents(id, ViolationEvent{
-		Time:    time.Now(),
-		Kind:    EventSent,
-		Message: msg,
-	})
-	return msg
+	return e.execute(context.Background(), rule, v.Target, id)
 }
 
 // RecentViolations returns violation history within TTL, newest first.
@@ -246,6 +274,31 @@ func (e *Engine) RuleCount() int {
 		}
 	}
 	return count
+}
+
+// liveSet builds the per-resource liveness sets from a snapshot.
+func liveSet(snap Snapshot) LiveSet {
+	// A resource whose fetch failed keeps a nil map: its liveness is unknown.
+	var live LiveSet
+	if snap.QueriesErr == nil {
+		live.Queries = make(map[db.TargetKey]bool, len(snap.Queries))
+		for _, q := range snap.Queries {
+			live.Queries[db.QueryTarget(q.ID(), q.QueryStart).Key()] = true
+		}
+	}
+	if snap.TransactionsErr == nil {
+		live.Transactions = make(map[db.TargetKey]bool, len(snap.Transactions))
+		for _, t := range snap.Transactions {
+			live.Transactions[db.TransactionTarget(t.ID(), t.XactStart).Key()] = true
+		}
+	}
+	if snap.LocksErr == nil {
+		live.Locks = make(map[db.TargetKey]bool, len(snap.Locks))
+		for _, l := range snap.Locks {
+			live.Locks[db.BackendTarget(l.BlockedID()).Key()] = true
+		}
+	}
+	return live
 }
 
 // --- Activation builders ---

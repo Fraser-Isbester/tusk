@@ -587,14 +587,11 @@ func (a *App) evaluateRules() {
 		return
 	}
 	ctx := context.Background()
-	queries, _ := a.db.GetActiveQueries(ctx)
-	txns, _ := a.db.GetTransactions(ctx)
-	locks, _ := a.db.GetLocks(ctx)
-	a.engine.Evaluate(ctx, rules.Snapshot{
-		Queries:      queries,
-		Transactions: txns,
-		Locks:        locks,
-	})
+	var snap rules.Snapshot
+	snap.Queries, snap.QueriesErr = a.db.GetActiveQueries(ctx)
+	snap.Transactions, snap.TransactionsErr = a.db.GetTransactions(ctx)
+	snap.Locks, snap.LocksErr = a.db.GetLocks(ctx)
+	a.engine.Evaluate(ctx, snap)
 }
 
 func (a *App) fetchServerInfo() {
@@ -688,7 +685,7 @@ func (a *App) wireNavigation() {
 	if lv, ok := a.viewMap["locks"].(*views.Locks); ok {
 		lv.Table().SetSelectedFunc(func(row, col int) {
 			if l, ok := lv.SelectedLock(); ok {
-				detail := views.NewLockDetailView(l, a.db)
+				detail := views.NewLockDetailView(l, a.db, a.app)
 				a.showDetail("lock-detail", detail)
 			}
 		})
@@ -1049,7 +1046,7 @@ func (a *App) showViolationDetail(v rules.Violation) {
 	case rules.ResourceQuery:
 		if queries, err := a.db.GetActiveQueries(ctx); err == nil {
 			for _, q := range queries {
-				if q.PID == v.PID {
+				if q.ID().Equal(v.Target.Backend) && q.QueryStart.Equal(v.Target.Start) {
 					detail := views.NewQueryDetailView(q, a.db, nil, a.app, a.engine, a.showDetail)
 					a.showDetail("violation-query-detail", detail)
 					return
@@ -1065,7 +1062,7 @@ func (a *App) showViolationDetail(v rules.Violation) {
 	case rules.ResourceTransaction:
 		if txns, err := a.db.GetTransactions(ctx); err == nil {
 			for _, t := range txns {
-				if t.PID == v.PID {
+				if t.ID().Equal(v.Target.Backend) && t.XactStart.Equal(v.Target.Start) {
 					detail := views.NewTransactionDetailView(t, a.db, a.queryHistory, a.app, a.engine, a.showDetail)
 					a.showDetail("violation-txn-detail", detail)
 					return
@@ -1081,15 +1078,15 @@ func (a *App) showViolationDetail(v rules.Violation) {
 	case rules.ResourceLock:
 		if locks, err := a.db.GetLocks(ctx); err == nil {
 			for _, l := range locks {
-				if l.BlockedPID == v.PID {
-					detail := views.NewLockDetailView(l, a.db)
+				if l.BlockedID().Equal(v.Target.Backend) {
+					detail := views.NewLockDetailView(l, a.db, a.app)
 					a.showDetail("violation-lock-detail", detail)
 					return
 				}
 			}
 		}
 		if v.LockSnap != nil {
-			detail := views.NewLockDetailView(*v.LockSnap, a.db)
+			detail := views.NewLockDetailView(*v.LockSnap, a.db, a.app)
 			a.showDetail("violation-lock-detail", detail)
 		}
 	}
