@@ -73,6 +73,16 @@ func WithSafety(s Safety) Option { return func(e *Engine, _ *engineSettings) { e
 // enforces the same thing at the lowest layer.
 func WithReadOnly() Option { return func(e *Engine, _ *engineSettings) { e.readOnly = true } }
 
+// EngineOptions is what every binary passes to NewEngine for a profile: its
+// safety limits, and WithReadOnly when the profile is read-only.
+func EngineOptions(s Safety, readonly bool) []Option {
+	opts := []Option{WithSafety(s)}
+	if readonly {
+		opts = append(opts, WithReadOnly())
+	}
+	return opts
+}
+
 // WithDirectory sets where role attributes and tusk's own backends come from.
 // By default it is the engine's database, when there is one.
 func WithDirectory(d Directory) Option { return func(e *Engine, _ *engineSettings) { e.dir = d } }

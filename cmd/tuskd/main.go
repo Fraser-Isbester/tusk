@@ -61,7 +61,7 @@ func main() {
 			}
 			defer func() { _ = closeTunnel() }()
 
-			database, err := db.New(dsn)
+			database, err := db.New(dsn, profile.DBOptions()...)
 			if err != nil {
 				return fmt.Errorf("connecting to database: %w", err)
 			}
@@ -76,9 +76,12 @@ func main() {
 			if err != nil {
 				return fmt.Errorf("profile %q: %w", profileName, err)
 			}
-			engine := rules.NewEngine(compiled, database, rules.WithSafety(safety))
+			engine := rules.NewEngine(compiled, database, rules.EngineOptions(safety, profile.Readonly)...)
 
 			log.Print("tuskd: ", safety.Summary())
+			if profile.Readonly {
+				log.Printf("tuskd: profile %q is readonly: every rule action is a dry-run annotation, and cancel and terminate are refused by the database layer", profileName)
+			}
 			log.Printf("tuskd: profile=%s rules=%d interval=%s", profileName, engine.RuleCount(), intervalFlag)
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
