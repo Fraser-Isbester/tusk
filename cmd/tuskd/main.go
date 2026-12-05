@@ -19,6 +19,7 @@ import (
 	"github.com/fraser-isbester/tusk/internal/connect"
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
+	"github.com/fraser-isbester/tusk/internal/snapshot"
 )
 
 func main() {
@@ -90,54 +91,56 @@ func main() {
 	}
 }
 
-// snapshotter fetches the live database state that the engine evaluates against.
-// *db.DB satisfies it; a fake is used in tests. Keeping the daemon's evaluate
-// loop behind this interface makes it testable without a real database.
-type snapshotter interface {
-	GetActiveQueries(ctx context.Context) ([]db.Query, error)
-	GetTransactions(ctx context.Context) ([]db.Transaction, error)
-	GetLocks(ctx context.Context) ([]db.Lock, error)
-}
+// snapshotter is the poller's data source. *db.DB satisfies it; a fake is used
+// in tests so the daemon's loop is testable without a real database.
+type snapshotter = snapshot.Source
 
-// runDaemon polls the database on interval and evaluates rules until ctx is
-// canceled (the caller wires ctx to SIGINT/SIGTERM).
+// runDaemon polls the database on interval and evaluates rules once per
+// snapshot until ctx is canceled (the caller wires ctx to SIGINT/SIGTERM).
 func runDaemon(ctx context.Context, engine *rules.Engine, source snapshotter, interval time.Duration) error {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	poller := snapshot.NewPoller(source, interval)
+	snaps, unsubscribe := poller.Subscribe()
+	defer unsubscribe()
 
-	evaluate(ctx, engine, source)
+	pollCtx, stopPoller := context.WithCancel(ctx)
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		poller.Run(pollCtx)
+	}()
+	// Wait for the poller so no fetch is still running against a database the
+	// caller is about to close.
+	defer func() {
+		stopPoller()
+		<-pollDone
+	}()
 
 	for {
 		select {
 		case <-ctx.Done():
 			log.Println("tuskd: shutting down")
 			return nil
-		case <-ticker.C:
-			evaluate(ctx, engine, source)
+		case snap, ok := <-snaps:
+			if !ok {
+				return nil
+			}
+			evaluate(ctx, engine, snap)
 		}
 	}
 }
 
-// evaluate fetches one snapshot and runs the engine against it. Fetch errors for
-// a single resource are logged and that resource is skipped for the tick — a
-// transient database blip should not crash the daemon.
-func evaluate(ctx context.Context, engine *rules.Engine, source snapshotter) {
-	queries, err := source.GetActiveQueries(ctx)
-	if err != nil {
+// evaluate runs the engine against one snapshot. Fetch errors for a single
+// resource are logged and that resource is skipped for the tick: a transient
+// database blip should not crash the daemon.
+func evaluate(ctx context.Context, engine *rules.Engine, snap snapshot.Snapshot) {
+	if err := snap.QueriesErr; err != nil {
 		log.Printf("tuskd: fetch queries: %v", err)
 	}
-	txns, err := source.GetTransactions(ctx)
-	if err != nil {
+	if err := snap.TransactionsErr; err != nil {
 		log.Printf("tuskd: fetch transactions: %v", err)
 	}
-	locks, err := source.GetLocks(ctx)
-	if err != nil {
+	if err := snap.LocksErr; err != nil {
 		log.Printf("tuskd: fetch locks: %v", err)
 	}
-
-	engine.Evaluate(ctx, rules.Snapshot{
-		Queries:      queries,
-		Transactions: txns,
-		Locks:        locks,
-	})
+	engine.Evaluate(ctx, snap)
 }

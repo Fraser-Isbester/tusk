@@ -156,9 +156,9 @@ func (s *ViolationStore) latestID(ruleName string, pid int) (uint64, bool) {
 	return 0, false
 }
 
-// snapshot copies v with its own Events, so a caller reading it never shares
+// copyViolation copies v with its own Events, so a caller reading it never shares
 // a backing array the store keeps appending to.
-func snapshot(v Violation) Violation {
+func copyViolation(v Violation) Violation {
 	v.Events = slices.Clone(v.Events)
 	return v
 }
@@ -196,7 +196,7 @@ func (s *ViolationStore) Recent() []Violation {
 	for i := len(s.violations) - 1; i >= 0; i-- {
 		v := s.violations[i]
 		if v.CreatedAt().After(cutoff) || v.LastEvent().Time.After(cutoff) {
-			result = append(result, snapshot(v))
+			result = append(result, copyViolation(v))
 		}
 	}
 	return result
@@ -235,7 +235,7 @@ func (s *ViolationStore) ViolatedPIDs() map[int]Violation {
 			continue
 		}
 		if _, exists := result[v.PID]; !exists {
-			result[v.PID] = snapshot(v)
+			result[v.PID] = copyViolation(v)
 		}
 	}
 	return result
