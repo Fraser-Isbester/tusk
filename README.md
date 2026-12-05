@@ -73,6 +73,23 @@ tuskd -P production -i 5s
 `~/.config/tusk/config.yaml` as `tusk`, honors `readonly`/`dry_run`, and shuts down
 cleanly on `SIGINT`/`SIGTERM`.
 
+**Audit log and logging:**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--audit-file <path>` | `-` (stdout) | Append one JSON object per violation event to `path` (created `0600`); `-` writes to stdout. |
+| `--log-format text\|json` | `text` | Format of operational logs, which go to stderr. |
+
+Every violation event (`detected`, `action`, `cooldown`, `sent`, `error`, `closed`) is audited,
+including dry-run actions (`"dry_run": true`) that were not executed:
+
+```json
+{"time":"2026-01-02T03:04:05.123456789Z","kind":"sent","message":"executed terminate on PID 4242","rule":"kill-idle-in-txn","resource":"transaction","pid":4242,"action":"terminate","dry_run":false,"user":"app","app":"billing","database":"prod","client_addr":"10.0.0.7","state":"idle in transaction","query":"SELECT 1"}
+```
+
+Resource context fields (`user`, `app`, `database`, `client_addr`, `state`, `query`) are omitted when
+empty; lock violations carry `blocking_pid`. `query` is truncated to 1024 characters.
+
 **systemd unit** (`/etc/systemd/system/tuskd.service`):
 ```ini
 [Unit]

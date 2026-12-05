@@ -3,7 +3,6 @@ package rules
 import (
 	"context"
 	"fmt"
-	"log"
 	"sync"
 	"time"
 
@@ -32,6 +31,12 @@ func NewEngine(rules []Rule, database *db.DB, violationTTL time.Duration, maxVio
 		database:   database,
 		violations: NewViolationStore(violationTTL, maxViolations),
 	}
+}
+
+// SetEventSink installs the sink that receives every violation event as it is
+// appended. A nil sink (the default) disables emission.
+func (e *Engine) SetEventSink(sink EventSink) {
+	e.violations.SetEventSink(sink)
 }
 
 // Evaluate runs all rules against the snapshot.
@@ -151,7 +156,6 @@ func (e *Engine) recordViolation(ctx context.Context, rule *Rule, pid int, qSnap
 			Kind:    EventError,
 			Message: fmt.Sprintf("action failed: %s", err.Error()),
 		})
-		log.Printf("[rules] action %s failed for PID %d: %v", rule.Action.Name(), pid, err)
 	} else {
 		e.violations.AppendEvents(id, ViolationEvent{
 			Time:    time.Now(),

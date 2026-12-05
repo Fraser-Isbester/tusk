@@ -27,6 +27,22 @@ type ViolationEvent struct {
 	Message string
 }
 
+// EventSink receives every violation event as it is appended. Implementations
+// must not block the evaluation loop for long and must be safe for concurrent
+// use. v is a snapshot that is safe to read without any store lock. Events of
+// one violation are emitted in append order when appended from one goroutine;
+// concurrent appenders (the daemon loop and ManualAction) may interleave.
+type EventSink interface {
+	ViolationEvent(v Violation, e ViolationEvent)
+}
+
+// emission is an event queued for the sink while the store lock is held and
+// delivered after it is released, so a slow sink never stalls the store.
+type emission struct {
+	v Violation
+	e ViolationEvent
+}
+
 // Violation records that a rule fired against a resource, with a full
 // lifecycle audit log of events.
 type Violation struct {
@@ -78,6 +94,25 @@ type ViolationStore struct {
 	ttl        time.Duration
 	maxSize    int
 	nextID     uint64
+	sink       EventSink
+}
+
+// SetEventSink installs the sink that receives every appended event. nil
+// disables emission.
+func (s *ViolationStore) SetEventSink(sink EventSink) {
+	s.mu.Lock()
+	s.sink = sink
+	s.mu.Unlock()
+}
+
+// emitAll delivers queued events; it must be called without s.mu held.
+func (s *ViolationStore) emitAll(sink EventSink, pending []emission) {
+	if sink == nil {
+		return
+	}
+	for _, p := range pending {
+		sink.ViolationEvent(p.v, p.e)
+	}
 }
 
 // NewViolationStore creates a new violation store.
@@ -94,7 +129,14 @@ func NewViolationStore(ttl time.Duration, maxSize int) *ViolationStore {
 // and whether the action should fire (not in cooldown).
 func (s *ViolationStore) RecordOrUpdate(v Violation, cooldown time.Duration) (uint64, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	id, act, pending := s.recordOrUpdateLocked(v, cooldown)
+	sink := s.sink
+	s.mu.Unlock()
+	s.emitAll(sink, pending)
+	return id, act
+}
+
+func (s *ViolationStore) recordOrUpdateLocked(v Violation, cooldown time.Duration) (uint64, bool, []emission) {
 
 	key := violationKey{RuleName: v.RuleName, PID: v.PID}
 
@@ -109,11 +151,11 @@ func (s *ViolationStore) RecordOrUpdate(v Violation, cooldown time.Duration) (ui
 			// Check cooldown
 			if last, ok := s.lastAction[key]; ok && cooldown > 0 {
 				if time.Since(last) < cooldown {
-					return existing.id, false
+					return existing.id, false, nil
 				}
 			}
 			s.lastAction[key] = time.Now()
-			return existing.id, true
+			return existing.id, true, nil
 		}
 	}
 
@@ -125,22 +167,41 @@ func (s *ViolationStore) RecordOrUpdate(v Violation, cooldown time.Duration) (ui
 		s.violations = s.violations[len(s.violations)-s.maxSize:]
 	}
 	s.lastAction[key] = time.Now()
-	return v.id, true
+	// The initial events (detected) were never appended through AppendEvents.
+	var pending []emission
+	if s.sink != nil {
+		for _, e := range v.Events {
+			pending = append(pending, emission{snapshot(v), e})
+		}
+	}
+	return v.id, true, pending
 }
 
 // AppendEvents appends events to the violation with the given id. It reports
 // false when that violation is no longer stored (pruned or trimmed).
 func (s *ViolationStore) AppendEvents(id uint64, events ...ViolationEvent) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
+	var pending []emission
+	found := false
 	for i := len(s.violations) - 1; i >= 0; i-- {
 		if s.violations[i].id == id {
 			s.violations[i].Events = append(s.violations[i].Events, events...)
-			return true
+			found = true
+			if s.sink != nil {
+				// One snapshot per event, holding the events up to and including it.
+				for j := range events {
+					snap := snapshot(s.violations[i])
+					snap.Events = snap.Events[:len(snap.Events)-len(events)+j+1]
+					pending = append(pending, emission{snap, events[j]})
+				}
+			}
+			break
 		}
 	}
-	return false
+	sink := s.sink
+	s.mu.Unlock()
+	s.emitAll(sink, pending)
+	return found
 }
 
 // latestID returns the id of the newest violation for rule+PID, active or not.
@@ -208,19 +269,26 @@ func (s *ViolationStore) Recent() []Violation {
 // fresh match records a new violation instead.
 func (s *ViolationStore) MarkActive(activePIDs map[int]bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var pending []emission
 
 	for i := range s.violations {
 		v := &s.violations[i]
 		if v.Active && !activePIDs[v.PID] {
 			v.Active = false
-			v.Events = append(v.Events, ViolationEvent{
+			e := ViolationEvent{
 				Time:    time.Now(),
 				Kind:    EventClosed,
 				Message: "target PID gone",
-			})
+			}
+			v.Events = append(v.Events, e)
+			if s.sink != nil {
+				pending = append(pending, emission{snapshot(*v), e})
+			}
 		}
 	}
+	sink := s.sink
+	s.mu.Unlock()
+	s.emitAll(sink, pending)
 }
 
 // ViolatedPIDs returns a map of PIDs currently in active violation.
