@@ -399,13 +399,16 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, history *db.QueryHistory, app
 	setupPaneNav(layout, []borderedPrimitive{info, query, activityTable}, app, func(evt *tcell.EventKey) *tcell.EventKey {
 		switch evt.Rune() {
 		case 'c':
+			// Read the query on screen now, on the UI goroutine: the view re-renders
+			// the backend's current query, which may differ from the one it opened
+			// on. Pinned to it, a session that has moved on to a newer query is
+			// not canceled.
+			shown := cur
+			target := db.BackendTarget(shown.ID())
+			if !shown.QueryStart.IsZero() {
+				target = db.QueryTarget(shown.ID(), shown.QueryStart)
+			}
 			go func() {
-				// Pinned to the query the user is looking at: if the session has
-				// moved on to a newer one, nothing is canceled.
-				target := db.BackendTarget(q.ID())
-				if !q.QueryStart.IsZero() {
-					target = db.QueryTarget(q.ID(), q.QueryStart)
-				}
 				err := dbConn.CancelQueryByID(context.Background(), target)
 				app.QueueUpdateDraw(func() {
 					statusMsg = signalStatus("Canceled", "canceling", pid, err)
@@ -619,7 +622,7 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, history *db.Query
 		switch evt.Rune() {
 		case 't':
 			go func() {
-				err := dbConn.TerminateBackendByID(context.Background(), db.BackendTarget(t.ID()))
+				err := dbConn.TerminateBackendByID(context.Background(), db.TransactionTarget(t.ID(), t.XactStart))
 				app.QueueUpdateDraw(func() {
 					statusMsg = signalStatus("Terminated", "terminating", pid, err)
 					renderAll(curTxn)
