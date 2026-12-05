@@ -21,6 +21,7 @@ type Databases struct {
 	db         *db.DB
 	fetch      func(context.Context) ([]db.DatabaseInfo, error)
 	databases  []db.DatabaseInfo
+	shown      []db.DatabaseInfo // rows on screen: databases through the filter
 	filterText string
 	status     fetchStatus
 	health     health.Reporter
@@ -96,6 +97,17 @@ func (v *Databases) Stop() {
 	}
 }
 
+// SelectedDatabase returns the name of the database at the selected row.
+func (v *Databases) SelectedDatabase() (string, bool) {
+	row, _ := v.table.GetSelection()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if row < 1 || row > len(v.shown) {
+		return "", false
+	}
+	return v.shown[row-1].Name, true
+}
+
 // SetFilter sets the filter text for searching across all columns.
 func (v *Databases) SetFilter(text string) {
 	v.mu.Lock()
@@ -122,6 +134,10 @@ func (v *Databases) render() {
 	defer v.mu.Unlock()
 
 	selectedRow, _ := v.table.GetSelection()
+	var prevKey string
+	if selectedRow >= 1 && selectedRow <= len(v.shown) {
+		prevKey = v.shown[selectedRow-1].Name
+	}
 
 	v.table.Clear()
 	v.status.decorate(v.table)
@@ -140,9 +156,14 @@ func (v *Databases) render() {
 
 	v.status.placeholder(v.table)
 
+	v.shown = v.shown[:0]
+	var keys []string
 	row := 1
 	for _, d := range v.databases {
-		sizeStr := formatSize(d.Size)
+		sizeStr := "-" // the role may not measure a database it cannot connect to
+		if d.Size >= 0 {
+			sizeStr = formatSize(d.Size)
+		}
 
 		if v.filterText != "" {
 			match := false
@@ -158,14 +179,14 @@ func (v *Databases) render() {
 			}
 		}
 
-		color := tcell.ColorWhite
-		v.table.SetCell(row, 0, tview.NewTableCell(d.Name).SetTextColor(color).SetExpansion(1))
+		color := theme.ColorFg
+		v.table.SetCell(row, 0, tview.NewTableCell(escapeTags(d.Name)).SetTextColor(color).SetExpansion(1))
 		v.table.SetCell(row, 1, tview.NewTableCell(sizeStr).SetTextColor(color))
-		v.table.SetCell(row, 2, tview.NewTableCell(d.Owner).SetTextColor(color))
+		v.table.SetCell(row, 2, tview.NewTableCell(escapeTags(d.Owner)).SetTextColor(color))
+		v.shown = append(v.shown, d)
+		keys = append(keys, d.Name)
 		row++
 	}
 
-	if selectedRow > 0 && selectedRow < v.table.GetRowCount() {
-		v.table.Select(selectedRow, 0)
-	}
+	reselect(v.table, selectedRow, prevKey, keys)
 }

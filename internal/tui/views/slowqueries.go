@@ -2,6 +2,7 @@ package views
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ type SlowQueries struct {
 	db         *db.DB
 	fetch      func(context.Context) ([]db.SlowQuery, error)
 	data       []db.SlowQuery
+	shown      []db.SlowQuery // rows on screen: data through the filter
 	filterText string
 	status     fetchStatus
 	health     health.Reporter
@@ -98,9 +100,27 @@ func (v *SlowQueries) SetFilter(text string) {
 	v.render()
 }
 
+// SelectedQuery returns the statement at the selected row.
+func (v *SlowQueries) SelectedQuery() (db.SlowQuery, bool) {
+	row, _ := v.table.GetSelection()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if row < 1 || row > len(v.shown) {
+		return db.SlowQuery{}, false
+	}
+	return v.shown[row-1], true
+}
+
 func (v *SlowQueries) refresh() {
 	data, err := fetchWithTimeout(v.fetch)
-	v.health.Report("slow queries", err)
+	// A server without pg_stat_statements answered fine: that is a missing
+	// feature the view explains itself, not a connection problem, so it must
+	// not paint the connection indicator as degraded.
+	if isExtensionMissing(err) {
+		v.health.Report("slow queries", nil)
+	} else {
+		v.health.Report("slow queries", err)
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if err != nil {
@@ -111,14 +131,40 @@ func (v *SlowQueries) refresh() {
 	v.status.succeeded(time.Now())
 }
 
+func isExtensionMissing(err error) bool {
+	var ext health.ExtensionError
+	return errors.As(err, &ext)
+}
+
+// extensionHelp is shown in place of the table when pg_stat_statements is not
+// usable and nothing has ever loaded. Both causes (not created in this
+// database, created but not preloaded) end in the same fix.
+var extensionHelp = []string{
+	"pg_stat_statements is not available on this server.",
+	"",
+	"It records per-statement timing and is what this view reads. To enable it:",
+	"",
+	"  1. Add it to shared_preload_libraries in postgresql.conf:",
+	"       shared_preload_libraries = 'pg_stat_statements'",
+	"  2. Restart PostgreSQL. A reload is not enough.",
+	"  3. In the database tusk connects to, run:",
+	"       CREATE EXTENSION pg_stat_statements;",
+	"",
+	"Managed services (RDS, Cloud SQL, ...) set the preload through their parameter groups or flags.",
+}
+
 func (v *SlowQueries) render() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	sel, _ := v.table.GetSelection()
+	var prevKey string
+	if sel >= 1 && sel <= len(v.shown) {
+		prevKey = slowKey(v.shown[sel-1])
+	}
 	v.table.Clear()
 	v.status.decorate(v.table)
 
-	headers := []string{"QUERY", "CALLS", "TOTAL", "MEAN", "ROWS/CALL", "HIT%"}
+	headers := []string{"QUERY", "DB", "CALLS", "TOTAL", "MEAN", "ROWS/CALL", "HIT%"}
 	for col, h := range headers {
 		cell := tview.NewTableCell(h).
 			SetTextColor(theme.ColorTableHeader).
@@ -130,8 +176,21 @@ func (v *SlowQueries) render() {
 		v.table.SetCell(0, col, cell)
 	}
 
+	v.shown = v.shown[:0]
+	if v.status.err != nil && !v.status.loaded() && isExtensionMissing(v.status.err) {
+		for i, line := range extensionHelp {
+			color := theme.ColorFg
+			if i == 0 {
+				color = theme.ColorYellow
+			}
+			v.table.SetCell(1+i, 0, tview.NewTableCell(escapeTags(line)).
+				SetTextColor(color).SetSelectable(false).SetExpansion(1))
+		}
+		return
+	}
 	v.status.placeholder(v.table)
 
+	var keys []string
 	row := 1
 	for _, s := range v.data {
 		rowsPerCall := int64(0)
@@ -139,29 +198,21 @@ func (v *SlowQueries) render() {
 			rowsPerCall = s.Rows / s.Calls
 		}
 
-		var totalStr string
-		if s.TotalTime >= 1000 {
-			totalStr = formatDuration(time.Duration(s.TotalTime) * time.Millisecond)
-		} else {
-			totalStr = fmt.Sprintf("%.0fms", s.TotalTime)
-		}
-
-		var meanStr string
-		if s.MeanTime >= 1000 {
-			meanStr = formatDuration(time.Duration(s.MeanTime) * time.Millisecond)
-		} else {
-			meanStr = fmt.Sprintf("%.0fms", s.MeanTime)
-		}
-
+		totalStr := formatMillis(s.TotalTime)
+		meanStr := formatMillis(s.MeanTime)
 		calls := fmt.Sprintf("%d", s.Calls)
 		rowsStr := fmt.Sprintf("%d", rowsPerCall)
-		hitStr := fmt.Sprintf("%.1f%%", s.HitRatio*100)
-		queryStr := truncate(s.Query, 80)
+		hitStr := fmt.Sprintf("%.1f%%", s.HitRatio()*100)
+
+		text := oneLine(s.Query)
+		if s.Restricted() {
+			text = restrictedLabel
+		}
 
 		if v.filterText != "" {
 			match := false
 			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{queryStr, calls, totalStr, meanStr, rowsStr, hitStr} {
+			for _, val := range []string{text, s.Database, s.User, calls, totalStr, meanStr, rowsStr, hitStr} {
 				if strings.Contains(strings.ToLower(val), searchText) {
 					match = true
 					break
@@ -172,27 +223,44 @@ func (v *SlowQueries) render() {
 			}
 		}
 
-		values := []string{
-			queryStr,
-			calls,
-			totalStr,
-			meanStr,
-			rowsStr,
-			hitStr,
-		}
+		values := []string{truncate(text, 80), s.Database, calls, totalStr, meanStr, rowsStr, hitStr}
 		for col, val := range values {
 			cell := tview.NewTableCell(val).SetTextColor(theme.ColorFg)
-			if col == 0 {
+			switch col {
+			case 0:
 				// Query text goes through tview's tag parser; escape it so
 				// bracketed literals render verbatim.
 				cell.SetText(escapeTags(val)).SetExpansion(1)
+				if s.Restricted() {
+					cell.SetTextColor(colorMuted)
+				}
+			case 1:
+				cell.SetText(escapeTags(val))
 			}
 			v.table.SetCell(row, col, cell)
 		}
+		v.shown = append(v.shown, s)
+		keys = append(keys, slowKey(s))
 		row++
 	}
 
-	if sel > 0 && sel < v.table.GetRowCount() {
-		v.table.Select(sel, 0)
+	if row == 1 && v.status.err == nil && v.status.loaded() {
+		if v.filterText != "" {
+			noteRow(v.table, "No statements match the filter.")
+		} else {
+			noteRow(v.table, "pg_stat_statements has not recorded any statements yet.")
+		}
 	}
+
+	reselect(v.table, sel, prevKey, keys)
+}
+
+// restrictedLabel is shown for a statement whose text the server withheld.
+const restrictedLabel = db.InsufficientPrivilegeText + " (needs pg_read_all_stats)"
+
+// slowKey identifies a statement across refreshes. The server hides the
+// queryid of statements the role may not see, so those share a key per
+// database and user; that is enough to keep a cursor near where it was.
+func slowKey(s db.SlowQuery) string {
+	return fmt.Sprintf("%d/%s/%s", s.QueryID, s.Database, s.User)
 }

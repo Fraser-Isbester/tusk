@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
@@ -149,4 +150,55 @@ func boolIcon(b bool) string {
 		return "\u2713"
 	}
 	return "\u2717"
+}
+
+// formatMillis renders a duration given in milliseconds (as pg_stat_statements
+// reports it) with enough precision that a 0.05ms statement is not "0ms".
+func formatMillis(ms float64) string {
+	switch {
+	case ms < 10:
+		return fmt.Sprintf("%.2fms", ms)
+	case ms < 1000:
+		return fmt.Sprintf("%.0fms", ms)
+	default:
+		return formatDuration(time.Duration(ms * float64(time.Millisecond)))
+	}
+}
+
+// oneLine collapses every run of whitespace, newlines included, to one space.
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// reselect puts the cursor back on the row a refresh or filter change moved:
+// the row whose key equals prevKey if it is still shown, else the old row
+// position if that still exists. keys[i] is the key of table row i+1.
+func reselect(t *tview.Table, prevRow int, prevKey string, keys []string) {
+	if prevKey != "" {
+		for i, k := range keys {
+			if k == prevKey {
+				t.Select(i+1, 0)
+				return
+			}
+		}
+	}
+	if prevRow > 0 && prevRow < t.GetRowCount() {
+		t.Select(prevRow, 0)
+	}
+}
+
+// keyAt is the key of table row row, or "" when there is no such data row.
+func keyAt(keys []string, row int) string {
+	if row < 1 || row > len(keys) {
+		return ""
+	}
+	return keys[row-1]
+}
+
+var colorMuted = tcell.NewRGBColor(0x80, 0x80, 0x80)
+
+// noteRow fills the first body row with a muted, unselectable message.
+func noteRow(t *tview.Table, text string) {
+	t.SetCell(1, 0, tview.NewTableCell(text).
+		SetTextColor(colorMuted).
+		SetSelectable(false).
+		SetExpansion(1))
 }
