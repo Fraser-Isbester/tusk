@@ -3,7 +3,6 @@ package config
 import (
 	"bytes"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,13 +23,25 @@ type Config struct {
 // use omitempty so profiles written back to disk (by the setup screen) stay
 // clean and don't bake in defaults.
 type Profile struct {
-	Host            string             `yaml:"host,omitempty"`
-	Port            int                `yaml:"port,omitempty"`
-	User            string             `yaml:"user,omitempty"`
-	Password        string             `yaml:"password,omitempty"`
-	Database        string             `yaml:"database,omitempty"`
-	SSLMode         string             `yaml:"sslmode,omitempty"`
-	URL             string             `yaml:"url,omitempty"`
+	Host     string `yaml:"host,omitempty"`
+	Port     int    `yaml:"port,omitempty"`
+	User     string `yaml:"user,omitempty"`
+	Password string `yaml:"password,omitempty"`
+	Database string `yaml:"database,omitempty"`
+	SSLMode  string `yaml:"sslmode,omitempty"`
+	URL      string `yaml:"url,omitempty"`
+	// Service names a pg_service.conf entry (resolved by pgx via PGSERVICEFILE
+	// or ~/.pg_service.conf). Fields set on the profile override it.
+	Service string `yaml:"service,omitempty"`
+	// PasswordCommand is an argv (no shell) whose trimmed stdout is the
+	// password. It runs for every new physical connection.
+	PasswordCommand        []string      `yaml:"password_command,omitempty"`
+	PasswordCommandTimeout time.Duration `yaml:"password_command_timeout,omitempty"` // default 10s
+	// PgpassHost/PgpassPort name the ~/.pgpass entry to use when a tunnel makes
+	// the real host unreachable by its own name (the connection goes to
+	// 127.0.0.1:<local_port>, which no pgpass line matches).
+	PgpassHost      string             `yaml:"pgpass_host,omitempty"`
+	PgpassPort      int                `yaml:"pgpass_port,omitempty"` // default 5432
 	Readonly        bool               `yaml:"readonly,omitempty"`
 	Color           string             `yaml:"color,omitempty"`
 	RefreshInterval time.Duration      `yaml:"refresh_interval,omitempty"`
@@ -51,55 +62,6 @@ type ConnectConfig struct {
 	RemotePort int      `yaml:"remote_port,omitempty"` // kube: remote port (default 5432)
 	LocalPort  int      `yaml:"local_port,omitempty"`  // 0 = auto-pick a free port
 	Command    []string `yaml:"command,omitempty"`     // exec: argv, {local_port} substituted
-}
-
-// ConnectionString returns a PostgreSQL connection string for this profile.
-// If URL is set directly, it is returned as-is. Otherwise, the string is
-// assembled from the individual fields using localhost/5432 defaults.
-func (p Profile) ConnectionString() string {
-	if p.URL != "" {
-		return p.URL
-	}
-	host := p.Host
-	if host == "" {
-		host = "localhost"
-	}
-	port := p.Port
-	if port == 0 {
-		port = 5432
-	}
-	return p.DSN(host, port)
-}
-
-// DSN builds a connection string against the given host and port using the
-// profile's credentials, database, and sslmode (ignoring Host/Port/URL). It is
-// used when a tunnel supplies the local endpoint.
-func (p Profile) DSN(host string, port int) string {
-	user := p.User
-	if user == "" {
-		user = "postgres"
-	}
-	db := p.Database
-	if db == "" {
-		db = "postgres"
-	}
-	sslmode := p.SSLMode
-	if sslmode == "" {
-		sslmode = "disable"
-	}
-	// url.URL escapes userinfo and path itself; hand-built strings missed
-	// ':' in the user and reserved characters in the database name.
-	u := url.URL{
-		Scheme:   "postgres",
-		User:     url.User(user),
-		Host:     fmt.Sprintf("%s:%d", host, port),
-		Path:     "/" + db,
-		RawQuery: "sslmode=" + url.QueryEscape(sslmode),
-	}
-	if p.Password != "" {
-		u.User = url.UserPassword(user, p.Password)
-	}
-	return u.String()
 }
 
 // configPath returns the default configuration file path (~/.config/tusk/config.yaml).
@@ -180,6 +142,9 @@ func (c *Config) ResolveProfile(name string) (Profile, error) {
 	if !ok {
 		return Profile{}, fmt.Errorf("profile %q not found", name)
 	}
+	if err := p.Validate(name); err != nil {
+		return Profile{}, err
+	}
 	return p, nil
 }
 
@@ -190,7 +155,8 @@ func applyProfileDefaults(cfg *Config) {
 		cfg.Profiles = make(map[string]Profile)
 	}
 	for name, p := range cfg.Profiles {
-		if p.Port == 0 {
+		// A service may supply the port, so don't shadow it with a default.
+		if p.Port == 0 && p.Service == "" {
 			p.Port = 5432
 		}
 		if p.RefreshInterval == 0 {
