@@ -129,6 +129,86 @@ profiles:
         dry_run: true
 ```
 
+### Credentials
+
+Keep passwords out of `config.yaml`. A profile's password comes from the first
+of these that applies:
+
+1. `password_command` — an argv (no shell) whose trimmed stdout is the password,
+   re-run for every new connection.
+2. `password:`, or a password embedded in `url:`.
+3. `PGPASSWORD`.
+4. `~/.pgpass` (or `$PGPASSFILE`), matched on `host:port:database:user`. It is
+   only consulted when nothing above supplied a password.
+
+`password_command` cannot be combined with `password` or a password in `url`;
+tusk names the profile in the error and does not connect.
+
+**pgpass.** Omit `password` and tusk connects without one, so pgpass applies.
+A profile with `host`/`port` is matched on those, like `psql`. A tunneled
+profile connects to `127.0.0.1:<local_port>`, which no pgpass line matches, so
+name the entry to use (`pgpass_port` defaults to 5432):
+
+```yaml
+profiles:
+  prod:                      # ~/.pgpass: db.internal:5432:appdb:readonly:s3cret
+    host: db.internal
+    user: readonly
+    database: appdb
+  prod-tunnel:
+    connect: {via: kube-port-forward, target: svc/postgres, namespace: databases}
+    user: readonly
+    database: appdb
+    pgpass_host: db.internal
+    pgpass_port: 5432
+```
+
+**Service file.** `service:` selects an entry in `~/.pg_service.conf`
+(`$PGSERVICEFILE`). Fields on the profile override the service; fields it
+leaves unset come from the service, so tusk's usual `postgres` user, `postgres`
+database and `sslmode: disable` defaults do not apply to a profile with a
+`service`. Tunnels still supply host and port. `service` and `url` are mutually
+exclusive (a `service=` inside a `url` also works). The password still comes
+from the list above, typically pgpass.
+
+```yaml
+profiles:
+  prod:
+    service: prod            # [prod] host=db.internal user=readonly dbname=appdb
+    readonly: true
+```
+
+**password_command.** For short-lived credentials. The command is re-run for
+every new physical connection, so a pool that outlives a token keeps working.
+It has `password_command_timeout` (default `10s`), its output is limited to
+16 KiB, and failures show the tail of its stderr (never the password).
+
+```yaml
+profiles:
+  rds:
+    host: mydb.abc123.us-east-1.rds.amazonaws.com
+    user: iam_monitor
+    database: appdb
+    sslmode: require
+    password_command:
+      - aws
+      - rds
+      - generate-db-auth-token
+      - --hostname=mydb.abc123.us-east-1.rds.amazonaws.com
+      - --port=5432
+      - --username=iam_monitor
+  vault:
+    host: db.internal
+    user: tusk_monitor
+    database: appdb
+    password_command: ["vault", "kv", "get", "-field=password", "secret/tusk/db"]
+```
+
+> **Security:** `password_command` runs with your privileges, so `config.yaml`
+> is executable configuration. tusk refuses to run it when the file is writable
+> by group or others (`chmod go-w ~/.config/tusk/config.yaml`; not checked on
+> Windows). Don't point it at a program an attacker could replace.
+
 ### Rule fields
 
 | Field | Description |
