@@ -20,9 +20,6 @@ import (
 	"github.com/fraser-isbester/tusk/internal/tui/views"
 )
 
-// pollInterval is how often activity snapshots and server info are fetched.
-const pollInterval = 2 * time.Second
-
 // helpPage is the page name of the help screen.
 const helpPage = "help-detail"
 
@@ -92,9 +89,31 @@ type App struct {
 	filterText   string
 }
 
-func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, connUser string, readonly bool, engine *rules.Engine) *App {
-	refresher := refresh.New(pollInterval)
-	poller := snapshot.NewPoller(database, pollInterval)
+// Option customizes an App.
+type Option func(*options)
+
+type options struct {
+	refreshInterval time.Duration
+}
+
+// WithRefreshInterval sets how often the snapshot poller, the fast views and
+// the header refresh. Slow views keep their own, longer cadence. Non-positive
+// values are ignored, leaving the 2s default.
+func WithRefreshInterval(d time.Duration) Option {
+	return func(o *options) {
+		if d > 0 {
+			o.refreshInterval = d
+		}
+	}
+}
+
+func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, connUser string, readonly bool, engine *rules.Engine, opts ...Option) *App {
+	o := options{refreshInterval: config.DefaultRefreshInterval}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	refresher := refresh.New(o.refreshInterval)
+	poller := snapshot.NewPoller(database, o.refreshInterval)
 	a := &App{
 		app:          tview.NewApplication(),
 		db:           database,
