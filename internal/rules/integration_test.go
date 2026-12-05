@@ -288,6 +288,37 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 		Consistently(second).WithTimeout(500 * time.Millisecond).ShouldNot(Receive())
 	})
 
+	It("does not signal the waiter of a lock violation that closed when the holder committed", func() {
+		holderApp, waiterApp := pgtest.UniqueName("rule_lk_holder"), pgtest.UniqueName("rule_lk_waiter")
+		holder, _ := client(holderApp)
+		waiter, _ := client(waiterApp)
+		_, err := holder.Exec(ctx, "CREATE TABLE IF NOT EXISTS lk_t (id int)")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = holder.Exec(ctx, "BEGIN; LOCK TABLE lk_t IN ACCESS EXCLUSIVE MODE")
+		Expect(err).NotTo(HaveOccurred())
+		done := pgtest.Background(ctx, waiter, "SELECT count(*) FROM lk_t")
+
+		engine := engineFor(rules.RuleConfig{
+			Name: "copilot", Resource: "lock", Action: "terminate", DryRun: true,
+			When: "blocked_app == '" + waiterApp + "'",
+		})
+		Eventually(func() int {
+			engine.Evaluate(ctx, snapshot())
+			return len(engine.RecentViolations())
+		}).WithTimeout(10 * time.Second).Should(Equal(1))
+		id := engine.RecentViolations()[0].ID()
+
+		_, err = holder.Exec(ctx, "COMMIT")
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(done).WithTimeout(5 * time.Second).Should(Receive(BeNil()))
+		engine.Evaluate(ctx, snapshot()) // no longer blocked: the violation closes
+		Expect(engine.RecentViolations()[0].Active).To(BeFalse())
+
+		Expect(engine.ManualAction(id)).To(ContainSubstring("violation closed"))
+		var n int
+		Expect(waiter.QueryRow(ctx, "SELECT count(*) FROM lk_t").Scan(&n)).To(Succeed()) // still connected
+	})
+
 	Describe("with a restricted monitoring role", func() {
 		// victim starts an idle-in-transaction session owned by the (super)user
 		// running the suite, which the roles below are not.
