@@ -279,6 +279,114 @@ var _ = Describe("Confirmed kills against PostgreSQL", Label("integration"), Ord
 		Expect(exists(blockedPID)).To(BeTrue())
 	})
 
+	It("does not terminate a session that moved on from the query a terminate dialog showed", func() {
+		c, pid := connect(plainRole())
+		first := pgtest.Background(ctx, c, "SELECT pg_sleep(60)")
+		q1 := sleepingQuery(database, pid)
+
+		req, err := TerminateQueryRequest(q1)
+		Expect(err).NotTo(HaveOccurred())
+		killer.Request(req, done) // the dialog is open on q1
+
+		rawCancel(pid)
+		Eventually(first).WithTimeout(5 * time.Second).Should(Receive(HaveOccurred()))
+		second := pgtest.Background(ctx, c, "SELECT pg_sleep(3)")
+		Eventually(func() time.Time {
+			q2, ok := queryOf(database, pid)
+			if !ok {
+				return time.Time{}
+			}
+			return q2.QueryStart
+		}).WithTimeout(10 * time.Second).Should(And(Not(BeZero()), Not(Equal(q1.QueryStart))))
+
+		host.press(char('y'))
+		host.drain()
+		Expect(got).To(HaveLen(1))
+		Expect(got[0].Kind).To(Equal(KillGone))
+		Expect(exists(pid)).To(BeTrue())
+		Eventually(second).WithTimeout(15 * time.Second).Should(Receive(BeNil()))
+		var one int
+		Expect(c.QueryRow(ctx, "SELECT 1").Scan(&one)).To(Succeed())
+	})
+
+	It("does not terminate a blocker that has begun another transaction since the lock row was drawn", func() {
+		_, err := admin.Exec(ctx, "CREATE TABLE IF NOT EXISTS kill_locks (id int); GRANT ALL ON kill_locks TO PUBLIC")
+		Expect(err).NotTo(HaveOccurred())
+		dsn := plainRole()
+		blocker, blockerPID := connect(dsn)
+		blocked, blockedPID := connect(dsn)
+		_, err = blocker.Exec(ctx, "BEGIN; LOCK TABLE kill_locks IN ACCESS EXCLUSIVE MODE")
+		Expect(err).NotTo(HaveOccurred())
+		waiting := pgtest.Background(ctx, blocked, "SELECT count(*) FROM kill_locks")
+
+		var l db.Lock
+		Eventually(func() bool {
+			ls, err := database.GetLocks(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			for _, x := range ls {
+				if x.BlockingPID == blockerPID && x.BlockedPID == blockedPID {
+					l = x
+					return true
+				}
+			}
+			return false
+		}).WithTimeout(10 * time.Second).Should(BeTrue())
+		Expect(l.BlockingXactStart.IsZero()).To(BeFalse())
+
+		req, err := TerminateBlockerRequest(l) // a static row, as the lock detail view holds it
+		Expect(err).NotTo(HaveOccurred())
+		killer.Request(req, done)
+
+		_, err = blocker.Exec(ctx, "COMMIT; BEGIN; SELECT 1") // a new transaction, same backend
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(waiting).WithTimeout(10 * time.Second).Should(Receive(BeNil()))
+
+		host.press(char('y'))
+		host.drain()
+		Expect(got[0].Kind).To(Equal(KillGone))
+		Expect(exists(blockerPID)).To(BeTrue())
+		var one int
+		Expect(blocker.QueryRow(ctx, "SELECT 1").Scan(&one)).To(Succeed())
+	})
+
+	It("refuses a session that took a protected application_name while the dialog was open", func() {
+		dsn := plainRole()
+		guards = rules.NewGuards(rules.Safety{Superusers: true, Replication: true, Apps: []string{"pg_dump*"}}, database)
+		guards.Refresh(ctx)
+		killer = NewKiller(sig, guards, host, true)
+
+		c, pid := connect(dsn)
+		_, err := c.Exec(ctx, "BEGIN; SELECT 1")
+		Expect(err).NotTo(HaveOccurred())
+		var t db.Transaction
+		Eventually(func() bool {
+			ts, err := database.GetTransactions(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			for _, x := range ts {
+				if x.PID == pid {
+					t = x
+					return true
+				}
+			}
+			return false
+		}).Should(BeTrue())
+
+		req, err := TerminateTransactionRequest(t)
+		Expect(err).NotTo(HaveOccurred())
+		killer.Request(req, done)
+		Expect(host.opened).To(Equal(1)) // allowed under the name it had
+
+		_, err = c.Exec(ctx, "SET application_name = 'pg_dump_nightly'")
+		Expect(err).NotTo(HaveOccurred())
+		host.press(char('y'))
+		host.drain()
+
+		Expect(got).To(HaveLen(1))
+		Expect(got[0].Kind).To(Equal(KillGuarded))
+		Expect(got[0].Message).To(ContainSubstring("protect.apps"))
+		Expect(exists(pid)).To(BeTrue())
+	})
+
 	It("refuses a protected superuser session with the guard named, and the session is untouched", func() {
 		c, pid := connect(tmp.DSN) // the admin role: a superuser
 		running := pgtest.Background(ctx, c, "SELECT pg_sleep(60)")

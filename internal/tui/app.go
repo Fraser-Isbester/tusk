@@ -915,7 +915,7 @@ func (a *App) showHelp() {
 		"",
 		h + "  Cancel / Terminate" + r,
 		fmt.Sprintf("    %sc%s      %sCancel the selected query (session stays)%s", k, r, d, r),
-		fmt.Sprintf("    %st%s      %sTerminate the selected session%s", k, r, d, r),
+		fmt.Sprintf("    %st%s      %sTerminate the selected session (if unchanged)%s", k, r, d, r),
 		fmt.Sprintf("    %sEnter%s  %sOn a violation, fire its action%s", k, r, d, r),
 		fmt.Sprintf("    %sEach asks first: %sy%s%s confirms, %sn%s%s or %sEsc%s%s dismiss.%s", d, k, r, d, k, r, d, k, r, d, r),
 		fmt.Sprintf("    %sEnter presses the focused button (No).%s", d, r),

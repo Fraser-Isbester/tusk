@@ -159,8 +159,17 @@ one truncated line. A terminate says it ends the session and rolls back its open
   start) is captured from the row when you press the key and checked by the database in the same
   statement as the signal. If the session ran another query or transaction or went away while the dialog
   was open, nothing is signaled and the status line says the session or query has ended.
-  Cancel is pinned to the query on the row, terminate on a queries row to its session, terminate on a
-  transactions row to that transaction, and terminate on a locks row to the blocker's session.
+  Cancel and terminate on a queries row are pinned to the statement on the row, terminate on a
+  transactions row to that transaction, and terminate on a locks row to the blocker's transaction (the
+  one holding the lock). A session that has moved on to another statement or transaction is left alone.
+  A row whose identity is hidden from the monitoring role (`pg_read_all_stats`), or that never had one
+  (a history entry, a session that has run nothing), is refused with a message saying which.
+- The guards are checked again when you confirm, and the database re-checks the session's
+  `application_name` in the same statement as the signal: a session that took a protected name while
+  the dialog was open is refused.
+- One request is in flight at a time; another `c` or `t` is refused with a status message until the
+  result is shown (and, with `confirm_kills: false`, for a second after it, so a held key does not
+  walk down the list).
 - The guards below apply to these keys too: a protected role or application, a session that is not a
   client backend, and tusk's own connections are refused with a message naming the guard, and no
   dialog opens.

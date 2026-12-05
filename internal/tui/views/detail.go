@@ -399,8 +399,8 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, history *db.QueryHistory, app
 		case 'c', 't':
 			// Built from the query on screen now, on the UI goroutine: the view
 			// re-renders the backend's current query, which may differ from the
-			// one it opened on. Cancel is pinned to that statement and terminate
-			// to its session, so a session that has moved on is not canceled.
+			// one it opened on. Both are pinned to that statement, so a session
+			// that has moved on is neither canceled nor terminated.
 			build := CancelQueryRequest
 			if evt.Rune() == 't' {
 				build = TerminateQueryRequest
@@ -942,8 +942,8 @@ func NewLockDetailView(l db.Lock, k *Killer) *tview.Flex {
 
 	layout.SetInputCapture(func(evt *tcell.EventKey) *tcell.EventKey {
 		if evt.Rune() == 't' {
-			// The blocker named on screen, pinned to its backend; the row has no
-			// transaction start to pin it tighter.
+			// The blocker named on screen, pinned to the transaction it held the
+			// lock in when this snapshot was taken.
 			req, err := TerminateBlockerRequest(l)
 			requestKill(k, req, err, func(msg string) { meta.SetText(msg + "\n" + metaText) })
 			return nil
