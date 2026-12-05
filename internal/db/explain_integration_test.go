@@ -54,7 +54,8 @@ var _ = Describe("Explain against PostgreSQL", Label("integration"), Ordered, Co
 	})
 
 	req := func(sql string) db.ExplainRequest {
-		return db.ExplainRequest{SQL: sql, Database: tmp.Name, Source: db.FromStatements}
+		// The test role is usually a superuser, which must confirm.
+		return db.ExplainRequest{SQL: sql, Database: tmp.Name, Source: db.FromStatements, ConfirmedRisk: true}
 	}
 	count := func(table string) int {
 		GinkgoHelper()

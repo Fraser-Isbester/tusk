@@ -125,6 +125,8 @@ var _ = Describe("PlanExplain", func() {
 				Entry("after a dollar quote", "SELECT $$x$$; DROP TABLE t", 2),
 				Entry("after a block comment", "SELECT 1 /* ; */; DROP TABLE t", 2),
 				Entry("three", "SELECT 1; SELECT 2; SELECT 3", 3),
+				Entry("after a line comment ended by a lone CR", "SELECT 1 --\r; COMMIT; CREATE TABLE pwn_b(a int --\n)", 3),
+				Entry("after a line comment ended by CRLF", "SELECT 1 --x\r\n; DROP TABLE t", 2),
 			)
 
 			It("sees the real boundary with backslash escapes when standard_conforming_strings is off", func() {
@@ -241,6 +243,33 @@ var _ = Describe("PlanExplain", func() {
 		It("checks the cheapest facts first: an empty text is empty, not 'other database'", func() {
 			Expect(refusal(db.ExplainRequest{Database: "billing"}, env).Reason).To(Equal(db.RefuseEmpty))
 		})
+	})
+
+	Describe("a privileged role", func() {
+		BeforeEach(func() { env.Privileged, env.Role = true, "postgres" })
+
+		It("is refused until the person has confirmed, naming the role", func() {
+			r := refusal(req("SELECT 1"), env)
+			Expect(r.Reason).To(Equal(db.RefuseNeedsConfirmation))
+			Expect(r.Message).To(ContainSubstring("postgres"))
+			Expect(r.Message).To(ContainSubstring("arbitrary code"))
+		})
+
+		It("plans once the request carries the confirmation", func() {
+			r := req("SELECT 1")
+			r.ConfirmedRisk = true
+			_, err := db.PlanExplain(r, env)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("still reports the other refusals first", func() {
+			Expect(refusal(req("SELECT 1; SELECT 2"), env).Reason).To(Equal(db.RefuseMultiple))
+		})
+	})
+
+	It("does not ask an unprivileged role to confirm", func() {
+		_, err := db.PlanExplain(req("SELECT 1"), env)
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	It("renders versions", func() {

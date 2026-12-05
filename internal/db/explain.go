@@ -42,22 +42,46 @@ import (
 //     then run with the simple protocol, the only one that leaves $n unbound.
 //  4. A READ ONLY transaction, always rolled back. Should layers 1 and 3 both
 //     fail and a second statement reach the server, a write in it fails with
-//     25006 (read_only_sql_transaction). EXPLAIN itself is permitted in it.
+//     25006 (read_only_sql_transaction). EXPLAIN itself is permitted in it. It
+//     is not a defense against code run while planning: it does not stop COPY
+//     ... TO PROGRAM or other effects that are not table writes (see below).
 //  5. SET LOCAL statement_timeout and lock_timeout, so planning that blocks
 //     behind another session's lock (planning takes locks on every relation
 //     the statement names) or runs long gives up instead of holding a pooled
 //     connection.
-//  6. A connection of its own for the duration (Acquire), so none of the
-//     above can leak into the pool's other users, and a transaction that did
-//     not end cleanly makes the pool destroy the connection on release.
+//  6. A connection of its own that is destroyed afterwards. Layers 1-5 stop the
+//     statement from being run; they do not make planning safe (see below),
+//     so the connection is treated as having run hostile code. After
+//     planning, success or failure, it is closed and never goes back to the
+//     pool: ROLLBACK ends the transaction but not session state (advisory
+//     locks, set_config(..., false), temp objects, listeners). explainOn still
+//     issues the ROLLBACK first, so locks are released promptly and the
+//     connection is clean if a caller reuses it; the destruction is what the
+//     pool relies on.
 //
-// Residual risk, which no layer removes: EXPLAIN without ANALYZE does not run
-// the statement, but it does plan it. Planning takes locks (it can wait
-// behind, and for a moment be waited on by, other sessions), reads catalogs
-// and statistics, and evaluates immutable functions with constant arguments
-// (and, for estimates, stable ones). A function wrongly marked IMMUTABLE that
-// has side effects other than writing (read-only blocks writes) therefore
-// runs, with tusk's role. Volatile functions are never called.
+// Residual risk, which no layer removes, and which is why a privileged role
+// must confirm each time (ExplainRequest.ConfirmedRisk): EXPLAIN without
+// ANALYZE does not run the statement, but planning evaluates functions, and
+// not only those visible in the statement text. The planner folds calls to
+// IMMUTABLE functions with constant arguments (and, for estimates, STABLE
+// ones) and it does so for expressions it reads from the catalog: partial-index
+// predicates, column defaults, generated columns, check constraints, view and
+// row-level-security expressions. Explaining an innocent
+// "SELECT * FROM orders WHERE id = 1" can therefore run a function nobody put
+// in the statement. Such a function can be declared IMMUTABLE and call
+// anything, including VOLATILE code. A READ ONLY transaction does not stop
+// that code from doing what is not transactional or not a write: COPY ... TO
+// PROGRAM, advisory locks, set_config, calls out of the database. So EXPLAIN
+// can run arbitrary code with tusk's privileges: as the server's operating
+// system user when tusk's role is a superuser or can execute server programs.
+// Nothing in tusk can tell a harmless function from a hostile one.
+//
+// The guard is therefore about who is asking: Privileged (superuser, or a
+// member of pg_execute_server_program or pg_write_server_files) makes Explain
+// refuse (RefuseNeedsConfirmation) unless the request says the person was
+// told and confirmed. A role that is not privileged can still be harmed by,
+// and can still harm, what it can reach (locks, resource use), but cannot run
+// programs on the server.
 
 // ExplainSource says where the statement text came from, which decides what
 // can be wrong with it.
@@ -89,6 +113,11 @@ type ExplainRequest struct {
 	// StatementTimeout and LockTimeout bound planning; zero means the defaults.
 	StatementTimeout time.Duration
 	LockTimeout      time.Duration
+	// ConfirmedRisk says the person has been told that planning can run
+	// arbitrary code with tusk's privileges and chose to go on. It is only
+	// consulted when the role is Privileged; it is never remembered between
+	// requests.
+	ConfirmedRisk bool
 }
 
 // ExplainResult is a plan and what it was planned against.
@@ -103,6 +132,7 @@ type ExplainResult struct {
 	Generic       bool
 	Database      string
 	Role          string // the role planning ran as: tusk's, not the original session's
+	Privileged    bool   // the role could run programs on the server
 	SearchPath    string
 	ServerVersion int // server_version_num
 }
@@ -128,6 +158,9 @@ const (
 	RefuseOtherDatabase
 	// RefuseUnknownDatabase: the database is not known.
 	RefuseUnknownDatabase
+	// RefuseNeedsConfirmation: tusk's role is privileged (see ExplainEnv)
+	// and the request does not carry ConfirmedRisk.
+	RefuseNeedsConfirmation
 )
 
 // ExplainRefusal is returned, without touching the statement, when it cannot
@@ -143,8 +176,14 @@ func (e *ExplainRefusal) Error() string { return e.Message }
 type ExplainEnv struct {
 	ServerVersion   int    // server_version_num
 	Database        string // current_database()
+	Role            string // current_user
 	TrackQuerySize  int    // track_activity_query_size, bytes
 	StandardStrings bool   // standard_conforming_strings
+	// Privileged is true when the connected role is a superuser or a member
+	// of pg_execute_server_program or pg_write_server_files: the roles for
+	// which running code during planning reaches the server's operating
+	// system. A role that cannot be looked up counts as privileged.
+	Privileged bool
 }
 
 // ExplainPlan is the outcome of PlanExplain: the exact SQL to send.
@@ -228,6 +267,11 @@ func PlanExplain(req ExplainRequest, env ExplainEnv) (ExplainPlan, error) {
 			scan.Params[0], VersionString(env.ServerVersion))
 	}
 
+	if env.Privileged && !req.ConfirmedRisk {
+		return refuse(RefuseNeedsConfirmation,
+			"Planning can run arbitrary code with tusk's privileges, and tusk's role (%s) is powerful enough to reach the server's operating system. It was not confirmed.", env.Role)
+	}
+
 	span := scan.Statements[0]
 	stmt := text[span.Start:span.End]
 	// A newline, so a statement that is itself a comment-led line cannot
@@ -274,34 +318,73 @@ func VersionString(num int) string {
 	return fmt.Sprintf("%d.%d", num/10000, num%10000)
 }
 
+// privilegedSQL is true for a role whose code could reach the server's
+// operating system: a superuser, or a (possibly non-inheriting) member of
+// pg_execute_server_program or pg_write_server_files. MEMBER, not USAGE, so a
+// role that can SET ROLE into one counts. No row for current_user means the
+// check could not be made, which counts as privileged.
+const privilegedSQL = `COALESCE((
+	SELECT r.rolsuper
+	    OR pg_has_role(r.oid, 'pg_execute_server_program', 'MEMBER')
+	    OR pg_has_role(r.oid, 'pg_write_server_files', 'MEMBER')
+	FROM pg_roles r WHERE r.rolname = current_user), true)`
+
 const explainEnvSQL = `
 SELECT current_database(),
        current_user::text,
        current_setting('server_version_num')::int,
        (SELECT setting::int FROM pg_settings WHERE name = 'track_activity_query_size'),
        current_setting('standard_conforming_strings') = 'on',
-       current_setting('search_path')
+       current_setting('search_path'),
+       ` + privilegedSQL + `
 `
+
+// ExplainPrivileged reports whether tusk's role is one for which planning
+// can reach the server's operating system, so the caller can ask for
+// confirmation before it plans. Callers treat an error as true.
+func (d *DB) ExplainPrivileged(ctx context.Context) (bool, error) {
+	var priv bool
+	if err := d.pool.QueryRow(ctx, "SELECT "+privilegedSQL).Scan(&priv); err != nil {
+		return true, err
+	}
+	return priv, nil
+}
 
 // Explain plans req.SQL with plain EXPLAIN (never ANALYZE) and returns the
 // text plan. A statement that may not be explained comes back as an
 // *ExplainRefusal; a server error (permission denied, a timeout, a missing
 // object) is returned as the pgx error, to be classified by SQLSTATE.
 //
-// It runs on a connection of its own for the duration; see the layers above.
+// It runs on a connection of its own and, once planning has been attempted,
+// destroys that connection instead of returning it to the pool (layer 6).
 func (d *DB) Explain(ctx context.Context, req ExplainRequest) (*ExplainResult, error) {
-	conn, err := d.pool.Acquire(ctx)
+	pc, err := d.pool.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("acquiring a connection: %w", err)
 	}
-	// Release hands the connection back; the pool destroys one that is
-	// closed, busy or still inside a transaction.
-	defer conn.Release()
-	return explainOn(ctx, conn.Conn(), req)
+	res, tainted, err := explainOn(ctx, pc.Conn(), req)
+	if !tainted {
+		// Refused or failed before any planning ran: only catalog reads
+		// happened, and the transaction was rolled back.
+		pc.Release()
+		return res, err
+	}
+	// Hijack takes the connection out of the pool, which opens a fresh one
+	// when it is next needed. Closing it ends the backend, and with it
+	// whatever planning left in the session.
+	raw := pc.Hijack()
+	closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = raw.Close(closeCtx)
+	return res, err
 }
 
 // explainOn runs the planning transaction on conn.
-func explainOn(ctx context.Context, conn *pgx.Conn, req ExplainRequest) (*ExplainResult, error) {
+//
+// tainted is true once planning was attempted: from then on, code the
+// statement or the catalog can reach may have run on conn, and it must not be
+// reused. The deferred rollback ends the transaction in every case.
+func explainOn(ctx context.Context, conn *pgx.Conn, req ExplainRequest) (res *ExplainResult, tainted bool, err error) {
 	stmtTimeout, lockTimeout := req.StatementTimeout, req.LockTimeout
 	if stmtTimeout <= 0 {
 		stmtTimeout = DefaultExplainStatementTimeout
@@ -316,37 +399,38 @@ func explainOn(ctx context.Context, conn *pgx.Conn, req ExplainRequest) (*Explai
 
 	if err := beginPlanning(ctx, conn, stmtTimeout, lockTimeout); err != nil {
 		rollback(conn)
-		return nil, err
+		return nil, false, err
 	}
 	defer rollback(conn)
 
 	var (
 		env  ExplainEnv
-		role string
 		path string
 	)
-	if err := conn.QueryRow(ctx, explainEnvSQL).Scan(&env.Database, &role, &env.ServerVersion, &env.TrackQuerySize, &env.StandardStrings, &path); err != nil {
-		return nil, fmt.Errorf("reading server settings: %w", err)
+	if err := conn.QueryRow(ctx, explainEnvSQL).Scan(&env.Database, &env.Role, &env.ServerVersion, &env.TrackQuerySize, &env.StandardStrings, &path, &env.Privileged); err != nil {
+		return nil, false, fmt.Errorf("reading server settings: %w", err)
 	}
 
 	plan, err := PlanExplain(req, env)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
+	// From here the server plans the statement, and may run code doing so.
 	lines, err := runPlan(ctx, conn, plan.SQL, plan.Generic)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	return &ExplainResult{
 		Plan:          strings.Join(lines, "\n"),
 		Statement:     plan.Statement,
 		Generic:       plan.Generic,
 		Database:      env.Database,
-		Role:          role,
+		Role:          env.Role,
+		Privileged:    env.Privileged,
 		SearchPath:    path,
 		ServerVersion: env.ServerVersion,
-	}, nil
+	}, true, nil
 }
 
 // beginPlanning starts the planning transaction: layers 4 and 5, in one round
