@@ -81,9 +81,10 @@ cleanly on `SIGINT`/`SIGTERM`.
 | Flag | Default | Meaning |
 |---|---|---|
 | `--audit-file <path>` | `-` (stdout) | Append one JSON object per violation event to `path` (created `0600`); `-` writes to stdout. |
+| `--audit-required` | off | Fail closed: never send a `cancel` or `terminate` unless its intent was first durably written to the audit file (see [Fail-closed auditing](#fail-closed-auditing)). Requires `--audit-file`. |
 | `--log-format text\|json` | `text` | Format of operational logs, which go to stderr. |
 
-Every violation event (`detected`, `action`, `cooldown`, `sent`, `error`, `closed`) is audited,
+Every violation event (`detected`, `action`, `cooldown`, `sent`, `error`, `skipped`, `closed`) is audited,
 including dry-run actions that were not executed:
 
 ```json
@@ -100,11 +101,63 @@ including dry-run actions that were not executed:
   empty; lock violations carry `blocking_pid`. `query` is truncated to 1024 characters.
 - Auditing is best-effort: if the sink fails (disk full, closed pipe) the daemon keeps enforcing, logs
   the failure to stderr at most once a minute, and logs `audit recovered` with the number of lost events
-  when writes succeed again. A fail-closed option is tracked separately. With stdout auditing, a reader
-  that closes the pipe terminates `tuskd`.
+  when writes succeed again. `--audit-required` turns this into fail-closed behavior (below). With
+  stdout auditing, a reader that closes the pipe terminates `tuskd`.
 - `sent`, `error` and `closed` events are fsynced to the audit file; `sent` and `error` are also logged
   to stderr. `log` rules write an event to the audit stream instead of a stderr line.
 - On `SIGHUP`, `tuskd` reopens the audit file. With logrotate's rename-based rotation, the `postrotate` script sends HUP and `tuskd` starts writing to the new file (see [Reloading](#reloading-config-and-log-rotation)).
+
+#### Fail-closed auditing
+
+With `--audit-required`, `tuskd` sends no `cancel` or `terminate` unless it first wrote an `intent`
+record for that action to the audit file and fsynced it. If the write or the fsync fails, the action is
+not sent.
+
+```json
+{"time":"2026-01-02T03:04:05.1Z","seq":11,"violation_id":3,"kind":"intent","message":"intent to terminate","rule":"kill-idle-in-txn","resource":"transaction","pid":4242,"action":"terminate","dry_run":false,"user":"app","app":"billing","database":"prod","state":"idle in transaction","query":"SELECT 1","backend_start":"2026-01-02T01:00:00Z","xact_start":"2026-01-02T02:50:00Z"}
+```
+
+An `intent` has the same fields as other records, plus `backend_start` (and `xact_start` for
+transactions) so a recycled PID is distinguishable. All other record shapes are unchanged. Its `seq` is
+lower than the `action` and `sent`/`error` records of the same attempt.
+
+**What "durable" means.** The record was `write`n and `fsync`ed on the local audit file, and both calls
+returned success. It is not replicated, and it is only as durable as the filesystem and device under the
+file. Only `cancel` and `terminate` are gated, whether triggered by a rule or manually; `log` actions and
+dry-run firings send nothing and are never blocked.
+
+**Failure behavior.**
+
+- `--audit-required` without `--audit-file` (or with `-`) is a startup error. A file that cannot be
+  opened at startup is fatal, with or without the flag.
+- A refused action is recorded once as a `skipped` event ("blocked by action gate: ...") when the audit
+  log accepts it, logged as `action blocked`, and counted as `tuskd_actions_total{result="blocked_audit"}`
+  on every attempt. Its `cooldown` is not consumed, so it is retried on the next tick (and the violation
+  keeps matching) until the audit log recovers.
+- While the audit log is failing, `tuskd` does not touch it for every action: it refuses immediately and
+  probes with a real write at most once every 5 seconds. The first successful write and fsync restore
+  health and authorize that action; no restart is needed. Only a successful fsync clears a failed fsync.
+- Each transition logs one line (`audit log unhealthy` with the error, `audit log healthy again`), not
+  one per action. `tuskd_audit_healthy` is 0 while unhealthy and `/readyz` returns `503` ("audit log
+  unhealthy, actions are blocked") so an orchestrator can see it.
+- A failed `SIGHUP` reopen of the audit file (for example the directory was rotated away) makes the
+  daemon unhealthy and blocks actions, rather than writing to a file that may no longer exist; it
+  recovers on a later `SIGHUP` whose reopen succeeds. `tuskd` keeps running throughout.
+- Detection, cooldown bookkeeping and notifications continue while actions are blocked.
+
+**Finding actions with no recorded outcome.** Every attempt that passes the gate writes an `intent`
+and then, after the action returns, exactly one `sent` or `error` with the same `violation_id`. A
+consumer finds attempts without an outcome by matching, per `violation_id`, each `intent` to the first
+later (by `seq`) `sent` or `error` record; an `intent` with none, and no later `intent` for that
+violation after it, is an action whose outcome was never recorded.
+
+**Residual window.** The intent is durable before the action, but the outcome is not: if `tuskd` crashes
+(or the host loses power) after the intent and after the action was sent but before the `sent`/`error`
+record is written, the log holds an `intent` with no outcome even though the backend was terminated or
+cancelled. Treat a dangling `intent` as "may have happened". Conversely, an `intent` can precede an
+action that then fails or is never sent. If the `sent`/`error` record cannot be written, the daemon
+becomes unhealthy and blocks later actions. Writes that fail after an fsync error may have lost earlier,
+not-yet-flushed records on some filesystems; treat a failed fsync as a possible gap in the log.
 
 **Metrics and health:**
 
@@ -118,7 +171,7 @@ There is no TLS or authentication. Bind to localhost or a private interface, nev
 |---|---|
 | `GET /metrics` | Prometheus text exposition format 0.0.4. |
 | `GET /healthz` | `200` while the process is up (liveness). |
-| `GET /readyz` | `200` only if the last evaluation tick fetched queries, transactions and locks successfully and finished within the last `max(3 x interval, 10s)`; otherwise `503` with a one-line reason. This is how you tell a daemon that is alive but blind (database unreachable, fetch failing, loop stuck) from a healthy one. |
+| `GET /readyz` | `200` only if the last evaluation tick fetched queries, transactions and locks successfully and finished within the last `max(3 x interval, 10s)` (and, with `--audit-required`, the audit log is healthy); otherwise `503` with a one-line reason. This is how you tell a daemon that is alive but blind (database unreachable, fetch failing, loop stuck) from a healthy one. |
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
@@ -131,11 +184,12 @@ There is no TLS or authentication. Bind to localhost or a private interface, nev
 | `tuskd_snapshot_resources` | gauge | `resource` | Rows in the last successful fetch (kept as-is while a fetch is failing). |
 | `tuskd_violations_detected_total` | counter | `rule`, `resource` | Violations detected. |
 | `tuskd_violations_active` | gauge | `rule` | Violations currently open. |
-| `tuskd_actions_total` | counter | `rule`, `action`, `result` = `executed`, `failed`, `dry_run` | Actions taken. `dry_run` counts firings suppressed by `dry_run: true`; actions triggered manually from the TUI count as `executed` or `failed`. Firings suppressed by `cooldown` are not counted. |
+| `tuskd_actions_total` | counter | `rule`, `action`, `result` = `executed`, `failed`, `dry_run`, `blocked_audit` | Actions taken. `dry_run` counts firings suppressed by `dry_run: true`; actions triggered manually from the TUI count as `executed` or `failed`. `blocked_audit` (only with `--audit-required`) counts each attempt refused because its intent could not be recorded. Firings suppressed by `cooldown` are not counted. |
 | `tuskd_rules` | gauge | `state` = `enabled`, `disabled` | Rules in the running config. |
 | `tuskd_config_reloads_total` | counter | `result` = `success`, `failure` | `SIGHUP` rule reloads. |
 | `tuskd_config_last_reload_success_timestamp_seconds` | gauge | | Last successful config load (startup counts). |
 | `tuskd_audit_write_errors_total` | counter | | Failed audit writes and fsyncs; each failed write is a lost audit event. |
+| `tuskd_audit_healthy` | gauge | | 1 while the last audit write and fsync succeeded, 0 while the audit log is failing (or its reopen failed). |
 | `tuskd_notifications_total` | counter | `notifier`, `result` = `delivered`, `failed`, `dropped`, `suppressed` | Notifications by outcome (see [Notifications](#notifications)). `failed` means every attempt failed. |
 | `tuskd_notification_queue_length` | gauge | `notifier` | Notifications waiting for delivery. |
 
