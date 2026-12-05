@@ -14,6 +14,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/pgtest"
 )
 
@@ -514,6 +515,92 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 				HaveField("QueryID", Not(BeZero())),
 				HaveField("HitRatio", And(BeNumerically(">=", 0), BeNumerically("<=", 1))),
 			)))
+		})
+	})
+
+	// What the TUI shows for a failure comes from the code the server really
+	// sent, so these run against the live server (Postgres 14 through 18) and
+	// assert on SQLSTATE and classification, never on message text.
+	Describe("failures the TUI classifies", func() {
+		sqlstate := func(err error) string {
+			GinkgoHelper()
+			var pgErr *pgconn.PgError
+			Expect(errors.As(err, &pgErr)).To(BeTrue(), "not a PgError: %v", err)
+			return pgErr.Code
+		}
+
+		It("reports insufficient privilege (42501) with the pg_monitor hint", func() {
+			setup, _ := client("tusk_test_setup")
+			role := pgtest.UniqueName("nopriv")
+			exec(setup, "CREATE ROLE "+role+" NOLOGIN")
+			DeferCleanup(func() { _, _ = setup.Exec(context.Background(), "DROP ROLE IF EXISTS "+role) })
+
+			c, _ := client(pgtest.UniqueName("nopriv"))
+			exec(c, "SET ROLE "+role)
+			_, err := c.Exec(ctx, "SELECT * FROM accounts")
+
+			Expect(sqlstate(err)).To(Equal("42501"))
+			p := health.Classify(err)
+			Expect(p.Kind).To(Equal(health.KindPermission))
+			Expect(p.Message).To(ContainSubstring("pg_monitor"))
+		})
+
+		It("reports pg_stat_statements as unavailable when its view cannot be resolved (42P01)", func() {
+			setup, _ := client("tusk_test_setup")
+			exec(setup, `CREATE SCHEMA tusk_ext_elsewhere; CREATE EXTENSION pg_stat_statements SCHEMA tusk_ext_elsewhere`)
+			DeferCleanup(func() {
+				_, _ = setup.Exec(context.Background(), "DROP SCHEMA IF EXISTS tusk_ext_elsewhere CASCADE")
+			})
+
+			_, err := database.GetSlowQueries(ctx)
+
+			var extErr *db.ExtensionError
+			Expect(errors.As(err, &extErr)).To(BeTrue(), "got %v", err)
+			Expect(sqlstate(err)).To(Equal("42P01"))
+			Expect(health.Classify(err).Kind).To(Equal(health.KindExtension))
+		})
+
+		It("reports a created but not preloaded pg_stat_statements as unavailable (55000)", func() {
+			var preload string
+			Expect(database.Pool().QueryRow(ctx, "SELECT current_setting('shared_preload_libraries')").Scan(&preload)).To(Succeed())
+			if slices.Contains(strings.Split(strings.ReplaceAll(preload, " ", ""), ","), "pg_stat_statements") {
+				Skip("server preloads pg_stat_statements; the not-loaded state cannot be reached")
+			}
+			setup, _ := client("tusk_test_setup")
+			exec(setup, "CREATE EXTENSION pg_stat_statements")
+			DeferCleanup(func() { _, _ = setup.Exec(context.Background(), "DROP EXTENSION IF EXISTS pg_stat_statements") })
+
+			_, err := database.GetSlowQueries(ctx)
+
+			var extErr *db.ExtensionError
+			Expect(errors.As(err, &extErr)).To(BeTrue(), "got %v", err)
+			Expect(sqlstate(err)).To(Equal("55000"))
+			Expect(health.Classify(err).Kind).To(Equal(health.KindExtension))
+		})
+
+		It("reports a connection killed by the server as a connection problem, and recovers", func() {
+			pool, err := db.New(tmp.DSN)
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(pool.Close)
+
+			Expect(pool.GetServerInfo(ctx)).NotTo(BeNil()) // opens the pool's only connection
+			held, err := pool.Pool().Acquire(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			pid := held.Conn().PgConn().PID()
+			held.Release()
+
+			killer, _ := client("tusk_test_setup")
+			var killed bool
+			Expect(killer.QueryRow(ctx, "SELECT pg_terminate_backend($1)", int32(pid)).Scan(&killed)).To(Succeed())
+			Expect(killed).To(BeTrue())
+
+			// The pool only learns the connection died when it next uses it.
+			var got error
+			Eventually(func() error { _, got = pool.GetServerInfo(ctx); return got }).Should(HaveOccurred())
+			p := health.Classify(got)
+			Expect(p.Kind).To(Equal(health.KindConnection), "got %v", got)
+
+			Eventually(func() error { _, err := pool.GetServerInfo(ctx); return err }).Should(Succeed(), "the pool reconnects on its own")
 		})
 	})
 })
