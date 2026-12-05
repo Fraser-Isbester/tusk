@@ -146,7 +146,7 @@ SELECT pg_is_in_recovery(), current_setting('server_version_num')::int
 // lag then reads NULL and stays NULL rather than turning into zero.
 const replicasSQL = `
 SELECT r.pid,
-       COALESCE(r.usename, ''), COALESCE(r.application_name, ''), COALESCE(r.client_addr::text, ''),
+       COALESCE(r.usename, ''), COALESCE(r.application_name, ''), COALESCE(host(r.client_addr), ''),
        COALESCE(r.state, ''), COALESCE(r.sync_state, ''), r.backend_start,
        r.state IS NULL,
        pg_wal_lsn_diff(%[1]s, r.sent_lsn)::bigint,

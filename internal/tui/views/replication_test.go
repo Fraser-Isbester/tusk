@@ -22,19 +22,22 @@ import (
 func i64(n int64) *int64                 { return &n }
 func dur(d time.Duration) *time.Duration { return &d }
 
-// tableText is every row of t as one line of " | "-joined cells.
-func tableText(t *tview.Table) string {
-	var lines []string
-	for r := 0; r < t.GetRowCount(); r++ {
-		var cells []string
-		for c := 0; c < t.GetColumnCount(); c++ {
-			if txt := t.GetCell(r, c).Text; txt != "" {
-				cells = append(cells, txt)
-			}
-		}
-		lines = append(lines, strings.Join(cells, " | "))
+// allText is everything the shown panes display.
+func (v *Replication) allText() string {
+	out := make([]string, 0, len(v.stack.shown))
+	for _, p := range v.stack.shown {
+		out = append(out, p.text())
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(out, "\n")
+}
+
+// focusRow puts the cursor on the row of p whose first cell is text.
+func (v *Replication) focusRow(p *pane, text string) {
+	GinkgoHelper()
+	row := rowWith(p.t, text)
+	Expect(row).To(BeNumerically(">=", 0), text)
+	v.stack.cur = p
+	p.t.Select(row, 0)
 }
 
 // rowWith is the table row whose first cell is text, or -1.
@@ -157,7 +160,7 @@ var _ = Describe("replication view", func() {
 	)
 	set := func(f func()) { mu.Lock(); defer mu.Unlock(); f() }
 	cycle := func() { v.refresh(); v.render() }
-	text := func() string { return tableText(v.table) }
+	text := func() string { return v.allText() }
 
 	primary := func() *db.ReplicationStatus {
 		return &db.ReplicationStatus{
@@ -203,19 +206,19 @@ var _ = Describe("replication view", func() {
 		})
 
 		It("lists slots with the largest retained WAL first and highlights the inactive ones", func() {
-			stuck, idle, active := rowWith(v.table, "stuck_slot"), rowWith(v.table, "idle_slot"), rowWith(v.table, "active_slot")
+			stuck, idle, active := rowWith(v.slots.t, "stuck_slot"), rowWith(v.slots.t, "idle_slot"), rowWith(v.slots.t, "active_slot")
 			Expect(stuck).To(BeNumerically(">", 0))
 			Expect(stuck).To(BeNumerically("<", idle))
 			Expect(idle).To(BeNumerically("<", active))
-			Expect(rowColor(v.table, stuck)).To(Equal(theme.ColorRed), "an inactive slot holding gigabytes")
-			Expect(rowColor(v.table, idle)).To(Equal(theme.ColorYellow))
-			Expect(rowColor(v.table, active)).To(Equal(theme.ColorFg))
+			Expect(rowColor(v.slots.t, stuck)).To(Equal(theme.ColorRed), "an inactive slot holding gigabytes")
+			Expect(rowColor(v.slots.t, idle)).To(Equal(theme.ColorYellow))
+			Expect(rowColor(v.slots.t, active)).To(Equal(theme.ColorFg))
 			Expect(text()).To(ContainSubstring("stuck_slot | physical | - | no | 3.0 GB | reserved"))
 		})
 
 		It("counts standbys and slots", func() {
 			Expect(v.ItemCount()).To(Equal(5))
-			Expect(v.table.GetTitle()).To(BeEmpty())
+			Expect(v.replicas.t.GetTitle()).NotTo(ContainSubstring("STALE"))
 		})
 
 		It("reports a refresh to the health reporter", func() {
@@ -238,16 +241,16 @@ var _ = Describe("replication view", func() {
 		It("shows hidden walsenders as hidden with the privilege hint, never as zeros", func() {
 			set(func() { status.Replicas = []db.ReplicaInfo{{PID: 300, App: "walreceiver", Hidden: true}} })
 			cycle()
-			row := rowWith(v.table, "walreceiver")
+			row := rowWith(v.replicas.t, "walreceiver")
 			Expect(row).To(BeNumerically(">", 0))
 			var cells []string
-			for c := 0; c < v.table.GetColumnCount(); c++ {
-				cells = append(cells, v.table.GetCell(row, c).Text)
+			for c := 0; c < v.replicas.t.GetColumnCount(); c++ {
+				cells = append(cells, v.replicas.t.GetCell(row, c).Text)
 			}
 			Expect(cells).To(ContainElement("hidden"))
 			Expect(cells).NotTo(ContainElement("0 B"))
 			Expect(text()).To(ContainSubstring("pg_monitor"))
-			Expect(rowColor(v.table, row)).To(Equal(colorMuted))
+			Expect(rowColor(v.replicas.t, row)).To(Equal(colorMuted))
 		})
 
 		It("shows an unreported lag as a dash", func() {
@@ -269,7 +272,7 @@ var _ = Describe("replication view", func() {
 			})
 			cycle()
 			Expect(text()).To(And(ContainSubstring("invalidated: wal_removed"), ContainSubstring("3h ago"), ContainSubstring("logical")))
-			Expect(rowColor(v.table, rowWith(v.table, "dead"))).To(Equal(theme.ColorRed))
+			Expect(rowColor(v.slots.t, rowWith(v.slots.t, "dead"))).To(Equal(theme.ColorRed))
 		})
 	})
 
@@ -281,7 +284,7 @@ var _ = Describe("replication view", func() {
 				ContainSubstring("STANDBY"),
 				ContainSubstring("WAL receiver (pid 77) | streaming | 10.0.0.1:5432 | node2_slot | 0/5000060 | 0/5000028 | 56 B | 3.0s | running | 2s ago"),
 			))
-			Expect(rowColor(v.table, rowWith(v.table, "WAL receiver (pid 77)"))).To(Equal(theme.ColorFg))
+			Expect(rowColor(v.standby.t, rowWith(v.standby.t, "WAL receiver (pid 77)"))).To(Equal(theme.ColorFg))
 		})
 
 		It("explains that replay delay is meaningless against an idle primary", func() {
@@ -298,7 +301,7 @@ var _ = Describe("replication view", func() {
 			set(func() { status.Standby.Pause = db.ReplayPaused })
 			cycle()
 			Expect(text()).To(ContainSubstring("PAUSED"))
-			Expect(rowColor(v.table, rowWith(v.table, "WAL receiver (pid 77)"))).To(Equal(theme.ColorRed))
+			Expect(rowColor(v.standby.t, rowWith(v.standby.t, "WAL receiver (pid 77)"))).To(Equal(theme.ColorRed))
 		})
 
 		It("says so when no WAL receiver runs", func() {
@@ -335,7 +338,7 @@ var _ = Describe("replication view", func() {
 			cycle()
 			Expect(text()).To(ContainSubstring("No replication configured"))
 			Expect(text()).NotTo(ContainSubstring("Cannot load"))
-			Expect(v.table.GetTitle()).To(BeEmpty())
+			Expect(v.replicas.t.GetTitle()).NotTo(ContainSubstring("ERROR"))
 			Expect(v.ItemCount()).To(BeZero())
 			Expect(v.selectedKey()).To(BeEmpty(), "the explanation is not a row")
 			n, got := rec.latest("replication")
@@ -365,15 +368,16 @@ var _ = Describe("replication view", func() {
 			set(func() { err = io.ErrUnexpectedEOF })
 			cycle()
 			Expect(text()).To(ContainSubstring("stuck_slot"))
-			Expect(v.table.GetTitle()).To(And(ContainSubstring("STALE"), ContainSubstring("connection lost")))
-			Expect(v.table.GetBorderColor()).To(Equal(theme.ColorRed))
+			Expect(v.replicas.t.GetTitle()).To(And(ContainSubstring("STALE"), ContainSubstring("connection lost")))
+			Expect(v.replicas.t.GetBorderColor()).To(Equal(theme.ColorRed))
+			Expect(v.slots.t.GetBorderColor()).To(Equal(theme.ColorRed), "every pane shows the failure")
 			Expect(v.ItemCount()).To(Equal(5))
 
 			set(func() { err, status = nil, &db.ReplicationStatus{Replicas: []db.ReplicaInfo{replica("node2", 201)}} })
 			cycle()
 			Expect(text()).NotTo(ContainSubstring("stuck_slot"))
-			Expect(v.table.GetTitle()).To(BeEmpty())
-			Expect(v.table.GetBorderColor()).To(Equal(theme.ColorBorder))
+			Expect(v.replicas.t.GetTitle()).NotTo(ContainSubstring("STALE"))
+			Expect(v.replicas.t.GetBorderColor()).To(Equal(theme.ColorBorder))
 		})
 
 		It("does not turn an outage into the empty state", func() {
@@ -381,7 +385,7 @@ var _ = Describe("replication view", func() {
 			cycle()
 			set(func() { err = io.ErrUnexpectedEOF })
 			cycle()
-			Expect(v.table.GetTitle()).To(ContainSubstring("STALE"))
+			Expect(v.replicas.t.GetTitle()).To(ContainSubstring("STALE"))
 		})
 	})
 
@@ -389,7 +393,7 @@ var _ = Describe("replication view", func() {
 		BeforeEach(cycle)
 
 		It("follows the slot, not the row number, when the sort order changes", func() {
-			v.table.Select(rowWith(v.table, "idle_slot"), 0)
+			v.focusRow(v.slots, "idle_slot")
 			Expect(v.selectedKey()).To(Equal("slot/idle_slot"))
 
 			// idle_slot now retains the most WAL, and moves up the list.
@@ -398,11 +402,11 @@ var _ = Describe("replication view", func() {
 			})
 			cycle()
 			Expect(v.selectedKey()).To(Equal("slot/idle_slot"))
-			Expect(rowWith(v.table, "idle_slot")).To(BeNumerically("<", rowWith(v.table, "stuck_slot")))
+			Expect(rowWith(v.slots.t, "idle_slot")).To(BeNumerically("<", rowWith(v.slots.t, "stuck_slot")))
 		})
 
 		It("follows a standby when another connects above it", func() {
-			v.table.Select(rowWith(v.table, "node3"), 0)
+			v.focusRow(v.replicas, "node3")
 			Expect(v.selectedKey()).To(Equal("replica/202"))
 			set(func() { status.Replicas = append([]db.ReplicaInfo{replica("aaa", 100)}, status.Replicas...) })
 			cycle()
@@ -410,7 +414,7 @@ var _ = Describe("replication view", func() {
 		})
 
 		It("keeps the row through failure and recovery", func() {
-			v.table.Select(rowWith(v.table, "stuck_slot"), 0)
+			v.focusRow(v.slots, "stuck_slot")
 			set(func() { err = io.ErrUnexpectedEOF })
 			cycle()
 			Expect(v.selectedKey()).To(Equal("slot/stuck_slot"))
@@ -420,7 +424,7 @@ var _ = Describe("replication view", func() {
 		})
 
 		It("lands on a real row, never a header, when the selected row disappears", func() {
-			v.table.Select(rowWith(v.table, "idle_slot"), 0)
+			v.focusRow(v.slots, "idle_slot")
 			set(func() { status.Slots = []db.ReplicationSlot{slot("active_slot", true, 1*mib)} })
 			cycle()
 			Expect(v.selectedKey()).NotTo(BeEmpty())
@@ -428,6 +432,77 @@ var _ = Describe("replication view", func() {
 
 		It("starts on an item, not on a section title", func() {
 			Expect(v.selectedKey()).NotTo(BeEmpty())
+		})
+	})
+
+	Describe("panes", func() {
+		BeforeEach(cycle)
+		tab := func(p *pane, key tcell.Key) {
+			GinkgoHelper()
+			Expect(p.t.GetInputCapture()(tcell.NewEventKey(key, 0, tcell.ModNone))).To(BeNil(), "the key is consumed")
+		}
+
+		It("shows a primary's replicas and slots as separate panes, with the replicas holding the cursor", func() {
+			Expect(v.stack.shown).To(Equal([]*pane{v.replicas, v.slots}))
+			Expect(v.Table()).To(BeIdenticalTo(v.replicas.t))
+			Expect(v.Primitive()).To(BeIdenticalTo(v.stack.root))
+		})
+
+		It("moves the cursor between panes with Tab and Shift-Tab, wrapping around", func() {
+			tab(v.replicas, tcell.KeyTab)
+			Expect(v.Table()).To(BeIdenticalTo(v.slots.t))
+			Expect(v.selectedKey()).To(HavePrefix("slot/"))
+			tab(v.slots, tcell.KeyTab)
+			Expect(v.Table()).To(BeIdenticalTo(v.replicas.t))
+			tab(v.replicas, tcell.KeyBacktab)
+			Expect(v.Table()).To(BeIdenticalTo(v.slots.t))
+		})
+
+		It("marks the pane with the cursor, and leaves a failure's red border alone", func() {
+			Expect(v.replicas.t.GetBorderColor()).To(Equal(theme.ColorLogo))
+			Expect(v.slots.t.GetBorderColor()).To(Equal(theme.ColorBorder))
+			tab(v.replicas, tcell.KeyTab)
+			Expect(v.replicas.t.GetBorderColor()).To(Equal(theme.ColorBorder))
+			Expect(v.slots.t.GetBorderColor()).To(Equal(theme.ColorLogo))
+
+			set(func() { err = io.ErrUnexpectedEOF })
+			cycle()
+			Expect(v.slots.t.GetBorderColor()).To(Equal(theme.ColorRed))
+			tab(v.slots, tcell.KeyTab)
+			Expect(v.replicas.t.GetBorderColor()).To(Equal(theme.ColorRed))
+		})
+
+		It("keeps the cursor in the pane it was in across a refresh", func() {
+			tab(v.replicas, tcell.KeyTab)
+			cycle()
+			Expect(v.Table()).To(BeIdenticalTo(v.slots.t))
+		})
+
+		It("hands the cursor to a pane that is still shown when its own pane goes away", func() {
+			tab(v.replicas, tcell.KeyTab)
+			set(func() { status.Slots = nil })
+			cycle()
+			Expect(v.stack.shown).To(Equal([]*pane{v.replicas}))
+			Expect(v.Table()).To(BeIdenticalTo(v.replicas.t))
+			Expect(v.selectedKey()).To(HavePrefix("replica/"))
+		})
+
+		It("does not move on Tab when there is only one pane", func() {
+			set(func() { status.Slots = nil })
+			cycle()
+			tab(v.replicas, tcell.KeyTab)
+			Expect(v.Table()).To(BeIdenticalTo(v.replicas.t))
+		})
+
+		It("starts a standby's cursor in the standby pane, above its cascaded replicas", func() {
+			fetch := v.fetch
+			v = NewReplicationView(nil, nil)
+			v.SetFetch(fetch)
+			set(func() { status = standby(); status.Replicas = []db.ReplicaInfo{replica("cascade", 500)} })
+			cycle()
+			Expect(v.stack.shown).To(Equal([]*pane{v.standby, v.replicas}))
+			Expect(v.Table()).To(BeIdenticalTo(v.standby.t))
+			Expect(v.selectedKey()).To(Equal("standby"))
 		})
 	})
 
@@ -469,7 +544,7 @@ var _ = Describe("replication view", func() {
 	It("escapes brackets in names so they render verbatim", func() {
 		set(func() { status.Slots = []db.ReplicationSlot{slot("[red]x", false, 1)} })
 		cycle()
-		cell := v.table.GetCell(rowWith(v.table, escapeTags("[red]x")), 0)
+		cell := v.slots.t.GetCell(rowWith(v.slots.t, escapeTags("[red]x")), 0)
 		Expect(cell.Text).To(Equal(escapeTags("[red]x")))
 		Expect(cell.Text).NotTo(Equal("[red]x"), "a raw bracket would be read as a color tag")
 	})

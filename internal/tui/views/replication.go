@@ -19,15 +19,17 @@ import (
 
 // Replication is the replication view: on a primary its connected standbys
 // and replication slots, on a standby the WAL receiver and replay position.
-// All of it sits in one table, as sections, so the view is an ordinary View.
+// Each kind of row has a pane of its own; Tab moves between them.
 type Replication struct {
-	table      *tview.Table
+	stack      *paneStack
+	standby    *pane
+	replicas   *pane
+	slots      *pane
 	db         *db.DB
 	fetch      func(context.Context) (*db.ReplicationStatus, error)
 	status     fetchStatus
 	data       *db.ReplicationStatus
 	filterText string
-	keys       []string // key of each table row from the last render; "" for rows that are not items
 	health     health.Reporter
 	mu         sync.Mutex
 	ticker     *refresh.Ticker
@@ -38,21 +40,23 @@ type Replication struct {
 // NewReplicationView creates the replication view.
 func NewReplicationView(database *db.DB, clock refresh.Clock) *Replication {
 	v := &Replication{
-		table: tview.NewTable().
-			SetSelectable(true, false).
-			SetSelectedStyle(theme.SelectedStyle),
-		db:     database,
-		clock:  clock,
-		fetch:  database.GetReplication,
-		health: health.Discard,
+		standby:  newPane(),
+		replicas: newPane(),
+		slots:    newPane(),
+		db:       database,
+		clock:    clock,
+		fetch:    database.GetReplication,
+		health:   health.Discard,
 	}
-	v.table.SetBackgroundColor(tcell.ColorDefault)
-	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
+	v.stack = newPaneStack(v.replicas, v.standby, v.slots)
 	return v
 }
 
-// Table returns the underlying tview.Table.
-func (v *Replication) Table() *tview.Table { return v.table }
+// Table returns the table of the pane that has the cursor.
+func (v *Replication) Table() *tview.Table { return v.stack.current().t }
+
+// Primitive is what the app puts on the page: all the panes.
+func (v *Replication) Primitive() tview.Primitive { return v.stack.root }
 
 // SetHealth directs fetch outcomes to r. Call before Start.
 func (v *Replication) SetHealth(r health.Reporter) {
@@ -103,6 +107,7 @@ func (v *Replication) Start(app *tview.Application) {
 	done := make(chan struct{})
 	ticker := v.clock.NewTicker(replicationInterval)
 	v.done, v.ticker = done, ticker
+	v.stack.app.Store(app)
 	go func() {
 		v.refresh()
 		app.QueueUpdateDraw(func() { v.render() })
@@ -148,10 +153,9 @@ func (v *Replication) refresh() {
 
 // selectedKey is the identity of the row under the cursor, "" when none.
 func (v *Replication) selectedKey() string {
-	row, _ := v.table.GetSelection()
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	return keyAt(v.keys, row)
+	return v.stack.current().selectedKey()
 }
 
 // ---------------------------------------------------------------------------
@@ -374,44 +378,47 @@ func (v *Replication) render() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	prevRow, _ := v.table.GetSelection()
-	prevKey := keyAt(v.keys, prevRow)
-
-	v.table.Clear()
-	v.status.decorate(v.table)
-	s := newSectioned(v.table)
-
 	switch {
 	case v.status.err != nil && !v.status.loaded():
 		// Nothing has ever loaded: say why, instead of a blank table.
-		s.note("Cannot load: "+v.status.problem().Message, theme.ColorRed)
+		v.renderMessage("REPLICATION", "Cannot load: "+v.status.problem().Message, theme.ColorRed)
 	case v.data == nil:
-		// Not fetched yet.
+		v.renderMessage("REPLICATION", "", colorMuted) // not fetched yet
 	case v.data.Empty():
-		v.renderEmpty(s)
+		v.renderEmpty()
 	default:
-		v.renderStatus(s, v.data)
+		v.renderStatus(v.data)
 	}
-
-	v.keys = s.keys
-	reselectKey(v.table, prevRow, prevKey, v.keys)
 }
 
-func (v *Replication) renderEmpty(s *sectioned) {
-	s.note("No replication configured.", theme.ColorYellow)
-	s.note("", theme.ColorFg)
-	s.note("This server is a primary with no connected standbys and no replication slots.", colorMuted)
-	s.note("To replicate from it, connect a standby (pg_basebackup -R) or create a slot", colorMuted)
-	s.note("(pg_create_physical_replication_slot / pg_create_logical_replication_slot).", colorMuted)
+// renderMessage shows text alone, in the replicas pane.
+func (v *Replication) renderMessage(title, text string, color tcell.Color) {
+	row, key := v.replicas.reset(&v.status, title)
+	if text != "" {
+		v.replicas.message(text, color)
+	}
+	v.replicas.end(row, key)
+	v.stack.show(v.replicas)
 }
 
-func (v *Replication) renderStatus(s *sectioned, st *db.ReplicationStatus) {
+func (v *Replication) renderEmpty() {
+	row, key := v.replicas.reset(&v.status, "REPLICATION")
+	v.replicas.message("No replication configured.", theme.ColorYellow)
+	v.replicas.message("", colorMuted)
+	v.replicas.message("This server is a primary with no connected standbys and no replication slots.", colorMuted)
+	v.replicas.message("To replicate from it, connect a standby (pg_basebackup -R) or create a slot", colorMuted)
+	v.replicas.message("(pg_create_physical_replication_slot / pg_create_logical_replication_slot).", colorMuted)
+	v.replicas.end(row, key)
+	v.stack.show(v.replicas)
+}
+
+func (v *Replication) renderStatus(st *db.ReplicationStatus) {
 	f := v.filterText
-	shown := 0
+	var visible []*pane
 
 	if st.Standby != nil {
-		if v.renderStandby(s, *st.Standby, f) {
-			shown++
+		if v.renderStandby(*st.Standby, f) {
+			visible = append(visible, v.standby)
 		}
 	}
 
@@ -421,32 +428,11 @@ func (v *Replication) renderStatus(s *sectioned, st *db.ReplicationStatus) {
 			replicas = append(replicas, r)
 		}
 	}
+	// A primary always shows its replicas pane, even empty, so the cursor has
+	// a home; a standby shows it only when something cascades from it.
 	if len(replicas) > 0 || (f == "" && st.Standby == nil) {
-		title := "REPLICAS"
-		if st.Standby != nil {
-			title = "DOWNSTREAM REPLICAS"
-		}
-		s.title(fmt.Sprintf("%s (%d)  lag: WAL bytes behind this server, then time to confirm", title, len(replicas)))
-		if len(replicas) == 0 {
-			s.note("No standbys connected.", colorMuted)
-		} else {
-			s.header("REPLICA", "PID", "CLIENT", "STATE", "SYNC", "SENT", "WRITTEN", "FLUSHED", "REPLAYED", "WRITE LAG", "FLUSH LAG", "REPLAY LAG")
-		}
-		hidden := 0
-		for _, r := range replicas {
-			if r.Hidden {
-				hidden++
-				s.item(replicaKey(r), colorMuted, replicaName(r), strconv.Itoa(r.PID), "hidden", "hidden", "-", "-", "-", "-", "-", "-", "-", "-")
-				continue
-			}
-			s.item(replicaKey(r), replicaLevel(r).color(), replicaCells(r)...)
-			shown++
-		}
-		if hidden > 0 {
-			shown += hidden
-			s.note(fmt.Sprintf("%d walsender(s) hidden: this role cannot see their details. To see them, %s.", hidden, privilegeHint), colorMuted)
-		}
-		s.gap()
+		v.renderReplicas(replicas, st.Standby != nil)
+		visible = append(visible, v.replicas)
 	}
 
 	slots := make([]db.ReplicationSlot, 0, len(st.Slots))
@@ -456,18 +442,55 @@ func (v *Replication) renderStatus(s *sectioned, st *db.ReplicationStatus) {
 		}
 	}
 	if len(slots) > 0 {
-		s.title(fmt.Sprintf("REPLICATION SLOTS (%d)  sorted by retained WAL; inactive slots hold WAL until consumed", len(slots)))
-		s.header("SLOT", "TYPE", "DB", "ACTIVE", "RETAINED WAL", "WAL STATUS", "SAFE WAL", "INACTIVE SINCE")
-		for _, sl := range slots {
-			s.item(slotKey(sl), slotLevel(sl).color(), slotCells(sl)...)
-			shown++
-		}
-		s.gap()
+		v.renderSlots(slots)
+		visible = append(visible, v.slots)
 	}
 
-	if shown == 0 && f != "" {
-		s.note("No rows match the filter.", colorMuted)
+	if len(visible) == 0 {
+		v.renderMessage("REPLICATION", "No rows match the filter.", colorMuted)
+		return
 	}
+	v.stack.show(visible...)
+}
+
+func (v *Replication) renderReplicas(replicas []db.ReplicaInfo, cascaded bool) {
+	title := fmt.Sprintf("REPLICAS (%d)", len(replicas))
+	if cascaded {
+		title = fmt.Sprintf("DOWNSTREAM REPLICAS (%d)", len(replicas))
+	}
+	p := v.replicas
+	if len(replicas) == 0 {
+		row, key := p.reset(&v.status, title)
+		p.message("No standbys connected.", colorMuted)
+		p.end(row, key)
+		return
+	}
+	row, key := p.reset(&v.status, title, "REPLICA", "PID", "CLIENT", "STATE", "SYNC", "SENT", "WRITTEN", "FLUSHED", "REPLAYED", "WRITE LAG", "FLUSH LAG", "REPLAY LAG")
+	hidden := 0
+	for _, r := range replicas {
+		if r.Hidden {
+			hidden++
+			p.item(replicaKey(r), colorMuted, replicaName(r), strconv.Itoa(r.PID), "hidden", "hidden", "-", "-", "-", "-", "-", "-", "-", "-")
+			continue
+		}
+		p.item(replicaKey(r), replicaLevel(r).color(), replicaCells(r)...)
+	}
+	if hidden > 0 {
+		p.note(fmt.Sprintf("%d walsender(s) hidden: this role cannot see their details. To see them, %s.", hidden, privilegeHint), colorMuted)
+	}
+	p.note("SENT..REPLAYED: WAL bytes behind this server. LAG columns: time the replica took to confirm recent WAL.", colorMuted)
+	p.end(row, key)
+}
+
+func (v *Replication) renderSlots(slots []db.ReplicationSlot) {
+	p := v.slots
+	row, key := p.reset(&v.status, fmt.Sprintf("REPLICATION SLOTS (%d)", len(slots)),
+		"SLOT", "TYPE", "DB", "ACTIVE", "RETAINED WAL", "WAL STATUS", "SAFE WAL", "INACTIVE SINCE")
+	for _, sl := range slots {
+		p.item(slotKey(sl), slotLevel(sl).color(), slotCells(sl)...)
+	}
+	p.note("Sorted by retained WAL. An inactive slot keeps its WAL on disk until a consumer reads it.", colorMuted)
+	p.end(row, key)
 }
 
 func replicaCells(r db.ReplicaInfo) []string {
@@ -504,29 +527,30 @@ func slotCells(s db.ReplicationSlot) []string {
 	return []string{s.Name, typ, orDash(s.Database), active, lagBytes(s.RetainedBytes), status, lagBytes(s.SafeWALSize), since}
 }
 
-// renderStandby draws the standby section and reports whether it is shown
-// (a filter can hide it).
-func (v *Replication) renderStandby(s *sectioned, sb db.StandbyStatus, filter string) bool {
+// renderStandby fills the standby pane and reports whether it is shown (a
+// filter can hide it).
+func (v *Replication) renderStandby(sb db.StandbyStatus, filter string) bool {
 	cells := standbyCells(sb)
 	if !rowMatches(filter, cells...) {
 		return false
 	}
-	s.title("STANDBY  this server is in recovery")
-	s.header("WAL RECEIVER", "STATUS", "PRIMARY", "SLOT", "RECEIVED", "REPLAYED", "GAP", "REPLAY DELAY", "REPLAY", "LAST MSG")
+	p := v.standby
+	row, key := p.reset(&v.status, "STANDBY (this server is in recovery)",
+		"WAL RECEIVER", "STATUS", "PRIMARY", "SLOT", "RECEIVED", "REPLAYED", "GAP", "REPLAY DELAY", "REPLAY", "LAST MSG")
 	color := standbyLevel(sb).color()
 	if sb.ReceiverHidden {
 		color = colorMuted
 	}
-	s.item(standbyKey, color, cells...)
+	p.item(standbyKey, color, cells...)
 	switch {
 	case !sb.HasReceiver:
-		s.note("No WAL receiver is running: this standby replays from an archive, or cannot reach its primary.", theme.ColorYellow)
+		p.note("No WAL receiver is running: this standby replays from an archive, or cannot reach its primary.", theme.ColorYellow)
 	case sb.ReceiverHidden:
-		s.note("WAL receiver details are hidden: this role cannot see them. To see them, "+privilegeHint+".", colorMuted)
+		p.note("WAL receiver details are hidden: this role cannot see them. To see them, "+privilegeHint+".", colorMuted)
 	}
-	s.note("GAP is WAL received but not yet replayed. REPLAY DELAY is the age of the last replayed commit and keeps", colorMuted)
-	s.note("growing while the primary is idle; read it with GAP. Positions are this standby's, never the primary's.", colorMuted)
-	s.gap()
+	p.note("GAP is WAL received but not yet replayed. REPLAY DELAY is the age of the last replayed commit and keeps growing", colorMuted)
+	p.note("while the primary is idle, so read it with GAP. Positions are this standby's own, never the primary's.", colorMuted)
+	p.end(row, key)
 	return true
 }
 

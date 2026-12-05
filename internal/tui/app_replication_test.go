@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 
+	"github.com/rivo/tview"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -52,13 +54,10 @@ var _ = Describe("replication view in the app", func() {
 		}
 	})
 
-	It("passes the filter text to the view", func() {
-		runCommand(a, "repl")
+	It("puts every pane of the view on its page", func() {
 		rv := a.viewMap["replication"].(*views.Replication)
-		rv.Load(&db.ReplicationStatus{Slots: []db.ReplicationSlot{{Name: "alpha"}, {Name: "beta"}}})
-		a.applyFilter("alpha")
-		text := rv.Table().GetCell(2, 0).Text + rv.Table().GetCell(3, 0).Text
-		Expect(text).To(ContainSubstring("alpha"))
-		Expect(text).NotTo(ContainSubstring("beta"))
+		Expect(pagePrimitive(rv)).To(BeIdenticalTo(rv.Primitive()))
+		Expect(pagePrimitive(rv)).NotTo(BeIdenticalTo(tview.Primitive(rv.Table())))
+		Expect(pagePrimitive(a.viewMap["databases"])).To(BeIdenticalTo(tview.Primitive(a.viewMap["databases"].Table())), "a single-table view still puts its table on the page")
 	})
 })

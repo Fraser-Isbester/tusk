@@ -254,8 +254,17 @@ func (a *App) registerViews() {
 	a.viewMap["violations"] = views.NewViolationsView(a.engine, a.refresher)
 
 	for name, v := range a.viewMap {
-		a.pages.AddPage(name, v.Table(), true, false)
+		a.pages.AddPage(name, pagePrimitive(v), true, false)
 	}
+}
+
+// pagePrimitive is what a view puts on its page: its table, or, for a view
+// made of several panes, all of them. Table still names the pane with focus.
+func pagePrimitive(v View) tview.Primitive {
+	if p, ok := v.(interface{ Primitive() tview.Primitive }); ok {
+		return p.Primitive()
+	}
+	return v.Table()
 }
 
 func (a *App) switchView(name string) {
