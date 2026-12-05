@@ -322,7 +322,7 @@ func setupPaneNav(layout *tview.Flex, panes []borderedPrimitive, app *tview.Appl
 // ---------------------------------------------------------------------------
 
 // NewQueryDetailView creates a split-pane detail view for a query.
-func NewQueryDetailView(q db.Query, dbConn *db.DB, poller snapshot.Feed, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
+func NewQueryDetailView(q db.Query, dbConn db.Source, poller snapshot.Feed, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	query := newTextPane("Query")
 	activityTable := newTablePane("Activity")
@@ -535,7 +535,7 @@ func newTablePane(title string) *tview.Table {
 
 // NewTransactionDetailView creates a split-pane detail view for a transaction.
 // The main pane shows all queries executed in this transaction (from history).
-func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller snapshot.Feed, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
+func NewTransactionDetailView(t db.Transaction, dbConn db.Source, poller snapshot.Feed, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	queriesTable := newTablePane("Queries")
 	activityTable := newTablePane("Activity")
@@ -855,7 +855,7 @@ func renderActivityTable(table *tview.Table, pid int, poller snapshot.Feed, engi
 }
 
 // handleActivitySelect processes Enter on an activity table row.
-func handleActivitySelect(row int, items map[int]activityItem, pid int, table *tview.Table, dbConn *db.DB, poller snapshot.Feed, app *tview.Application, engine *rules.Engine, nav Navigator) {
+func handleActivitySelect(row int, items map[int]activityItem, pid int, table *tview.Table, dbConn db.Source, poller snapshot.Feed, app *tview.Application, engine *rules.Engine, nav Navigator) {
 	item, ok := items[row]
 	if !ok {
 		return
@@ -898,7 +898,7 @@ func handleActivitySelect(row int, items map[int]activityItem, pid int, table *t
 // ---------------------------------------------------------------------------
 
 // NewLockDetailView creates a split-pane detail view for a lock.
-func NewLockDetailView(l db.Lock, dbConn *db.DB, poller snapshot.Feed) *DetailView {
+func NewLockDetailView(l db.Lock, dbConn db.Source, poller snapshot.Feed) *DetailView {
 	meta := newTextPane("Lock Info")
 	blocked := newTextPane(fmt.Sprintf("Blocked (PID %d)", l.BlockedPID))
 	blocker := newTextPane(fmt.Sprintf("Blocker (PID %d)", l.BlockingPID))
@@ -952,7 +952,7 @@ func NewLockDetailView(l db.Lock, dbConn *db.DB, poller snapshot.Feed) *DetailVi
 // ---------------------------------------------------------------------------
 
 // NewTableDetailView creates a detail view for a table, loading data asynchronously.
-func NewTableDetailView(schema, name string, dbConn *db.DB, app *tview.Application) *tview.Flex {
+func NewTableDetailView(schema, name string, dbConn db.Source, app *tview.Application) *tview.Flex {
 	meta := newTextPane("Table Info")
 	columns := newTextPane("Columns")
 	indexes := newTextPane("Indexes")

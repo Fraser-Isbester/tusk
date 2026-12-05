@@ -19,7 +19,7 @@ import (
 // Indexes is the index analysis view.
 type Indexes struct {
 	table      *tview.Table
-	db         *db.DB
+	db         db.Source
 	fetch      func(context.Context) ([]db.IndexInfo, error)
 	data       []db.IndexInfo
 	filterText string
@@ -32,7 +32,7 @@ type Indexes struct {
 }
 
 // NewIndexesView creates a new Indexes view.
-func NewIndexesView(database *db.DB, clock refresh.Clock) *Indexes {
+func NewIndexesView(database db.Source, clock refresh.Clock) *Indexes {
 	v := &Indexes{
 		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:     database,

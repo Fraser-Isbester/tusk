@@ -20,7 +20,7 @@ import (
 // Transactions is the transaction monitor view.
 type Transactions struct {
 	table        *tview.Table
-	db           *db.DB
+	db           db.Source
 	data         []db.Transaction
 	completed    []db.Transaction
 	visibleData  []db.Transaction
@@ -48,7 +48,7 @@ func (v *Transactions) SetEngine(e *rules.Engine) {
 }
 
 // NewTransactionsView creates a new Transactions view.
-func NewTransactionsView(database *db.DB, poller snapshot.Feed) *Transactions {
+func NewTransactionsView(database db.Source, poller snapshot.Feed) *Transactions {
 	v := &Transactions{
 		table:   tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:      database,
