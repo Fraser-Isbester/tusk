@@ -37,12 +37,29 @@ var _ = Describe("BuildForest against PostgreSQL", Label("integration"), Ordered
 		Expect(err).NotTo(HaveOccurred())
 	}
 
-	// forest asks the poller for a fresh snapshot and builds from it.
+	// forest builds from a snapshot whose fetch began after the call. Refresh
+	// is asynchronous and Latest may be the snapshot from before the caller's
+	// last change, so a bare Refresh+Latest can read the past. A snapshot
+	// stamped after start may still have begun fetching before it; the next
+	// one, requested after that, cannot have.
 	forest := func() []*blocking.Node {
-		poller.Refresh()
-		snap, ok := poller.Latest()
-		if !ok || snap.Err() != nil {
-			return nil
+		GinkgoHelper()
+		start := time.Now()
+		var snap snapshot.Snapshot
+		for pass := 0; pass < 2; pass++ {
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				poller.Refresh()
+				s, ok := poller.Latest()
+				if ok && s.At.After(start) && s.Err() == nil {
+					snap, start = s, s.At
+					break
+				}
+				if time.Now().After(deadline) {
+					Fail("no healthy snapshot arrived")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
 		}
 		return blocking.BuildForest(snap.Locks, snap.Queries, snap.Transactions)
 	}
@@ -168,9 +185,9 @@ var _ = Describe("BuildForest against PostgreSQL", Label("integration"), Ordered
 		Eventually(func() bool {
 			f := forest()
 			r := find(f, bPID)
-			return r != nil && r.Link == nil && len(r.Children) == 1 && r.Children[0].PID == cPID && find(f, aPID) == nil
+			return r != nil && r.Link == nil && len(r.Children) == 1 && r.Children[0].PID == cPID && find(f, aPID) == nil &&
+				r.IdleInTransaction()
 		}).WithTimeout(15 * time.Second).WithPolling(100 * time.Millisecond).Should(BeTrue())
-		Expect(find(forest(), bPID).IdleInTransaction()).To(BeTrue())
 
 		exec(b, "COMMIT")
 		Eventually(cDone).WithTimeout(10 * time.Second).Should(Receive(BeNil()))
@@ -178,8 +195,10 @@ var _ = Describe("BuildForest against PostgreSQL", Label("integration"), Ordered
 		exec(d, "COMMIT")
 		Eventually(eDone).WithTimeout(10 * time.Second).Should(Receive(BeNil()))
 		exec(e, "COMMIT")
-		Eventually(func() *blocking.Node { return find(forest(), aPID) }).Should(BeNil())
-		Eventually(func() *blocking.Node { return find(forest(), dPID) }).Should(BeNil())
+		Eventually(func() bool {
+			f := forest()
+			return find(f, aPID) == nil && find(f, dPID) == nil && find(f, bPID) == nil
+		}).WithTimeout(15 * time.Second).WithPolling(100 * time.Millisecond).Should(BeTrue())
 	})
 
 	It("names the relation a table-level waiter is stuck on", func() {
