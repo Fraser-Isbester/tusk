@@ -72,6 +72,28 @@ func unverifiable(pid int) error {
 	return fmt.Errorf("PID %d not signaled: cannot verify its identity (monitoring role needs pg_read_all_stats)", pid)
 }
 
+// unavailable is for a row that never carried an identity (a history entry, a
+// session that has run nothing): different from unverifiable, where the
+// monitoring role is not allowed to see it.
+func unavailable(pid int, why string) error {
+	return fmt.Errorf("PID %d not signaled: no verified identity for this entry (%s)", pid, why)
+}
+
+// hiddenByPrivileges reports whether a row's blank state means the monitoring
+// role may not see the session: pg_stat_activity nulls state, along with the
+// start times, for other users' sessions.
+func hiddenByPrivileges(state string) bool { return state == "" }
+
+func queryIdentityErr(q db.Query) error {
+	switch {
+	case hiddenByPrivileges(q.State):
+		return unverifiable(q.PID)
+	case !db.BackendTarget(q.ID()).Known():
+		return unavailable(q.PID, "it was not read from a live session")
+	}
+	return unavailable(q.PID, "the session has no query start recorded")
+}
+
 func querySubject(q db.Query) KillSubject {
 	return KillSubject{
 		PID: q.PID, User: q.User, App: q.App, Database: q.Database, ClientAddr: q.ClientAddr,
@@ -98,23 +120,23 @@ func CancelQueryRequest(q db.Query) (KillRequest, error) {
 	}
 	t := db.QueryTarget(q.ID(), q.QueryStart)
 	if !t.Known() {
-		return KillRequest{}, unverifiable(q.PID)
+		return KillRequest{}, queryIdentityErr(q)
 	}
 	return KillRequest{Action: KillCancel, Target: t, Subject: querySubject(q)}, nil
 }
 
-// TerminateQueryRequest terminates the session behind a query row. It is
-// pinned to the backend (PID and backend_start) and not to the statement:
-// terminating ends the whole session, so what the row shows is only how the
-// user found it, and a session that has since run another statement is still
-// the session they chose. A reused PID is never hit.
+// TerminateQueryRequest terminates the session running the statement on
+// screen. It is pinned to that statement, not just to the backend: the dialog
+// shows a query, so a session that has moved on to another one (another
+// client's work, behind a transaction-mode pooler) is reported as gone and
+// left alone.
 func TerminateQueryRequest(q db.Query) (KillRequest, error) {
 	if finished(q.State) {
 		return KillRequest{}, notLive(q.PID)
 	}
-	t := db.BackendTarget(q.ID())
+	t := db.QueryTarget(q.ID(), q.QueryStart)
 	if !t.Known() {
-		return KillRequest{}, unverifiable(q.PID)
+		return KillRequest{}, queryIdentityErr(q)
 	}
 	return KillRequest{Action: KillTerminate, Target: t, Subject: querySubject(q)}, nil
 }
@@ -128,17 +150,25 @@ func TerminateTransactionRequest(t db.Transaction) (KillRequest, error) {
 	}
 	target := db.TransactionTarget(t.ID(), t.XactStart)
 	if !target.Known() {
-		return KillRequest{}, unverifiable(t.PID)
+		switch {
+		case hiddenByPrivileges(t.State):
+			return KillRequest{}, unverifiable(t.PID)
+		case !db.BackendTarget(t.ID()).Known():
+			return KillRequest{}, unavailable(t.PID, "it was not read from a live session")
+		}
+		return KillRequest{}, unavailable(t.PID, "no transaction start recorded")
 	}
 	return KillRequest{Action: KillTerminate, Target: target, Subject: transactionSubject(t)}, nil
 }
 
 // TerminateBlockerRequest terminates the blocking session of a lock row, which
-// is what t does in the locks view. The row carries the blocker's PID and
-// backend_start but not its transaction start, so the target is pinned to the
-// backend and no tighter.
+// is what t does in the locks view. It is pinned to the blocker's transaction,
+// the one holding the lock: a blocker that committed and began another
+// transaction (or whose backend a pooler gave to another client) is not
+// terminated. A row whose transaction start is hidden is refused, never
+// narrowed to the backend.
 func TerminateBlockerRequest(l db.Lock) (KillRequest, error) {
-	target := db.BackendTarget(l.BlockingID())
+	target := db.TransactionTarget(l.BlockingID(), l.BlockingXactStart)
 	if !target.Known() {
 		return KillRequest{}, unverifiable(l.BlockingPID)
 	}
@@ -215,7 +245,7 @@ func (o KillOutcome) Markup() string {
 	case KillFailed:
 		color = "#FF5F5F"
 	}
-	return "[" + color + "]" + tview.Escape(o.Message) + "[-]"
+	return "[" + color + "]" + tview.Escape(sanitize(o.Message)) + "[-]"
 }
 
 // Classify turns the error from a signal into an outcome. It goes by error
@@ -253,11 +283,16 @@ func Classify(req KillRequest, err error) KillOutcome {
 
 // sanitize makes text from the server safe to show on one line: it is
 // client-controlled (application_name, query text) and may hold control
-// characters, newlines or terminal escape sequences.
+// characters, newlines, terminal escape sequences and invisible format
+// characters (category Cf: bidi overrides, zero-width joiners).
 func sanitize(s string) string {
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || r == ' ' || r == ' ' {
+		switch {
+		case unicode.IsControl(r) || r == '\u2028' || r == '\u2029':
 			return ' '
+		case unicode.Is(unicode.Cf, r):
+			// Invisible, and able to make one string read as another.
+			return -1
 		}
 		return r
 	}, s)

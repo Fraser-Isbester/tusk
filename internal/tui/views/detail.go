@@ -886,7 +886,7 @@ func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, 
 				}
 				k.RequestAction(req, func() string {
 					return engine.ManualActionExpecting(vid, string(req.Action), req.Target)
-				}, after)
+				}, after, func(msg string) { engine.NoteSkipped(vid, msg) })
 				return
 			}
 		}

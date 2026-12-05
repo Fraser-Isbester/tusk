@@ -42,27 +42,54 @@ type KillHost interface {
 	Post(f func())
 }
 
+// settleAfter is how long, without a dialog, a new request is held after one
+// finished: the list the next key would act on has not refreshed yet, and a key
+// held down would otherwise walk down the rows signaling each in turn.
+const settleAfter = time.Second
+
 // Killer takes cancel and terminate requests from every view and runs them the
 // same way: refuse in the UI where the profile forbids it, confirm, send off
-// the UI goroutine with a timeout, and report. All methods except the ones it
-// calls on its own goroutine must be called on the UI goroutine.
+// the UI goroutine with a timeout, and report. One request is in flight at a
+// time. All methods except the ones it calls on its own goroutine must be
+// called on the UI goroutine.
 type Killer struct {
-	sig     Signaler
-	guards  SignalGuards
-	host    KillHost
-	confirm bool
-	active  *Confirm // the open confirmation, if any
+	sig      Signaler
+	guards   SignalGuards
+	host     KillHost
+	confirm  bool
+	active   *Confirm // the open confirmation, if any
+	inflight bool     // a signal has been sent and its outcome not yet shown
+	settle   time.Time
+	now      func() time.Time
 }
 
 // NewKiller creates a Killer. With confirm false requests skip the dialog (the
 // confirm_kills: false profile setting); the guards and the identity check
 // still apply.
 func NewKiller(sig Signaler, guards SignalGuards, host KillHost, confirm bool) *Killer {
-	return &Killer{sig: sig, guards: guards, host: host, confirm: confirm}
+	return &Killer{sig: sig, guards: guards, host: host, confirm: confirm, now: time.Now}
 }
 
 // Confirming reports whether a confirmation is open.
 func (k *Killer) Confirming() bool { return k.active != nil }
+
+// busy returns why a new request must wait, or "".
+func (k *Killer) busy() string {
+	switch {
+	case k.inflight:
+		return "a cancel or terminate is still in progress; wait for its result"
+	case !k.confirm && k.now().Before(k.settle):
+		return "another session was just signaled; wait for the list to refresh"
+	}
+	return ""
+}
+
+// sent marks the start of a signal; finished is its end, on the UI goroutine.
+func (k *Killer) sent() { k.inflight = true }
+func (k *Killer) finished() {
+	k.inflight = false
+	k.settle = k.now().Add(settleAfter)
+}
 
 // Request starts a cancel or terminate. done is called on the UI goroutine
 // with the outcome (including a refusal, which is also flashed) but not when
@@ -71,60 +98,85 @@ func (k *Killer) Request(req KillRequest, done func(KillOutcome)) {
 	if k.active != nil {
 		return
 	}
-	finish := func(o KillOutcome) {
-		k.host.Flash(o.Message)
+	show := func(o KillOutcome) {
+		k.host.Flash(sanitize(o.Message))
 		if done != nil {
 			done(o)
 		}
 	}
+	refuse := func(msg string) { show(KillOutcome{Kind: KillRefused, Message: msg}) }
+	if msg := k.busy(); msg != "" {
+		refuse(msg)
+		return
+	}
 	if msg := k.gate(&req); msg != "" {
-		kind := KillRefused
 		if k.sig.ReadOnly() {
-			kind = KillReadOnly
+			show(KillOutcome{Kind: KillReadOnly, Message: msg})
+			return
 		}
-		finish(KillOutcome{Kind: kind, Message: msg})
+		refuse(msg)
 		return
 	}
 	k.begin(req, func() {
+		k.sent()
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), killTimeout)
 			defer cancel()
 			out := Classify(req, k.send(ctx, req))
-			k.host.Post(func() { finish(out) })
+			k.host.Post(func() {
+				k.finished()
+				show(out)
+			})
 		}()
-	})
+	}, refuse)
 }
 
 // RequestAction is Request for a rule's manual action, which goes through the
 // engine so the violation's event log records it. run performs it and returns
-// the message to show; it runs off the UI goroutine. The engine has its own
-// guards and read-only handling, so in a read-only profile run is called at
-// once, with no dialog, and refuses.
-func (k *Killer) RequestAction(req KillRequest, run func() string, done func(msg string)) {
+// the message to show; it runs off the UI goroutine. refused, if set, is told
+// of a refusal made here, before the engine saw the request, so it can be
+// logged on the violation. The engine has its own guards and read-only
+// handling, so in a read-only profile run is called at once, with no dialog,
+// and refuses.
+func (k *Killer) RequestAction(req KillRequest, run func() string, done func(msg string), refused func(msg string)) {
 	if k.active != nil {
 		return
 	}
-	finish := func(msg string) {
-		k.host.Flash(msg)
+	show := func(msg string) {
+		k.host.Flash(sanitize(msg))
 		if done != nil {
 			done(msg)
 		}
 	}
+	refuse := func(msg string) {
+		if refused != nil {
+			refused(msg)
+		}
+		show(msg)
+	}
 	fire := func() {
+		k.sent()
 		go func() {
 			msg := run()
-			k.host.Post(func() { finish(msg) })
+			k.host.Post(func() {
+				k.finished()
+				show(msg)
+			})
 		}()
+	}
+	if msg := k.busy(); msg != "" {
+		show(msg)
+		return
 	}
 	if k.sig.ReadOnly() {
 		fire()
 		return
 	}
 	if msg := k.gate(&req); msg != "" {
-		finish(msg)
+		refuse(msg)
 		return
 	}
-	k.begin(req, fire)
+	k.begin(req, fire, refuse)
 }
 
 // gate returns why req may not be sent, or "" and then sets the signal-time
@@ -140,14 +192,19 @@ func (k *Killer) gate(req *KillRequest) string {
 	if r := k.guards.Check(req.Subject.guardSubject()); r != nil {
 		return fmt.Sprintf("PID %d not signaled: %s", pid, r.Message())
 	}
-	// Checked again by the database in the same statement as the signal.
-	req.Target.Guard = k.guards.SignalGuard()
+	// Checked again by the database in the same statement as the signal, along
+	// with the application_name the checks above were made against.
+	g := k.guards.SignalGuard()
+	app := req.Subject.App
+	g.ExpectApp = &app
+	req.Target.Guard = g
 	return ""
 }
 
 // begin opens the confirmation for req, or fires at once when confirmations are
-// off. The dialog holds req as captured here.
-func (k *Killer) begin(req KillRequest, fire func()) {
+// off. The dialog holds req as captured here. On yes the guards are checked
+// once more, with whatever the cached roles say by now, before anything is sent.
+func (k *Killer) begin(req KillRequest, fire func(), refuse func(string)) {
 	if !k.confirm {
 		fire()
 		return
@@ -158,6 +215,10 @@ func (k *Killer) begin(req KillRequest, fire func()) {
 		switch c.Handle(ev) {
 		case ConfirmYes:
 			k.close()
+			if r := k.guards.Check(req.Subject.guardSubject()); r != nil {
+				refuse(fmt.Sprintf("PID %d not signaled: %s", req.Target.Backend.PID, r.Message()))
+				return
+			}
 			fire()
 		case ConfirmNo:
 			k.close()

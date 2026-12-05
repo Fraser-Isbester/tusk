@@ -224,6 +224,11 @@ func (v *Transactions) render() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	sel, _ := v.table.GetSelection()
+	var want db.TargetKey
+	haveWant := sel >= 1 && sel-1 < len(v.visibleData)
+	if haveWant {
+		want = txnKey(v.visibleData[sel-1])
+	}
 	v.table.Clear()
 
 	headers := []string{"PID", "USER", "APP", "STATE", "TXN AGE", "Q AGE", "QUERIES", "LOCKS", "VIOLATIONS"}
@@ -355,10 +360,13 @@ func (v *Transactions) render() {
 		row++
 	}
 
-	if sel > 0 && sel < v.table.GetRowCount() {
-		v.table.Select(sel, 0)
+	if r := restoreRow(sel, haveWant, want, len(v.visibleData), func(i int) db.TargetKey { return txnKey(v.visibleData[i]) }); r > 0 {
+		v.table.Select(r, 0)
 	}
 }
+
+// txnKey is the identity of a row: the session and its transaction.
+func txnKey(t db.Transaction) db.TargetKey { return db.TransactionTarget(t.ID(), t.XactStart).Key() }
 
 // SelectedTransaction returns the transaction at the currently selected row.
 func (v *Transactions) SelectedTransaction() (db.Transaction, bool) {

@@ -61,20 +61,48 @@ var _ = Describe("kill keys in the list views", func() {
 			Expect(sig.cancels[0].Start).To(Equal(queryStart.Add(time.Second)))
 		})
 
-		It("uses what is drawn when the table re-sorts under the cursor", func() {
+		It("keeps the cursor on the same session when the table re-sorts", func() {
 			v.queries = []db.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)}
 			v.render()
-			v.table.Select(1, 0)
-			// A refresh swaps the rows before the key arrives; the cursor stays on row 1.
+			v.table.Select(1, 0) // alice
+			// A refresh swaps the rows; the selection follows alice to row 2.
 			v.queries = []db.Query{query(11, "bob", "active", queryStart), query(10, "alice", "active", queryStart)}
 			v.render()
+			row, _ := v.table.GetSelection()
+			Expect(row).To(Equal(2))
 
 			press(v.table, 't')
 			host.press(char('y'))
 			host.drain()
 			Expect(sig.kills).To(HaveLen(1))
-			Expect(sig.kills[0].Backend.PID).To(Equal(11))
-			Expect(sig.kills[0].Scope).To(Equal(db.ScopeBackend))
+			Expect(sig.kills[0].Backend.PID).To(Equal(10))
+			Expect(sig.kills[0].Scope).To(Equal(db.ScopeQuery))
+		})
+
+		It("does not carry the selection to a new statement of the same session", func() {
+			v.queries = []db.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)}
+			v.render()
+			v.table.Select(2, 0)
+			// bob moved on to another statement: a different identity, so the
+			// cursor is clamped by position and nothing is pinned to the old one.
+			v.queries = []db.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart.Add(time.Minute))}
+			v.render()
+			row, _ := v.table.GetSelection()
+			Expect(row).To(Equal(2))
+			press(v.table, 'c')
+			host.press(char('y'))
+			host.drain()
+			Expect(sig.cancels[0].Start).To(Equal(queryStart.Add(time.Minute)))
+		})
+
+		It("clamps the cursor when the selected session is gone", func() {
+			v.queries = []db.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)}
+			v.render()
+			v.table.Select(2, 0)
+			v.queries = []db.Query{query(10, "alice", "active", queryStart)}
+			v.render()
+			row, _ := v.table.GetSelection()
+			Expect(row).To(Equal(1))
 		})
 
 		It("keeps rows and data aligned while a filter hides rows", func() {
@@ -89,6 +117,34 @@ var _ = Describe("kill keys in the list views", func() {
 			host.drain()
 			Expect(sig.cancels).To(HaveLen(1))
 			Expect(sig.cancels[0].Backend.PID).To(Equal(11))
+		})
+
+		It("refuses a second request while one is in flight, with and without the dialog", func() {
+			v.queries = []db.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)}
+			v.render()
+			v.table.Select(1, 0)
+			press(v.table, 'c')
+			host.press(char('y')) // sent, outcome not yet posted
+			press(v.table, 'c')
+			Expect(host.opened).To(Equal(1)) // no second dialog
+			Expect(host.flashes).NotTo(BeEmpty())
+			host.drain()
+			Expect(sig.cancels).To(HaveLen(1))
+
+			quiet := NewKiller(sig, &fakeGuards{}, host, false)
+			now := time.Now()
+			quiet.now = func() time.Time { return now }
+			v.SetKiller(quiet)
+			press(v.table, 'c')
+			host.drain()
+			Expect(sig.cancels).To(HaveLen(2))
+			v.table.Select(2, 0)
+			press(v.table, 'c') // held key: the list has not refreshed
+			Expect(sig.cancels).To(HaveLen(2))
+			now = now.Add(2 * settleAfter)
+			press(v.table, 'c')
+			host.drain()
+			Expect(sig.cancels).To(HaveLen(3))
 		})
 
 		It("refuses a completed row without a dialog", func() {
@@ -191,11 +247,12 @@ var _ = Describe("kill keys in the list views", func() {
 			return db.Lock{
 				BlockedPID: blocked, BlockingPID: blocking,
 				BlockedStart: backendStart, BlockingStart: backendStart.Add(time.Duration(blocking) * time.Second),
-				BlockingApp: app, BlockingBackendType: "client backend", LockType: "relation", Mode: "ShareLock",
+				BlockingXactStart: xactStart.Add(time.Duration(blocking) * time.Second),
+				BlockingApp:       app, BlockingBackendType: "client backend", LockType: "relation", Mode: "ShareLock",
 			}
 		}
 
-		It("terminates the blocker of the selected row, pinned to its backend", func() {
+		It("terminates the blocker of the selected row, pinned to its transaction", func() {
 			v.data = []db.Lock{lock(1, 30, "a"), lock(2, 31, "b")}
 			v.render()
 			v.table.Select(2, 0)
@@ -205,7 +262,18 @@ var _ = Describe("kill keys in the list views", func() {
 			host.drain()
 			Expect(sig.kills).To(HaveLen(1))
 			Expect(sig.kills[0].Backend).To(Equal(db.BackendID{PID: 31, BackendStart: backendStart.Add(31 * time.Second)}))
-			Expect(sig.kills[0].Scope).To(Equal(db.ScopeBackend))
+			Expect(sig.kills[0].Scope).To(Equal(db.ScopeTransaction))
+			Expect(sig.kills[0].Start).To(Equal(xactStart.Add(31 * time.Second)))
+		})
+
+		It("keeps the cursor on the same lock when rows re-sort", func() {
+			v.data = []db.Lock{lock(1, 30, "a"), lock(2, 31, "b")}
+			v.render()
+			v.table.Select(1, 0)
+			v.data = []db.Lock{lock(2, 31, "b"), lock(1, 30, "a")}
+			v.render()
+			row, _ := v.table.GetSelection()
+			Expect(row).To(Equal(2))
 		})
 
 		It("follows the filter: the row on screen is the one signaled", func() {

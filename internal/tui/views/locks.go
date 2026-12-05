@@ -90,6 +90,17 @@ func (v *Locks) Stop() {
 	}
 }
 
+// lockKey is the identity of a row: who waits on whom, for what.
+type lockKey struct {
+	blocked, blocking db.BackendKey
+	xact              int64
+	lockType, mode    string
+}
+
+func keyOfLock(l db.Lock) lockKey {
+	return lockKey{l.BlockedID().Key(), l.BlockingID().Key(), l.BlockingXactStart.UnixMicro(), l.LockType, l.Mode}
+}
+
 // SelectedLock returns the lock info at the currently selected row.
 func (v *Locks) SelectedLock() (db.Lock, bool) {
 	row, _ := v.table.GetSelection()
@@ -125,6 +136,11 @@ func (v *Locks) render() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	sel, _ := v.table.GetSelection()
+	var want lockKey
+	haveWant := sel >= 1 && sel-1 < len(v.visible)
+	if haveWant {
+		want = keyOfLock(v.visible[sel-1])
+	}
 	v.table.Clear()
 
 	headers := []string{"BLOCKED", "BLOCKER", "TYPE", "MODE", "WAIT", "BLOCKER APP"}
@@ -179,8 +195,8 @@ func (v *Locks) render() {
 		row++
 	}
 
-	if sel > 0 && sel < v.table.GetRowCount() {
-		v.table.Select(sel, 0)
+	if r := restoreRow(sel, haveWant, want, len(v.visible), func(i int) lockKey { return keyOfLock(v.visible[i]) }); r > 0 {
+		v.table.Select(r, 0)
 	}
 }
 

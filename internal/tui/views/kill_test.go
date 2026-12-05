@@ -61,11 +61,10 @@ var _ = Describe("kill requests", func() {
 			Expect(req.Target.Scope).To(Equal(db.ScopeQuery))
 		})
 
-		It("terminates a query row by its session: backend only", func() {
+		It("terminates a query row only while it still runs the statement shown", func() {
 			req := mustReq(TerminateQueryRequest(sampleQuery()))
 			Expect(req.Action).To(Equal(KillTerminate))
-			Expect(target(req)).To(Equal(db.BackendTarget(db.BackendID{PID: 4242, BackendStart: backendStart})))
-			Expect(req.Target.Start.IsZero()).To(BeTrue())
+			Expect(target(req)).To(Equal(db.QueryTarget(db.BackendID{PID: 4242, BackendStart: backendStart}, queryStart)))
 		})
 
 		It("terminates a transaction row by its transaction", func() {
@@ -80,12 +79,13 @@ var _ = Describe("kill requests", func() {
 			blockerStart := backendStart.Add(time.Hour)
 			l := db.Lock{
 				BlockedPID: 11, BlockingPID: 22, BlockedStart: backendStart, BlockingStart: blockerStart,
-				BlockingUser: "carol", BlockingApp: "migrate", BlockingBackendType: "client backend",
+				BlockingXactStart: xactStart,
+				BlockingUser:      "carol", BlockingApp: "migrate", BlockingBackendType: "client backend",
 				LockType: "relation", Mode: "AccessExclusiveLock", BlockingQuery: "ALTER TABLE t ...",
 			}
 			req := mustReq(TerminateBlockerRequest(l))
 			Expect(req.Action).To(Equal(KillTerminate))
-			Expect(target(req)).To(Equal(db.BackendTarget(db.BackendID{PID: 22, BackendStart: blockerStart})))
+			Expect(target(req)).To(Equal(db.TransactionTarget(db.BackendID{PID: 22, BackendStart: blockerStart}, xactStart)))
 			Expect(req.Subject.PID).To(Equal(22))
 			Expect(req.Subject.User).To(Equal("carol"))
 			Expect(req.Subject.Note).To(ContainSubstring("PID 11"))
@@ -118,19 +118,19 @@ var _ = Describe("kill requests", func() {
 
 		It("refuses rows whose identity the monitoring role cannot see", func() {
 			hidden := sampleQuery()
-			hidden.BackendStart = time.Time{}
+			hidden.BackendStart, hidden.State = time.Time{}, ""
 			_, err := CancelQueryRequest(hidden)
 			Expect(err).To(MatchError(ContainSubstring("pg_read_all_stats")))
 			_, err = TerminateQueryRequest(hidden)
-			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(ContainSubstring("pg_read_all_stats")))
 
 			noStart := sampleQuery()
 			noStart.QueryStart = time.Unix(0, 0)
 			_, err = CancelQueryRequest(noStart)
 			Expect(err).To(HaveOccurred())
-			// Terminating pins the session only, so a hidden query_start is fine.
+			// Terminate is pinned to the statement too, so it needs the start.
 			_, err = TerminateQueryRequest(noStart)
-			Expect(err).NotTo(HaveOccurred())
+			Expect(err).To(HaveOccurred())
 
 			t := sampleTxn()
 			t.XactStart = time.Time{}
@@ -139,6 +139,30 @@ var _ = Describe("kill requests", func() {
 
 			_, err = TerminateBlockerRequest(db.Lock{BlockingPID: 5})
 			Expect(err).To(HaveOccurred())
+
+			// A blocker whose transaction start is hidden is refused, not
+			// narrowed to its backend.
+			_, err = TerminateBlockerRequest(db.Lock{BlockingPID: 5, BlockingStart: backendStart})
+			Expect(err).To(MatchError(ContainSubstring("pg_read_all_stats")))
+		})
+
+		It("says an entry with no identity of its own is not hidden by privileges", func() {
+			history := sampleQuery() // a transaction-history entry has no backend_start
+			history.BackendStart = time.Time{}
+			_, err := CancelQueryRequest(history)
+			Expect(err).To(MatchError(ContainSubstring("no verified identity")))
+			Expect(err).NotTo(MatchError(ContainSubstring("pg_read_all_stats")))
+
+			fresh := sampleQuery() // a session that has run nothing has no query_start
+			fresh.QueryStart = time.Time{}
+			_, err = TerminateQueryRequest(fresh)
+			Expect(err).To(MatchError(ContainSubstring("no verified identity")))
+			Expect(err).NotTo(MatchError(ContainSubstring("pg_read_all_stats")))
+
+			t := sampleTxn()
+			t.XactStart = time.Time{}
+			_, err = TerminateTransactionRequest(t)
+			Expect(err).To(MatchError(ContainSubstring("no verified identity")))
 		})
 	})
 
@@ -271,6 +295,21 @@ var _ = Describe("Confirm", func() {
 			Expect(line).NotTo(BeEmpty())
 			Expect(line).To(HaveSuffix("...[-]"))
 			Expect(len(line)).To(BeNumerically("<", 120))
+		})
+
+		It("strips bidi and zero-width format characters from every field", func() {
+			q := sampleQuery()
+			q.App = "pay\u202emen\u200bts"
+			q.User = "ali\u2066ce"
+			q.QueryText = "SELECT \u202e'x'\ufeff"
+			text := NewConfirm(mustReq(CancelQueryRequest(q))).Text()
+			for _, r := range []string{"\u202e", "\u200b", "\u2066", "\ufeff"} {
+				Expect(text).NotTo(ContainSubstring(r))
+			}
+			Expect(text).To(ContainSubstring("paymen" + "ts"))
+			Expect(text).To(ContainSubstring("alice"))
+			o := KillOutcome{Kind: KillRefused, Message: "blocked \u202eby guard"}
+			Expect(o.Markup()).NotTo(ContainSubstring("\u202e"))
 		})
 
 		It("escapes tags and strips control characters from server-supplied text", func() {

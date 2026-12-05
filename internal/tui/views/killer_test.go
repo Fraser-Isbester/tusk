@@ -112,6 +112,49 @@ var _ = Describe("Killer", func() {
 	cancelReq := func() KillRequest { return mustReq(CancelQueryRequest(sampleQuery())) }
 	termReq := func() KillRequest { return mustReq(TerminateQueryRequest(sampleQuery())) }
 
+	Describe("guards at confirm time", func() {
+		It("checks again when yes is pressed and refuses what became protected meanwhile", func() {
+			killer.Request(termReq(), done)
+			Expect(killer.Confirming()).To(BeTrue())
+			guards.refuse = &rules.Refusal{Guard: "protect.apps", Detail: "pg_dump"} // roles or config refreshed
+			host.press(char('y'))
+			Expect(sig.sent()).To(BeZero())
+			Expect(killer.Confirming()).To(BeFalse())
+			Expect(got).To(HaveLen(1))
+			Expect(got[0].Kind).To(Equal(KillRefused))
+			Expect(got[0].Message).To(ContainSubstring("protect.apps"))
+		})
+	})
+
+	Describe("one request at a time", func() {
+		It("refuses a second request while the first is in flight, with a status message", func() {
+			killer.Request(cancelReq(), done)
+			host.press(char('y'))
+			killer.Request(cancelReq(), done)
+			Expect(host.opened).To(Equal(1))
+			Expect(got).To(HaveLen(1))
+			Expect(got[0].Kind).To(Equal(KillRefused))
+			Expect(host.flashes).NotTo(BeEmpty())
+			host.drain()
+			Expect(sig.sent()).To(Equal(1))
+		})
+
+		It("holds a request made without a dialog until the list has had time to refresh", func() {
+			quiet := NewKiller(sig, guards, host, false)
+			now := time.Now()
+			quiet.now = func() time.Time { return now }
+			quiet.Request(cancelReq(), done)
+			host.drain()
+			quiet.Request(cancelReq(), done)
+			Expect(sig.sent()).To(Equal(1))
+			Expect(got[len(got)-1].Kind).To(Equal(KillRefused))
+			now = now.Add(2 * settleAfter)
+			quiet.Request(cancelReq(), done)
+			host.drain()
+			Expect(sig.sent()).To(Equal(2))
+		})
+	})
+
 	Describe("with confirmation", func() {
 		It("opens a dialog and sends nothing until it is answered", func() {
 			killer.Request(cancelReq(), done)
@@ -174,8 +217,11 @@ var _ = Describe("Killer", func() {
 			host.press(key(tcell.KeyEnter))
 			host.drain()
 			Expect(sig.kills).To(HaveLen(1))
-			Expect(sig.kills[0].Scope).To(Equal(db.ScopeBackend))
-			Expect(sig.kills[0].Guard).To(Equal(guards.SignalGuard()))
+			Expect(sig.kills[0].Scope).To(Equal(db.ScopeQuery))
+			g := guards.SignalGuard()
+			app := "billing" // the application_name the guards were checked with
+			g.ExpectApp = &app
+			Expect(sig.kills[0].Guard).To(Equal(g))
 		})
 
 		It("reports a session that changed as ended, from the identity check", func() {
@@ -276,13 +322,13 @@ var _ = Describe("Killer", func() {
 			ran := make(chan struct{}, 1)
 			var msgs []string
 			killer.RequestAction(violationReq(), func() string { ran <- struct{}{}; return "executed terminate on PID 4242" },
-				func(m string) { msgs = append(msgs, m) })
+				func(m string) { msgs = append(msgs, m) }, nil)
 			Expect(ran).NotTo(Receive())
 			host.press(key(tcell.KeyEnter))
 			Consistently(ran).ShouldNot(Receive())
 
 			killer.RequestAction(violationReq(), func() string { ran <- struct{}{}; return "executed terminate on PID 4242" },
-				func(m string) { msgs = append(msgs, m) })
+				func(m string) { msgs = append(msgs, m) }, nil)
 			host.press(char('y'))
 			host.drain()
 			Expect(ran).To(Receive())
@@ -292,17 +338,34 @@ var _ = Describe("Killer", func() {
 		It("refuses a guarded session before asking", func() {
 			guards.refuse = &rules.Refusal{Guard: "protect.apps", Detail: "pg_dump"}
 			var msgs []string
-			killer.RequestAction(violationReq(), func() string { Fail("ran"); return "" }, func(m string) { msgs = append(msgs, m) })
+			killer.RequestAction(violationReq(), func() string { Fail("ran"); return "" }, func(m string) { msgs = append(msgs, m) }, nil)
 			Expect(host.opened).To(BeZero())
 			Expect(msgs).To(HaveLen(1))
 			Expect(msgs[0]).To(ContainSubstring("protect.apps"))
+		})
+
+		It("tells refused about a refusal made here, so the violation can log it", func() {
+			guards.refuse = &rules.Refusal{Guard: "protect.apps", Detail: "pg_dump"}
+			var logged []string
+			killer.RequestAction(violationReq(), func() string { Fail("ran"); return "" }, nil,
+				func(m string) { logged = append(logged, m) })
+			Expect(logged).To(HaveLen(1))
+			Expect(logged[0]).To(ContainSubstring("protect.apps"))
+		})
+
+		It("does not tell refused about what the engine itself refuses", func() {
+			sig.readOnly = true
+			called := false
+			killer.RequestAction(violationReq(), func() string { return "skipped" }, nil, func(string) { called = true })
+			host.drain()
+			Expect(called).To(BeFalse())
 		})
 
 		It("hands a read-only profile straight to the engine, which refuses and logs it", func() {
 			sig.readOnly = true
 			var msgs []string
 			killer.RequestAction(violationReq(), func() string { return "action skipped: blocked by guard readonly" },
-				func(m string) { msgs = append(msgs, m) })
+				func(m string) { msgs = append(msgs, m) }, nil)
 			Expect(host.opened).To(BeZero())
 			host.drain()
 			Expect(msgs).To(ConsistOf("action skipped: blocked by guard readonly"))

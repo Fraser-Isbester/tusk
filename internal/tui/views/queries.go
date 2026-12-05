@@ -234,6 +234,11 @@ func (v *Queries) render() {
 	defer v.mu.Unlock()
 
 	selectedRow, _ := v.table.GetSelection()
+	var want db.TargetKey
+	haveWant := selectedRow >= 1 && selectedRow-1 < len(v.visibleData)
+	if haveWant {
+		want = queryKey(v.visibleData[selectedRow-1])
+	}
 
 	v.table.Clear()
 
@@ -395,10 +400,13 @@ func (v *Queries) render() {
 		row++
 	}
 
-	if selectedRow > 0 && selectedRow < v.table.GetRowCount() {
-		v.table.Select(selectedRow, 0)
+	if r := restoreRow(selectedRow, haveWant, want, len(v.visibleData), func(i int) db.TargetKey { return queryKey(v.visibleData[i]) }); r > 0 {
+		v.table.Select(r, 0)
 	}
 }
+
+// queryKey is the identity of a row: the session and the statement.
+func queryKey(q db.Query) db.TargetKey { return db.QueryTarget(q.ID(), q.QueryStart).Key() }
 
 // SelectedQuery returns the query at the currently selected row.
 func (v *Queries) SelectedQuery() (db.Query, bool) {
