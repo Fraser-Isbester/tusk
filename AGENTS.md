@@ -18,6 +18,7 @@ internal/tui/theme/        Color palette and styles
 internal/tui/views/        Individual view implementations (queries, transactions, etc.)
 internal/tui/refresh/      Shared pause/interval source (Refresher) and the pausable snapshot Display
 internal/health/           Fetch health Tracker (Report/Status) and error Classify; drives the status-bar indicator and view stale marks
+internal/clipboard/        Clipboard interface, OSC 52 encoder, native tools, mode selection; no UI deps
 scripts/                   Load testing and seed data
 ```
 
@@ -52,6 +53,15 @@ scripts/                   Load testing and seed data
 - Global single-letter keys must not fire while a text input has focus (`App.textInputFocused`)
 - Query identity: `(PID, BackendStart)` for sessions, `(PID, XactStart)` for transactions
 - SQL formatting is display-only via `formatSQL()` before `highlightSQL()`
+
+## Copying (`y` / `Y`)
+
+`y` and `Y` are global keys handled in `App.setupKeys` (inert while a text input has focus). `App.copyPayload` asks the active list view, or the front detail page, for a `views.CopyPayload` through the `views.Copyable` interface (`CopyPayload(record bool)`): `Queries`, `Transactions`, `SlowQueries` and `*views.DetailView` implement it (`DetailView.copy` is set by the query, transaction, slow-query and lock detail constructors); every other list falls back to `views.TableRow` (selected row, headers as keys, tags stripped). `y` is the verbatim SQL, `Y` the `Key: value` record with `health.Redact` applied. A new view with a better payload implements `Copyable`; do not format the SQL (`formatSQL`/`highlightSQL` are display-only).
+
+- The mechanism is a `clipboard.Clipboard` (`Copy(string) error`) from `clipboard.Select(mode, env, writer)`. Modes: `auto` (OSC 52, plus a native tool when not over SSH and a display is evident), `osc52`, `native`, `off`; config key `clipboard` at the top level or per profile (`config.ResolveClipboard`, validated in `validateProfiles`). Everything environmental (`GOOS`, env, `LookPath`, process execution, the terminal writer) is injected through `clipboard.Env`.
+- `Copy` blocks, so `App.copyText` runs it in a goroutine and reports through `App.post` (`QueueUpdateDraw`). The OSC 52 writer is `App.writeTerminal`: it `QueueUpdate`s the write to `/dev/tty` onto the event loop, the goroutine that tcell draws on, so the sequence never interleaves with a frame. It is deliberately not `tcell.Screen.SetClipboard`, which silently does nothing unless tcell's terminfo entry for `$TERM` is XTermLike (false for `screen`, `linux`, most tmux setups). Never write to stdout or the tty from another goroutine.
+- Every `Clipboard` sanitizes its text (`clipboard.Sanitize`: ESC, BEL, C0/C1 controls, CR, bidi overrides). OSC 52 payloads over `MaxOSC52Base64` are cut on a rune boundary with a visible notice and `Copy` returns `*clipboard.TruncatedError` (the copy happened; show a warning).
+- Status messages go through `App.flashStatus`: they replace the key hints for 4s and the status clock repaints the hints once (`flashExpired`). Specs inject `App.now`, `App.tty`, `App.post` and `WithClipboard(fake)`; run the app on a `tcell.SimulationScreen` and touch widgets only through `QueueUpdate`.
 
 ## Replication view
 

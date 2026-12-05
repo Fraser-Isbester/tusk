@@ -18,6 +18,9 @@ import (
 type Config struct {
 	Profiles       map[string]Profile `yaml:"profiles"`
 	DefaultProfile string             `yaml:"default_profile"`
+	// Clipboard is the default for profiles that do not set their own:
+	// auto, osc52, native or off.
+	Clipboard string `yaml:"clipboard,omitempty"`
 }
 
 // Profile represents a single PostgreSQL connection profile. Optional fields
@@ -34,6 +37,7 @@ type Profile struct {
 	Readonly        bool               `yaml:"readonly,omitempty"`
 	Color           string             `yaml:"color,omitempty"`
 	RefreshInterval time.Duration      `yaml:"refresh_interval,omitempty"`
+	Clipboard       string             `yaml:"clipboard,omitempty"` // auto | osc52 | native | off; overrides the top-level value
 	Connect         *ConnectConfig     `yaml:"connect,omitempty"`
 	Rules           []rules.RuleConfig `yaml:"rules,omitempty"`
 }

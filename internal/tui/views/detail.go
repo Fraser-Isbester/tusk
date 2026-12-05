@@ -259,6 +259,7 @@ func renderTwoColumns(b *strings.Builder, left, right []kv) {
 type DetailView struct {
 	*tview.Flex
 	stop func()
+	copy func(record bool) (CopyPayload, error) // see Copyable; nil when the page has nothing to copy
 }
 
 // Stop ends the page's background refresh, if any.
@@ -337,7 +338,13 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller snapshot.Feed, history
 	var statusMsg string
 	var actItems map[int]activityItem
 
+	// cur is the latest state of the query shown; y and Y copy from it. Both
+	// run on the UI goroutine, as does renderAll.
+	cur := q
+	copyFn := func(record bool) (CopyPayload, error) { return QueryPayload(cur, record) }
+
 	renderAll := func(q db.Query) {
+		cur = q
 		renderQueryInfo(info, q, statusMsg)
 		query.SetText(highlightSQL(formatSQL(q.QueryText)))
 		actItems = renderActivityTable(activityTable, q.PID, poller, engine)
@@ -351,7 +358,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller snapshot.Feed, history
 
 	if q.State == "completed" {
 		setupPaneNav(layout, []borderedPrimitive{info, query, activityTable}, app, nil)
-		return &DetailView{Flex: layout}
+		return &DetailView{Flex: layout, copy: copyFn}
 	}
 
 	pid := q.PID
@@ -432,7 +439,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller snapshot.Feed, history
 		return evt
 	})
 
-	return &DetailView{Flex: layout, stop: stopRefresh}
+	return &DetailView{Flex: layout, stop: stopRefresh, copy: copyFn}
 }
 
 func renderQueryInfo(tv *tview.TextView, q db.Query, statusMsg string) {
@@ -543,7 +550,11 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller snapshot.F
 	var histEntries []db.QueryHistoryEntry
 	var actItems map[int]activityItem
 
+	cur := t
+	copyFn := func(record bool) (CopyPayload, error) { return TransactionPayload(cur, record) }
+
 	renderAll := func(t db.Transaction) {
+		cur = t
 		renderTxnInfo(info, t)
 		histEntries = renderTxnQueriesTable(queriesTable, t, history)
 		actItems = renderActivityTable(activityTable, t.PID, poller, engine)
@@ -629,7 +640,7 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller snapshot.F
 		return evt
 	})
 
-	return &DetailView{Flex: layout, stop: stopRefresh}
+	return &DetailView{Flex: layout, stop: stopRefresh, copy: copyFn}
 }
 
 func renderTxnInfo(tv *tview.TextView, t db.Transaction) {
@@ -883,7 +894,7 @@ func handleActivitySelect(row int, items map[int]activityItem, pid int, table *t
 // ---------------------------------------------------------------------------
 
 // NewLockDetailView creates a split-pane detail view for a lock.
-func NewLockDetailView(l db.Lock, dbConn *db.DB, poller snapshot.Feed) *tview.Flex {
+func NewLockDetailView(l db.Lock, dbConn *db.DB, poller snapshot.Feed) *DetailView {
 	meta := newTextPane("Lock Info")
 	blocked := newTextPane(fmt.Sprintf("Blocked (PID %d)", l.BlockedPID))
 	blocker := newTextPane(fmt.Sprintf("Blocker (PID %d)", l.BlockingPID))
@@ -929,7 +940,7 @@ func NewLockDetailView(l db.Lock, dbConn *db.DB, poller snapshot.Feed) *tview.Fl
 		return evt
 	})
 
-	return layout
+	return &DetailView{Flex: layout, copy: func(bool) (CopyPayload, error) { return LockPayload(l), nil }}
 }
 
 // ---------------------------------------------------------------------------
