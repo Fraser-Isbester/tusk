@@ -127,7 +127,7 @@ var _ = Describe("runDaemon", func() {
 		Expect(src.callCount()).To(Equal(1))
 	})
 
-	It("keeps evaluating healthy resources when one source errors", func() {
+	It("keeps polling every interval while a source keeps failing", func() {
 		engine.UpdateRules([]rules.Rule{mustRule("long-tx", "transaction", "xact_duration > duration('30s')", "log")})
 		src := &fakeSource{
 			queryErr: errors.New("connection reset"),
@@ -139,9 +139,10 @@ var _ = Describe("runDaemon", func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		done := make(chan error, 1)
-		go func() { done <- runDaemon(ctx, engine, src, time.Hour) }()
+		go func() { done <- runDaemon(ctx, engine, src, 10*time.Millisecond) }()
 
 		Eventually(engine.ViolatedPIDs).WithTimeout(2 * time.Second).Should(HaveKey(10))
+		Eventually(src.callCount).WithTimeout(2 * time.Second).Should(BeNumerically(">=", 3))
 		cancel()
 		Eventually(done, 2*time.Second).Should(Receive(BeNil()))
 	})

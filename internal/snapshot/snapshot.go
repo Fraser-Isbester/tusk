@@ -8,18 +8,18 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fraser-isbester/tusk/internal/db"
 )
 
-const (
-	// maxFetchTimeout bounds one fetch regardless of how long the interval is.
-	maxFetchTimeout = 5 * time.Second
-	// minFetchTimeout keeps very short intervals (tests, tuskd -i 50ms) from
-	// turning every slow-but-healthy query into a timeout.
-	minFetchTimeout = time.Second
-)
+// DefaultFetchTimeout bounds each resource fetch. It matches the 5s
+// statement_timeout the db pool sets on every connection, so the poller never
+// gives up on a statement the server would still have let run. It is
+// deliberately independent of the polling interval: a fast interval or a
+// runtime SetInterval must not turn slow-but-healthy queries into failures.
+const DefaultFetchTimeout = 5 * time.Second
 
 // Source is what the poller reads from; *db.DB satisfies it.
 type Source interface {
@@ -59,13 +59,41 @@ type subscriber struct {
 	ch chan Snapshot
 }
 
+// Option configures a Poller.
+type Option func(*Poller)
+
+// WithFetchTimeout sets the per-resource fetch timeout (default
+// DefaultFetchTimeout). Non-positive values are ignored.
+func WithFetchTimeout(d time.Duration) Option {
+	return func(p *Poller) {
+		if d > 0 {
+			p.fetchTimeout = d
+		}
+	}
+}
+
 // Poller fetches snapshots on an interval and publishes them to subscribers.
+//
+// The tick is re-armed after a fetch completes, so the period is the interval
+// plus the fetch time and fetches never overlap. Queries, transactions and
+// locks are fetched concurrently, each with its own timeout; one slow
+// resource fails alone.
+//
+// Subscribers must never call back into the UI while holding a lock that the
+// UI goroutine may also need: tview's QueueUpdateDraw blocks until the UI
+// goroutine runs the update.
+//
+// A Poller runs once. When Run exits every subscriber channel is closed, and
+// later Subscribe calls return an already-closed channel.
 type Poller struct {
-	src Source
+	src          Source
+	fetchTimeout time.Duration
+	started      atomic.Bool
 
 	mu        sync.Mutex
 	interval  time.Duration
 	paused    bool
+	closed    bool
 	latest    Snapshot
 	hasLatest bool
 	subs      map[*subscriber]struct{}
@@ -75,20 +103,31 @@ type Poller struct {
 }
 
 // NewPoller returns a poller that reads src every interval once Run is called.
-func NewPoller(src Source, interval time.Duration) *Poller {
-	return &Poller{
-		src:      src,
-		interval: interval,
-		subs:     make(map[*subscriber]struct{}),
-		refresh:  make(chan struct{}, 1),
-		wake:     make(chan struct{}, 1),
+func NewPoller(src Source, interval time.Duration, opts ...Option) *Poller {
+	p := &Poller{
+		src:          src,
+		fetchTimeout: DefaultFetchTimeout,
+		interval:     interval,
+		subs:         make(map[*subscriber]struct{}),
+		refresh:      make(chan struct{}, 1),
+		wake:         make(chan struct{}, 1),
 	}
+	for _, o := range opts {
+		o(p)
+	}
+	return p
 }
 
 // Run blocks until ctx is canceled. It fetches immediately (even if paused, so
-// consumers have data to show), then on every interval unless paused. Run must
-// not be called concurrently with itself.
+// consumers have data to show), then on every interval unless paused. On exit
+// it closes every subscriber channel. Only the first call runs; later calls
+// return immediately.
 func (p *Poller) Run(ctx context.Context) {
+	if !p.started.CompareAndSwap(false, true) {
+		return
+	}
+	defer p.closeAll()
+
 	timer := time.NewTimer(p.Interval())
 	defer timer.Stop()
 
@@ -133,6 +172,11 @@ func (p *Poller) Subscribe() (<-chan Snapshot, func()) {
 	s := &subscriber{ch: make(chan Snapshot, 1)}
 
 	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		close(s.ch)
+		return s.ch, func() {}
+	}
 	p.subs[s] = struct{}{}
 	if p.hasLatest {
 		s.ch <- p.latest
@@ -148,6 +192,16 @@ func (p *Poller) Subscribe() (<-chan Snapshot, func()) {
 		}
 	}
 	return s.ch, cancel
+}
+
+func (p *Poller) closeAll() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	for s := range p.subs {
+		close(s.ch)
+	}
+	clear(p.subs)
 }
 
 // Latest returns the most recent snapshot, if any fetch has completed.
@@ -167,11 +221,16 @@ func (p *Poller) Refresh() {
 	}
 }
 
-// SetPaused pauses or resumes interval ticks. Refresh still fetches.
+// SetPaused pauses or resumes interval ticks. Refresh still fetches. Resuming
+// fetches immediately instead of waiting out the rest of the interval.
 func (p *Poller) SetPaused(paused bool) {
 	p.mu.Lock()
+	was := p.paused
 	p.paused = paused
 	p.mu.Unlock()
+	if was && !paused {
+		p.Refresh()
+	}
 }
 
 // Paused reports whether interval ticks are being skipped.
@@ -207,27 +266,44 @@ func (p *Poller) fetch(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	fctx, cancel := context.WithTimeout(ctx, fetchTimeout(p.Interval()))
-	defer cancel()
 
+	// Each goroutine writes only its own fields; wg.Wait orders them before
+	// the read. A failed fetch must leave its slice nil even if the source
+	// returned partial rows alongside the error.
 	var snap Snapshot
-	// A failed fetch must leave its slice nil even if the source returned
-	// partial rows alongside the error.
-	if q, err := p.src.GetActiveQueries(fctx); err != nil {
-		snap.QueriesErr = err
-	} else {
-		snap.Queries = q
-	}
-	if t, err := p.src.GetTransactions(fctx); err != nil {
-		snap.TransactionsErr = err
-	} else {
-		snap.Transactions = t
-	}
-	if l, err := p.src.GetLocks(fctx); err != nil {
-		snap.LocksErr = err
-	} else {
-		snap.Locks = l
-	}
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		fctx, cancel := context.WithTimeout(ctx, p.fetchTimeout)
+		defer cancel()
+		if q, err := p.src.GetActiveQueries(fctx); err != nil {
+			snap.QueriesErr = err
+		} else {
+			snap.Queries = q
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		fctx, cancel := context.WithTimeout(ctx, p.fetchTimeout)
+		defer cancel()
+		if t, err := p.src.GetTransactions(fctx); err != nil {
+			snap.TransactionsErr = err
+		} else {
+			snap.Transactions = t
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		fctx, cancel := context.WithTimeout(ctx, p.fetchTimeout)
+		defer cancel()
+		if l, err := p.src.GetLocks(fctx); err != nil {
+			snap.LocksErr = err
+		} else {
+			snap.Locks = l
+		}
+	}()
+	wg.Wait()
 
 	// Shutdown mid-fetch surfaces as errors in every resource; don't publish
 	// that as if the database had failed.
@@ -255,8 +331,4 @@ func (p *Poller) publish(snap Snapshot) {
 			s.ch <- snap
 		}
 	}
-}
-
-func fetchTimeout(interval time.Duration) time.Duration {
-	return max(minFetchTimeout, min(interval, maxFetchTimeout))
 }
