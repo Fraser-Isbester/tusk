@@ -324,11 +324,11 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, history *db.QueryHistory, app
 	renderAll := func(q db.Query) {
 		renderQueryInfo(info, q, statusMsg)
 		query.SetText(highlightSQL(formatSQL(q.QueryText)))
-		actItems = renderActivityTable(activityTable, q.PID, dbConn, engine)
+		actItems = renderActivityTable(activityTable, q.ID(), dbConn, engine)
 	}
 
 	activityTable.SetSelectedFunc(func(row, col int) {
-		handleActivitySelect(row, actItems, q.PID, activityTable, dbConn, app, engine, nav)
+		handleActivitySelect(row, actItems, q.ID(), activityTable, dbConn, app, engine, nav)
 	})
 
 	renderAll(q)
@@ -526,13 +526,13 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, history *db.Query
 	renderAll := func(t db.Transaction) {
 		renderTxnInfo(info, t)
 		histEntries = renderTxnQueriesTable(queriesTable, t, history)
-		actItems = renderActivityTable(activityTable, t.PID, dbConn, engine)
+		actItems = renderActivityTable(activityTable, t.ID(), dbConn, engine)
 	}
 
 	renderAll(t)
 
 	activityTable.SetSelectedFunc(func(row, col int) {
-		handleActivitySelect(row, actItems, t.PID, activityTable, dbConn, app, engine, nav)
+		handleActivitySelect(row, actItems, t.ID(), activityTable, dbConn, app, engine, nav)
 	})
 
 	// Enter on a query row → push a query detail page
@@ -692,15 +692,15 @@ const (
 )
 
 type activityItem struct {
-	kind      activityKind
-	pid       int    // for actLockPID: the target PID to navigate to
-	ruleName  string // for actViolation: rule name to manually fire
-	targetPID int    // for actViolation: PID to act on
+	kind     activityKind
+	pid      int          // for actLockPID: the target PID to navigate to
+	ruleName string       // for actViolation: rule name to manually fire
+	target   db.BackendID // for actViolation: identity recorded on the violation
 }
 
 // renderActivityTable populates the activity table and returns a row→item map.
 // The map key is the table row number, the value is the item data.
-func renderActivityTable(table *tview.Table, pid int, dbConn *db.DB, engine *rules.Engine) map[int]activityItem {
+func renderActivityTable(table *tview.Table, id db.BackendID, dbConn *db.DB, engine *rules.Engine) map[int]activityItem {
 	sel, _ := table.GetSelection()
 	table.Clear()
 	rowMap := make(map[int]activityItem)
@@ -712,10 +712,10 @@ func renderActivityTable(table *tview.Table, pid int, dbConn *db.DB, engine *rul
 		var blockedBy []db.Lock
 		var blocking []db.Lock
 		for _, l := range locks {
-			if l.BlockedPID == pid {
+			if l.BlockedID().Equal(id) {
 				blockedBy = append(blockedBy, l)
 			}
-			if l.BlockingPID == pid {
+			if l.BlockingID().Equal(id) {
 				blocking = append(blocking, l)
 			}
 		}
@@ -756,7 +756,7 @@ func renderActivityTable(table *tview.Table, pid int, dbConn *db.DB, engine *rul
 		violations := engine.RecentViolations()
 		var matching []rules.Violation
 		for _, v := range violations {
-			if v.PID == pid {
+			if v.Backend.Equal(id) {
 				matching = append(matching, v)
 			}
 		}
@@ -776,9 +776,9 @@ func renderActivityTable(table *tview.Table, pid int, dbConn *db.DB, engine *rul
 				table.SetCell(row, 1, tview.NewTableCell(hint).SetExpansion(1))
 
 				rowMap[row] = activityItem{
-					kind:      actViolation,
-					ruleName:  v.RuleName,
-					targetPID: pid,
+					kind:     actViolation,
+					ruleName: v.RuleName,
+					target:   v.Backend,
 				}
 				row++
 
@@ -786,7 +786,7 @@ func renderActivityTable(table *tview.Table, pid int, dbConn *db.DB, engine *rul
 					ts := evt.Time.Format("15:04:05.000")
 					color := theme.ColorDim
 					switch evt.Kind {
-					case rules.EventDetected:
+					case rules.EventDetected, rules.EventSkipped:
 						color = theme.ColorYellow
 					case rules.EventAction:
 						color = theme.ColorLabel
@@ -817,7 +817,7 @@ func renderActivityTable(table *tview.Table, pid int, dbConn *db.DB, engine *rul
 }
 
 // handleActivitySelect processes Enter on an activity table row.
-func handleActivitySelect(row int, items map[int]activityItem, pid int, table *tview.Table, dbConn *db.DB, app *tview.Application, engine *rules.Engine, nav Navigator) {
+func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, table *tview.Table, dbConn *db.DB, app *tview.Application, engine *rules.Engine, nav Navigator) {
 	item, ok := items[row]
 	if !ok {
 		return
@@ -844,10 +844,10 @@ func handleActivitySelect(row int, items map[int]activityItem, pid int, table *t
 			return
 		}
 		go func() {
-			result := engine.ManualAction(item.ruleName, item.targetPID)
+			result := engine.ManualAction(item.ruleName, item.target)
 			// Re-render the activity table to show the new events
 			app.QueueUpdateDraw(func() {
-				renderActivityTable(table, pid, dbConn, engine)
+				renderActivityTable(table, id, dbConn, engine)
 			})
 			_ = result
 		}()

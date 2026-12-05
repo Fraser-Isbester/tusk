@@ -6,6 +6,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -20,7 +21,7 @@ var _ = Describe("ViolationStore", func() {
 		return rules.Violation{
 			RuleName:     ruleName,
 			ResourceType: rules.ResourceQuery,
-			PID:          pid,
+			Backend:      db.BackendID{PID: pid},
 			Expression:   "duration > duration('5s')",
 			ActionName:   "cancel",
 			Active:       true,
@@ -28,6 +29,14 @@ var _ = Describe("ViolationStore", func() {
 				{Time: time.Now(), Kind: rules.EventDetected, Message: "detected"},
 			},
 		}
+	}
+
+	live := func(pids ...int) map[db.BackendKey]bool {
+		m := map[db.BackendKey]bool{}
+		for _, p := range pids {
+			m[db.BackendID{PID: p}.Key()] = true
+		}
+		return m
 	}
 
 	Describe("AppendEvents", func() {
@@ -78,7 +87,7 @@ var _ = Describe("ViolationStore", func() {
 			recent := store.Recent()
 			Expect(recent).To(HaveLen(1))
 			Expect(recent[0].RuleName).To(Equal("slow-query"))
-			Expect(recent[0].PID).To(Equal(100))
+			Expect(recent[0].Backend.PID).To(Equal(100))
 		})
 
 		It("returns an existing active violation on subsequent calls", func() {
@@ -142,7 +151,7 @@ var _ = Describe("ViolationStore", func() {
 			v := makeViolation("rule", 100)
 			store.RecordOrUpdate(v, 0)
 
-			store.MarkActive(map[int]bool{200: true}) // PID 100 not present
+			store.MarkActive(live(200)) // PID 100 not present
 			pids := store.ViolatedPIDs()
 			Expect(pids).To(BeEmpty())
 		})
@@ -151,7 +160,7 @@ var _ = Describe("ViolationStore", func() {
 			v := makeViolation("rule", 100)
 			store.RecordOrUpdate(v, 0)
 
-			store.MarkActive(map[int]bool{100: true})
+			store.MarkActive(live(100))
 			pids := store.ViolatedPIDs()
 			Expect(pids).To(HaveKey(100))
 		})
@@ -160,12 +169,12 @@ var _ = Describe("ViolationStore", func() {
 			v := makeViolation("rule", 100)
 			store.RecordOrUpdate(v, 0)
 
-			store.MarkActive(map[int]bool{}) // close it
+			store.MarkActive(live()) // close it
 			recent := store.Recent()
 			Expect(recent).To(HaveLen(1))
 			lastEvt := recent[0].LastEvent()
 			Expect(lastEvt.Kind).To(Equal(rules.EventClosed))
-			Expect(lastEvt.Message).To(Equal("target PID gone"))
+			Expect(lastEvt.Message).To(Equal("target backend gone"))
 		})
 	})
 
@@ -177,8 +186,8 @@ var _ = Describe("ViolationStore", func() {
 			}
 			recent := store.Recent()
 			Expect(recent).To(HaveLen(3))
-			Expect(recent[0].PID).To(Equal(3))
-			Expect(recent[2].PID).To(Equal(1))
+			Expect(recent[0].Backend.PID).To(Equal(3))
+			Expect(recent[2].Backend.PID).To(Equal(1))
 		})
 
 		It("returns empty slice when no violations exist", func() {
@@ -194,7 +203,7 @@ var _ = Describe("ViolationStore", func() {
 			store.RecordOrUpdate(v1, 0)
 			store.RecordOrUpdate(v2, 0)
 
-			store.MarkActive(map[int]bool{100: true}) // 200 goes inactive
+			store.MarkActive(live(100)) // 200 goes inactive
 			pids := store.ViolatedPIDs()
 			Expect(pids).To(HaveLen(1))
 			Expect(pids).To(HaveKey(100))

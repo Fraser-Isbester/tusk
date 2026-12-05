@@ -142,20 +142,66 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 		Expect(engine.ViolatedPIDs()).To(HaveKey(pid))
 		Consistently(done).WithTimeout(500 * time.Millisecond).ShouldNot(Receive())
 
-		Expect(engine.ManualAction("copilot", pid)).To(Equal("executed cancel on PID " + strconv.Itoa(pid)))
+		Expect(engine.ManualAction("copilot", engine.ViolatedPIDs()[pid].Backend)).To(Equal("executed cancel on PID " + strconv.Itoa(pid)))
 		var err error
 		Eventually(done).WithTimeout(5 * time.Second).Should(Receive(&err))
 		Expect(sqlState(err)).To(Equal("57014"))
 	})
 
-	It("records a failed action in the violation log", func() {
+	It("skips the action when the PID is live but belongs to a different backend", func() {
+		app := pgtest.UniqueName("rule_reuse")
+		pid, done := sleeping(app)
+		engine := engineFor(rules.RuleConfig{
+			Name: "long", Resource: "query", Action: "cancel",
+			When: "app == '" + app + "' && state == 'active'",
+		})
+		// The snapshot says PID pid started earlier than the live backend did,
+		// as if the PID had been reused between snapshot and action.
+		snap := snapshot()
+		for i := range snap.Queries {
+			if snap.Queries[i].PID == pid {
+				snap.Queries[i].BackendStart = snap.Queries[i].BackendStart.Add(-time.Hour)
+			}
+		}
+
+		engine.Evaluate(ctx, snap)
+
+		Consistently(done).WithTimeout(500 * time.Millisecond).ShouldNot(Receive())
+		v := engine.RecentViolations()
+		Expect(v).To(HaveLen(1))
+		Expect(v[0].LastEvent().Kind).To(Equal(rules.EventSkipped))
+		Expect(v[0].LastEvent().Message).To(ContainSubstring("gone or was reused"))
+		Expect(eventKinds(v[0])).NotTo(ContainElement(rules.EventSent))
+	})
+
+	It("reports a gone backend on manual action instead of signaling", func() {
+		app := pgtest.UniqueName("rule_manual_gone")
+		pid, done := sleeping(app)
+		engine := engineFor(rules.RuleConfig{
+			Name: "copilot", Resource: "query", Action: "cancel", DryRun: true,
+			When: "app == '" + app + "' && state == 'active'",
+		})
+		engine.Evaluate(ctx, snapshot())
+		id := engine.ViolatedPIDs()[pid].Backend
+
+		// The backend exits after the violation was recorded.
+		Expect(database.TerminateBackendByID(ctx, id)).To(Succeed())
+		Eventually(done).WithTimeout(5 * time.Second).Should(Receive())
+
+		msg := engine.ManualAction("copilot", id)
+		Expect(msg).To(ContainSubstring("action skipped"))
+		Expect(msg).To(ContainSubstring("PID " + strconv.Itoa(pid)))
+		last := engine.RecentViolations()[0].LastEvent()
+		Expect(last.Kind).To(Equal(rules.EventSkipped))
+		Expect(last.Message).To(Equal(msg))
+	})
+
+	It("records a skipped action for a PID that is not a backend", func() {
 		engine := engineFor(rules.RuleConfig{Name: "ghost", Resource: "query", When: "true", Action: "terminate"})
-		// A PID that is not a backend: pg_terminate_backend returns false.
 		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(2147483000)}})
 
 		v := engine.RecentViolations()
 		Expect(v).To(HaveLen(1))
-		Expect(v[0].LastEvent().Kind).To(Equal(rules.EventError))
-		Expect(v[0].LastEvent().Message).To(ContainSubstring("returned false"))
+		Expect(v[0].LastEvent().Kind).To(Equal(rules.EventSkipped))
 	})
 })

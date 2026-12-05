@@ -2,6 +2,29 @@ package db
 
 import "time"
 
+// BackendID identifies one backend process. Postgres reuses PIDs, so PID alone
+// can name a different backend later; (PID, BackendStart) cannot.
+type BackendID struct {
+	PID          int
+	BackendStart time.Time
+}
+
+// BackendKey is the comparable form of a BackendID. time.Time is unsafe as a
+// map key (location pointer, monotonic reading), and Postgres timestamps are
+// microsecond-precision, so the key is the PID plus the start in microseconds.
+type BackendKey struct {
+	PID        int
+	StartMicro int64
+}
+
+// Key returns the map-key form of the identity.
+func (b BackendID) Key() BackendKey {
+	return BackendKey{PID: b.PID, StartMicro: b.BackendStart.UnixMicro()}
+}
+
+// Equal reports whether both identify the same backend process.
+func (b BackendID) Equal(o BackendID) bool { return b.Key() == o.Key() }
+
 // ResourceBase contains fields shared across all pg_stat_activity-derived resources.
 type ResourceBase struct {
 	PID          int
@@ -11,6 +34,11 @@ type ResourceBase struct {
 	ClientAddr   string
 	State        string
 	BackendStart time.Time // when this backend process started — unique with PID
+}
+
+// ID returns the backend identity of the session this resource belongs to.
+func (r ResourceBase) ID() BackendID {
+	return BackendID{PID: r.PID, BackendStart: r.BackendStart}
 }
 
 // ServerInfo holds high-level PostgreSQL server metadata.
@@ -106,6 +134,8 @@ type Transaction struct {
 type Lock struct {
 	BlockedPID    int
 	BlockingPID   int
+	BlockedStart  time.Time // backend_start of the blocked session
+	BlockingStart time.Time // backend_start of the blocking session
 	BlockedUser   string
 	BlockingUser  string
 	BlockedApp    string
@@ -151,4 +181,14 @@ type IndexInfo struct {
 	TupRead   int64
 	TupFetch  int64
 	Size      int64
+}
+
+// BlockedID returns the identity of the blocked backend.
+func (l Lock) BlockedID() BackendID {
+	return BackendID{PID: l.BlockedPID, BackendStart: l.BlockedStart}
+}
+
+// BlockingID returns the identity of the blocking backend.
+func (l Lock) BlockingID() BackendID {
+	return BackendID{PID: l.BlockingPID, BackendStart: l.BlockingStart}
 }

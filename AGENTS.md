@@ -20,9 +20,10 @@ scripts/                   Load testing and seed data
 ## Key types
 
 - `db.ResourceBase` — shared fields for all pg_stat_activity resources (PID, User, App, Database, State, BackendStart)
+- `db.BackendID` — `(PID, BackendStart)` identity of one backend process; `Key()` gives the comparable form for map keys. Postgres reuses PIDs, so never key or act on bare PID
 - `db.Query` — active query with duration, wait events, SQLcommenter tags, BlockedBy, QueryID, QueryStart
 - `db.Transaction` — active transaction with XactStart, XactDuration, QueryDuration, LockCount
-- `rules.Violation` — rule violation with timestamped event log (detected → action → cooldown → closed)
+- `rules.Violation` — rule violation, identified by `Backend` (`db.BackendID`, the blocked backend for lock rules) plus `XactStart` for transaction rules, with timestamped event log (detected → action → cooldown → closed)
 - `rules.Engine` — evaluates CEL rules against snapshots every 2s, manages violation store
 
 ## Conventions
@@ -34,6 +35,7 @@ scripts/                   Load testing and seed data
 - All table views save/restore selection across refresh cycles
 - `Stop()` methods guard against double-close with `v.done = nil` after close
 - Query identity: `(PID, BackendStart)` for sessions, `(PID, XactStart)` for transactions
+- Rule actions take a `db.BackendID` and signal through `CancelQueryByID` / `TerminateBackendByID`, which match `backend_start` in SQL and return `db.ErrBackendGone` (recorded as an `action skipped` event) instead of signalling a reused PID; the bare-PID `CancelQuery` / `TerminateBackend` are for TUI list views only
 - SQL formatting is display-only via `formatSQL()` before `highlightSQL()`
 
 ## Rules engine
