@@ -229,12 +229,42 @@ the tunnel. The default method is `direct`, which uses `url`/fields as-is.
 | `:blocking` (`:tree`, `:blockers`) | Blocking tree: root blockers (sessions that block others and are not blocked) with the sessions stuck behind them. Roots read `blocks N, longest wait Xs`; idle-in-transaction roots are flagged `IDLE IN TXN`. `Enter` opens the lock detail for a waiter, or the transaction/query detail for a root |
 | `:indexes` | Index scan counts and sizes |
 | `:slow` (`:slowqueries`, `:statements`) | Top 50 statements by total time from `pg_stat_statements`, cluster-wide. `Enter` opens the full formatted query with calls, total/mean time, rows and shared-block stats |
-| `:databases` (`:db`) | Databases with size and owner. `Enter` opens the queries view filtered to that database |
+| `:databases` (`:dbs`) | Databases with size and owner. `Enter` opens the queries view filtered to that database |
 | `:roles` | Roles with superuser / create role / create db / login / connection limit. `Enter` opens the queries view filtered to that role |
 | `:replication` (`:repl`, `:wal`) | On a primary: each standby (`pg_stat_replication`) with sent/written/flushed/replayed WAL lag in bytes and write/flush/replay lag in time, and every replication slot sorted by retained WAL. On a standby: WAL receiver status, received vs replayed WAL, replay delay and pause state. See below |
 | `:maintenance` (`:vacuum`, `:bloat`, `:maint`) | Running VACUUM / ANALYZE / CREATE INDEX / CLUSTER with progress, database XID ages, the oldest xmin holders, and the tables that need vacuum (dead tuples, last vacuum, XID age against `autovacuum_freeze_max_age` and 2^31). `Enter` on a table opens its detail. Read-only |
+| `:profile` (`:ctx`) | Pick a configured profile and reconnect to it; `:profile <name>` goes straight there. See [Switching profile or database](#switching-profile-or-database) |
+| `:db` (`:database`) | Pick a database on the current server and reconnect to it with the same credentials; `:db <name>` goes straight there |
 | `:rules` | Configured rules with violation counts |
 | `:violations` | Violation audit log with event timeline |
+
+### Switching profile or database
+
+`:profile` (alias `:ctx`) opens a picker of the profiles in your config: name and
+where each connects (`host:port/database`, or `via kube-port-forward svc/...`;
+never a user name or password), the current one marked `●`. `:db` (alias
+`:database`) lists the databases on the current server that accept connections
+(`pg_database` where `datallowconn` and not a template). `Enter` switches, `Esc`
+closes. `:profile prod` and `:db orders` skip the picker, and the command bar
+completes the names (Tab or Enter picks the highlighted one). `:databases` /
+`:dbs` is still the databases view; `:db` no longer is.
+
+A switch is a whole-session swap. tusk first connects the new session (tunnel,
+pool, ping) behind a "connecting" modal that `Esc` cancels; the current session
+keeps running until that succeeds. If it fails, the error is shown, worded by the
+same classifier as the status bar, and nothing has changed. If it succeeds, every
+view, detail page and dialog (a pending confirmation included) is dropped, the
+new session's views open on `queries`, and the old session is closed in the
+background: poller and rules engine first, then the connection pool, then the
+tunnel.
+
+Nothing is carried over. The rules engine belongs to a profile: switching profile
+stops the old engine and starts the new profile's rules with its own `readonly`
+setting and an empty violation store. Switching database keeps the profile, so its
+rules, `readonly` flag and tunnel stay and **the rules restart against the new
+database** (they are written for the profile, so they follow it; the header shows
+`db: <name>` next to the profile). The pause state, query history and header
+statistics start fresh too. `--refresh` still overrides the interval.
 
 ### Blocking tree
 
