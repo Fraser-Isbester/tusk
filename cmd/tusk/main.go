@@ -26,6 +26,7 @@ type session struct {
 	connUser    string
 	readonly    bool
 	clipboard   string // the profile's raw clipboard setting; "" falls back to the top-level one
+	explain     string // the profile's raw explain setting; "" falls back to the top-level one
 	ruleConfigs []rules.RuleConfig
 }
 
@@ -66,6 +67,7 @@ func main() {
 					connUser:    res.Profile.User,
 					readonly:    res.Profile.Readonly,
 					clipboard:   res.Profile.Clipboard,
+					explain:     res.Profile.Explain,
 					ruleConfigs: res.Profile.Rules,
 				}
 			}
@@ -99,8 +101,13 @@ func main() {
 				return fmt.Errorf("profile %q: %w", sess.profileName, err)
 			}
 
+			explainOn, err := config.ResolveExplain(cfg, sess.explain)
+			if err != nil {
+				return fmt.Errorf("profile %q: %w", sess.profileName, err)
+			}
+
 			app := tui.NewApp(sess.db, cfg, sess.profileName, sess.color, sess.connUser, sess.readonly, engine,
-				tui.WithRefreshInterval(refresh), tui.WithClipboardMode(clipMode))
+				tui.WithRefreshInterval(refresh), tui.WithClipboardMode(clipMode), tui.WithExplain(explainOn))
 			if err := app.Run(); err != nil {
 				return fmt.Errorf("running tusk: %w", err)
 			}
@@ -167,6 +174,7 @@ func connectProfile(profile config.Profile, name string) (*session, string) {
 		connUser:    profile.User,
 		readonly:    profile.Readonly,
 		clipboard:   profile.Clipboard,
+		explain:     profile.Explain,
 		ruleConfigs: profile.Rules,
 	}, ""
 }
