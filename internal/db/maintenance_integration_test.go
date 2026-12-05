@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strconv"
 	"time"
@@ -332,5 +333,19 @@ var _ = Describe("GetMaintenance against PostgreSQL", Label("integration"), Orde
 			_, i := holderBy(status(database), db.HolderSlot, name)
 			Expect(i).To(Equal(-1))
 		})
+	})
+
+	It("reads a standby, where age() and the progress views must still work", func() {
+		dsn := os.Getenv(envStandbyDSN)
+		if dsn == "" {
+			Skip(envStandbyDSN + " not set (needs a hot standby)")
+		}
+		sb, err := db.New(dsn)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(sb.Close)
+
+		st := status(sb)
+		Expect(st.Databases).NotTo(BeEmpty())
+		Expect(st.FreezeMaxAge).To(BeNumerically(">", 0))
 	})
 })
