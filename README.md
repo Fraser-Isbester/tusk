@@ -190,11 +190,13 @@ roles that carry them under `users:`. Role attributes are read from `pg_roles` a
 refreshed about once a minute; if they cannot be read, cancel and terminate are skipped.
 
 **Caps.** At most `max_actions_per_tick` (per 2s evaluation) and `max_actions_per_minute`
-(sliding window) cancel/terminate actions run across all rules. Over the cap, the oldest
-violations go first; the rest get an `action skipped` event and a single warning is logged
+(sliding window) cancel/terminate actions run across all rules. Over the cap, the least recently
+attempted violations go first (so ones a cancel does not end cannot starve the rest); the rest get an `action skipped` event and a single warning is logged
 per tick. They keep their cooldown free and are retried on later ticks. Manual actions are
 not capped, but are refused on protected sessions (a confirm-to-override flow does not exist
 yet).
+
+Client backend, superuser and replication checks are repeated inside the signal statement itself, so a role altered since its attributes were last read is still not signaled; actions that signal nothing (target gone, guard refused) do not count against the caps.
 
 **Dry-run.** Guards do not skip dry-run actions, since nothing runs; instead the violation
 gets `dry-run: would be blocked by guard <name>: <why>`, so you can see a rule's effect
