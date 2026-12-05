@@ -17,8 +17,9 @@ import (
 // MaxQueryRunes bounds the query text written to one audit line.
 const MaxQueryRunes = 1024
 
-// record is one audit line. Field names are a stable, documented contract.
-type record struct {
+// Record is one audit line. Field names are a stable, documented contract;
+// other sinks (webhook notifications) embed it to share that contract.
+type Record struct {
 	Time        string `json:"time"`
 	Seq         uint64 `json:"seq"`
 	ViolationID uint64 `json:"violation_id"`
@@ -85,9 +86,9 @@ func NewJSONSink(w io.Writer) *JSONSink {
 	return s
 }
 
-// ViolationEvent implements rules.EventSink.
-func (s *JSONSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
-	r := record{
+// NewRecord builds the audit record for one violation event.
+func NewRecord(v rules.Violation, e rules.ViolationEvent) Record {
+	r := Record{
 		Time:     e.Time.UTC().Format(time.RFC3339Nano),
 		Kind:     kindName(e.Kind),
 		Message:  e.Message,
@@ -117,7 +118,12 @@ func (s *JSONSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
 		r.Query = truncate(l.BlockedQuery, MaxQueryRunes)
 		r.BlockingPID = l.BlockingPID
 	}
+	return r
+}
 
+// ViolationEvent implements rules.EventSink.
+func (s *JSONSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
+	r := NewRecord(v, e)
 	b, err := json.Marshal(r)
 	if err != nil {
 		return // unreachable: record holds only strings and ints
