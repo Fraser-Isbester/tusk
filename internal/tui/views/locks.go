@@ -20,13 +20,13 @@ type Locks struct {
 	db         *db.DB
 	data       []db.Lock
 	filterText string
-	poller     *snapshot.Poller
+	poller     snapshot.Feed
 	mu         sync.Mutex
 	done       chan struct{}
 }
 
 // NewLocksView creates a new Locks view.
-func NewLocksView(database *db.DB, poller *snapshot.Poller) *Locks {
+func NewLocksView(database *db.DB, poller snapshot.Feed) *Locks {
 	v := &Locks{
 		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:     database,

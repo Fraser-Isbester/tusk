@@ -319,7 +319,7 @@ func setupPaneNav(layout *tview.Flex, panes []borderedPrimitive, app *tview.Appl
 // ---------------------------------------------------------------------------
 
 // NewQueryDetailView creates a split-pane detail view for a query.
-func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
+func NewQueryDetailView(q db.Query, dbConn *db.DB, poller snapshot.Feed, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	query := newTextPane("Query")
 	activityTable := newTablePane("Activity")
@@ -525,7 +525,7 @@ func newTablePane(title string) *tview.Table {
 
 // NewTransactionDetailView creates a split-pane detail view for a transaction.
 // The main pane shows all queries executed in this transaction (from history).
-func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
+func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller snapshot.Feed, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	queriesTable := newTablePane("Queries")
 	activityTable := newTablePane("Activity")
@@ -723,7 +723,7 @@ type activityItem struct {
 
 // renderActivityTable populates the activity table and returns a row→item map.
 // The map key is the table row number, the value is the item data.
-func renderActivityTable(table *tview.Table, pid int, poller *snapshot.Poller, engine *rules.Engine) map[int]activityItem {
+func renderActivityTable(table *tview.Table, pid int, poller snapshot.Feed, engine *rules.Engine) map[int]activityItem {
 	sel, _ := table.GetSelection()
 	table.Clear()
 	rowMap := make(map[int]activityItem)
@@ -840,7 +840,7 @@ func renderActivityTable(table *tview.Table, pid int, poller *snapshot.Poller, e
 }
 
 // handleActivitySelect processes Enter on an activity table row.
-func handleActivitySelect(row int, items map[int]activityItem, pid int, table *tview.Table, dbConn *db.DB, poller *snapshot.Poller, app *tview.Application, engine *rules.Engine, nav Navigator) {
+func handleActivitySelect(row int, items map[int]activityItem, pid int, table *tview.Table, dbConn *db.DB, poller snapshot.Feed, app *tview.Application, engine *rules.Engine, nav Navigator) {
 	item, ok := items[row]
 	if !ok {
 		return
@@ -883,7 +883,7 @@ func handleActivitySelect(row int, items map[int]activityItem, pid int, table *t
 // ---------------------------------------------------------------------------
 
 // NewLockDetailView creates a split-pane detail view for a lock.
-func NewLockDetailView(l db.Lock, dbConn *db.DB, poller *snapshot.Poller) *tview.Flex {
+func NewLockDetailView(l db.Lock, dbConn *db.DB, poller snapshot.Feed) *tview.Flex {
 	meta := newTextPane("Lock Info")
 	blocked := newTextPane(fmt.Sprintf("Blocked (PID %d)", l.BlockedPID))
 	blocker := newTextPane(fmt.Sprintf("Blocker (PID %d)", l.BlockingPID))

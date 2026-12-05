@@ -30,13 +30,13 @@ type Queries struct {
 	prevPIDs    map[int]db.Query // previous poll's active queries
 	sortCol     string           // column name to sort by, "" for default
 	sortAsc     bool             // true=ascending, false=descending
-	poller      *snapshot.Poller
+	poller      snapshot.Feed
 	mu          sync.Mutex
 	done        chan struct{}
 }
 
 // NewQueriesView creates a new Queries view.
-func NewQueriesView(database *db.DB, poller *snapshot.Poller) *Queries {
+func NewQueriesView(database *db.DB, poller snapshot.Feed) *Queries {
 	v := &Queries{
 		table: tview.NewTable().
 			SetSelectable(true, false).

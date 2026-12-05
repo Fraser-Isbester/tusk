@@ -76,6 +76,14 @@ func New(interval time.Duration) *Refresher {
 	}
 }
 
+// NewWithTimer is New with the periodic timer source replaced, so tests can
+// fire ticks by hand. See the refreshtest package.
+func NewWithTimer(interval time.Duration, timer func(d time.Duration) (<-chan time.Time, func())) *Refresher {
+	r := New(interval)
+	r.newTimer = timer
+	return r
+}
+
 var _ Clock = (*Refresher)(nil)
 
 // Interval returns the base refresh interval.

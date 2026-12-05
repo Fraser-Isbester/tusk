@@ -15,6 +15,7 @@ import (
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/snapshot"
+	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 	"github.com/fraser-isbester/tusk/internal/tui/views"
 )
@@ -56,6 +57,8 @@ type App struct {
 	activeView   string
 	queryHistory *db.QueryHistory
 	poller       *snapshot.Poller
+	refresher    *refresh.Refresher
+	display      *refresh.Display
 	viewStack    []string
 	registry     *CommandRegistry
 
@@ -87,6 +90,8 @@ type App struct {
 }
 
 func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, connUser string, readonly bool, engine *rules.Engine) *App {
+	refresher := refresh.New(pollInterval)
+	poller := snapshot.NewPoller(database, pollInterval)
 	a := &App{
 		app:          tview.NewApplication(),
 		db:           database,
@@ -100,7 +105,9 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		detailStops:  make(map[string]func()),
 		registry:     NewCommandRegistry(),
 		queryHistory: db.NewQueryHistory(50),
-		poller:       snapshot.NewPoller(database, pollInterval),
+		poller:       poller,
+		refresher:    refresher,
+		display:      refresh.NewDisplay(poller, refresher),
 	}
 
 	a.buildLayout()
@@ -168,25 +175,25 @@ func (a *App) buildLayout() {
 }
 
 func (a *App) registerViews() {
-	qv := views.NewQueriesView(a.db, a.poller)
+	qv := views.NewQueriesView(a.db, a.display)
 	if a.engine != nil {
 		qv.SetEngine(a.engine)
 	}
 	a.viewMap["queries"] = qv
 
-	tv := views.NewTransactionsView(a.db, a.poller)
+	tv := views.NewTransactionsView(a.db, a.display)
 	tv.SetQueryHistory(a.queryHistory)
 	if a.engine != nil {
 		tv.SetEngine(a.engine)
 	}
 	a.viewMap["transactions"] = tv
 
-	a.viewMap["sessions"] = views.NewConnectionsView(a.db)
-	a.viewMap["tables"] = views.NewTablesView(a.db)
-	a.viewMap["locks"] = views.NewLocksView(a.db, a.poller)
-	a.viewMap["indexes"] = views.NewIndexesView(a.db)
-	a.viewMap["rules"] = views.NewRulesView(a.engine)
-	a.viewMap["violations"] = views.NewViolationsView(a.engine)
+	a.viewMap["sessions"] = views.NewConnectionsView(a.db, a.refresher)
+	a.viewMap["tables"] = views.NewTablesView(a.db, a.refresher)
+	a.viewMap["locks"] = views.NewLocksView(a.db, a.display)
+	a.viewMap["indexes"] = views.NewIndexesView(a.db, a.refresher)
+	a.viewMap["rules"] = views.NewRulesView(a.engine, a.refresher)
+	a.viewMap["violations"] = views.NewViolationsView(a.engine, a.refresher)
 
 	for name, v := range a.viewMap {
 		a.pages.AddPage(name, v.Table(), true, false)
@@ -245,7 +252,7 @@ func (a *App) setupKeys() {
 			return evt
 		}
 
-		if a.promptActive {
+		if a.promptActive || a.textInputFocused() {
 			return evt
 		}
 
@@ -274,6 +281,12 @@ func (a *App) setupKeys() {
 			case 'h':
 				a.showHelp()
 				return nil
+			case 'p':
+				a.togglePause()
+				return nil
+			case 'r':
+				a.refresher.Refresh()
+				return nil
 			case 'q':
 				a.app.Stop()
 				return nil
@@ -290,6 +303,46 @@ func (a *App) setupKeys() {
 		}
 		return evt
 	})
+}
+
+// textInputFocused reports whether the focused widget takes typed text, so
+// global single-letter keys must type instead of acting.
+func (a *App) textInputFocused() bool {
+	switch a.app.GetFocus().(type) {
+	case *tview.InputField, *tview.TextArea, *tview.DropDown:
+		return true
+	}
+	return false
+}
+
+// togglePause pauses or resumes every periodic refresh on screen. Rules
+// evaluation is deliberately unaffected; see refresh.Display.
+func (a *App) togglePause() {
+	a.refresher.Toggle()
+	a.updateStatus()
+	a.updateHeader()
+}
+
+// pauseBadge is the PAUSED indicator with data age, or "" when running.
+func (a *App) pauseBadge() string {
+	age, paused := a.refresher.Staleness()
+	if !paused {
+		return ""
+	}
+	return fmt.Sprintf("[#000000:#FF5F5F:b] PAUSED %s [-:-:-]", formatAge(age))
+}
+
+// formatAge renders a staleness duration compactly: 12s, 3m05s, 1h02m.
+func formatAge(d time.Duration) string {
+	d = d.Round(time.Second)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+	default:
+		return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+	}
 }
 
 func (a *App) showPrompt(mode string) {
@@ -445,14 +498,14 @@ func (a *App) updateHeader() {
 	}
 
 	infoLines := []string{
-		"",
+		a.headerBadges(),
 		fmt.Sprintf(" %sTusk[-]      %s%s[-]", c, v, a.serverVersion),
 		fmt.Sprintf(" %sProfile:[-] %s%s[-]", l, v, a.profile),
 		fmt.Sprintf(" %sUser:[-]    %s%s[-]", l, v, a.connUser),
 		fmt.Sprintf(" %sUptime:[-]  %s%s[-]", l, v, uptimeStr),
 		fmt.Sprintf(" %sConns:[-]   %s (max: %d)", l, connParts, a.connMax),
 		fmt.Sprintf(" %sCache:[-]   %s   %sTPS:[-] %s%s[-]", l, cacheStr, l, v, tpsStr),
-		"",
+		fmt.Sprintf(" %sRefresh:[-] %s%s[-]", l, v, a.refresher.Interval()),
 		"",
 	}
 
@@ -482,6 +535,15 @@ func (a *App) updateHeader() {
 	}
 
 	a.header.SetText(strings.Join(lines, "\n"))
+}
+
+// headerBadges is the top header row. Status badges (PAUSED today) live here
+// and in the status bar so they cannot be missed.
+func (a *App) headerBadges() string {
+	if b := a.pauseBadge(); b != "" {
+		return " " + b
+	}
+	return ""
 }
 
 func (a *App) cycleTab(dir int) {
@@ -563,7 +625,11 @@ func (a *App) updateTabBar() {
 
 func (a *App) updateStatus() {
 	type hint struct{ key, label string }
-	hints := []hint{{":", "cmd"}, {"/", "filter"}, {"h", "help"}, {"p", "pause"}}
+	pauseLabel := "pause"
+	if a.refresher.Paused() {
+		pauseLabel = "resume"
+	}
+	hints := []hint{{":", "cmd"}, {"/", "filter"}, {"h", "help"}, {"p", pauseLabel}, {"r", "refresh"}}
 	switch a.activeView {
 	case "queries", "transactions":
 		hints = append(hints, hint{"c", "cancel"}, hint{"t", "terminate"})
@@ -579,14 +645,19 @@ func (a *App) updateStatus() {
 	}
 
 	pill := fmt.Sprintf("[#000000:#00D7FF:b] %s [-:-:-]", a.activeView)
-	a.status.SetText(fmt.Sprintf(" %s          %s", pill, strings.Join(parts, " ")))
+	// Badges follow the pill; leave this slot free for further indicators.
+	badges := ""
+	if b := a.pauseBadge(); b != "" {
+		badges = " " + b
+	}
+	a.status.SetText(fmt.Sprintf(" %s%s          %s", pill, badges, strings.Join(parts, " ")))
 }
 
-// startServerInfoPoller refreshes the header and tab bar on its own ticker;
-// server stats are not part of the activity snapshot.
+// startServerInfoPoller refreshes the header and tab bar on the shared
+// refresher; server stats are not part of the activity snapshot.
 func (a *App) startServerInfoPoller(ctx context.Context) {
+	ticker := a.refresher.NewTicker(0)
 	go func() {
-		ticker := time.NewTicker(pollInterval)
 		defer ticker.Stop()
 		for {
 			a.fetchServerInfo()
@@ -707,7 +778,7 @@ func (a *App) wireNavigation() {
 	if qv, ok := a.viewMap["queries"].(*views.Queries); ok {
 		qv.Table().SetSelectedFunc(func(row, col int) {
 			if q, ok := qv.SelectedQuery(); ok {
-				detail := views.NewQueryDetailView(q, a.db, a.poller, nil, a.app, a.engine, a.showDetail)
+				detail := views.NewQueryDetailView(q, a.db, a.display, nil, a.app, a.engine, a.showDetail)
 				a.showDetail("query-detail", detail)
 			}
 		})
@@ -727,7 +798,7 @@ func (a *App) wireNavigation() {
 	if tv, ok := a.viewMap["transactions"].(*views.Transactions); ok {
 		tv.Table().SetSelectedFunc(func(row, col int) {
 			if t, ok := tv.SelectedTransaction(); ok {
-				detail := views.NewTransactionDetailView(t, a.db, a.poller, a.queryHistory, a.app, a.engine, a.showDetail)
+				detail := views.NewTransactionDetailView(t, a.db, a.display, a.queryHistory, a.app, a.engine, a.showDetail)
 				a.showDetail("txn-detail", detail)
 			}
 		})
@@ -737,7 +808,7 @@ func (a *App) wireNavigation() {
 	if lv, ok := a.viewMap["locks"].(*views.Locks); ok {
 		lv.Table().SetSelectedFunc(func(row, col int) {
 			if l, ok := lv.SelectedLock(); ok {
-				detail := views.NewLockDetailView(l, a.db, a.poller)
+				detail := views.NewLockDetailView(l, a.db, a.display)
 				a.showDetail("lock-detail", detail)
 			}
 		})
@@ -1129,13 +1200,13 @@ func (a *App) showDetail(name string, detail tview.Primitive) {
 }
 
 func (a *App) showViolationDetail(v rules.Violation) {
-	snap, _ := a.poller.Latest()
+	snap, _ := a.display.Latest()
 	switch v.ResourceType {
 	case rules.ResourceQuery:
 		if snap.QueriesErr == nil {
 			for _, q := range snap.Queries {
 				if q.PID == v.PID {
-					detail := views.NewQueryDetailView(q, a.db, a.poller, nil, a.app, a.engine, a.showDetail)
+					detail := views.NewQueryDetailView(q, a.db, a.display, nil, a.app, a.engine, a.showDetail)
 					a.showDetail("violation-query-detail", detail)
 					return
 				}
@@ -1144,14 +1215,14 @@ func (a *App) showViolationDetail(v rules.Violation) {
 		if v.QuerySnap != nil {
 			q := *v.QuerySnap
 			q.State = "completed"
-			detail := views.NewQueryDetailView(q, a.db, a.poller, nil, a.app, a.engine, a.showDetail)
+			detail := views.NewQueryDetailView(q, a.db, a.display, nil, a.app, a.engine, a.showDetail)
 			a.showDetail("violation-query-detail", detail)
 		}
 	case rules.ResourceTransaction:
 		if snap.TransactionsErr == nil {
 			for _, t := range snap.Transactions {
 				if t.PID == v.PID {
-					detail := views.NewTransactionDetailView(t, a.db, a.poller, a.queryHistory, a.app, a.engine, a.showDetail)
+					detail := views.NewTransactionDetailView(t, a.db, a.display, a.queryHistory, a.app, a.engine, a.showDetail)
 					a.showDetail("violation-txn-detail", detail)
 					return
 				}
@@ -1160,21 +1231,21 @@ func (a *App) showViolationDetail(v rules.Violation) {
 		if v.TransactionSnap != nil {
 			t := *v.TransactionSnap
 			t.State = "completed"
-			detail := views.NewTransactionDetailView(t, a.db, a.poller, a.queryHistory, a.app, a.engine, a.showDetail)
+			detail := views.NewTransactionDetailView(t, a.db, a.display, a.queryHistory, a.app, a.engine, a.showDetail)
 			a.showDetail("violation-txn-detail", detail)
 		}
 	case rules.ResourceLock:
 		if snap.LocksErr == nil {
 			for _, l := range snap.Locks {
 				if l.BlockedPID == v.PID {
-					detail := views.NewLockDetailView(l, a.db, a.poller)
+					detail := views.NewLockDetailView(l, a.db, a.display)
 					a.showDetail("violation-lock-detail", detail)
 					return
 				}
 			}
 		}
 		if v.LockSnap != nil {
-			detail := views.NewLockDetailView(*v.LockSnap, a.db, a.poller)
+			detail := views.NewLockDetailView(*v.LockSnap, a.db, a.display)
 			a.showDetail("violation-lock-detail", detail)
 		}
 	}
@@ -1192,13 +1263,42 @@ func (a *App) Run() error {
 		defer close(pollDone)
 		a.poller.Run(ctx)
 	}()
+	displayDone := make(chan struct{})
+	go func() {
+		defer close(displayDone)
+		a.display.Run(ctx)
+	}()
 	// Wait for an in-flight fetch so none outlives the caller's db.Close.
 	defer func() {
 		cancel()
 		<-pollDone
+		<-displayDone
 	}()
 	a.startServerInfoPoller(ctx)
+	a.startPauseClock(ctx)
 
 	a.app.SetRoot(a.layout, true)
 	return a.app.Run()
+}
+
+// startPauseClock repaints the badges once a second while paused so the data
+// age keeps counting. It only redraws; it never fetches.
+func (a *App) startPauseClock(ctx context.Context) {
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				if a.refresher.Paused() {
+					a.app.QueueUpdateDraw(func() {
+						a.updateStatus()
+						a.updateHeader()
+					})
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 }
