@@ -56,6 +56,20 @@ var _ = Describe("Scan", func() {
 			Entry("a backslash in a plain string is literal", `SELECT 'a\'; SELECT 2`, `SELECT 'a\'`, "SELECT 2"),
 		)
 
+		DescribeTable("a line comment ends at CR as well as LF, as in the server's lexer",
+			func(sql string, want ...string) {
+				Expect(stmts(sql, std)).To(Equal(want))
+			},
+			Entry("the reported bypass", "SELECT 1 --\r; COMMIT; CREATE TABLE pwn_b(a int --\n)", "SELECT 1", "COMMIT", "CREATE TABLE pwn_b(a int --\n)"),
+			Entry("lone CR then a real statement", "SELECT 1 --x\r; DROP TABLE t", "SELECT 1", "DROP TABLE t"),
+			Entry("CRLF", "SELECT 1 --x\r\n; DROP TABLE t", "SELECT 1", "DROP TABLE t"),
+			Entry("LF", "SELECT 1 --x\n; DROP TABLE t", "SELECT 1", "DROP TABLE t"),
+			Entry("text after the comment stays in the statement", "SELECT 1 --x\r, 2", "SELECT 1 --x\r, 2"),
+			Entry("a semicolon inside the comment is still inside it", "SELECT 1 --a;b\r, 2", "SELECT 1 --a;b\r, 2"),
+			Entry("a CR inside a string does not end anything", "SELECT 'a\r--b'; SELECT 2", "SELECT 'a\r--b'", "SELECT 2"),
+			Entry("a CR inside a block comment does not end anything", "SELECT /* \r ; */ 1", "SELECT /* \r ; */ 1"),
+		)
+
 		It("treats a backslash as an escape in plain strings when standard_conforming_strings is off", func() {
 			sql := `SELECT 'a\'; DROP TABLE t; --'`
 			Expect(stmts(sql, sqlscan.Options{BackslashEscapes: true})).To(Equal([]string{sql}))

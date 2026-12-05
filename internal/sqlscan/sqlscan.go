@@ -11,7 +11,8 @@
 //     standard_conforming_strings off, see Options)
 //   - "..." quoted identifiers with "" as the escape
 //   - $tag$...$tag$ and $$...$$ dollar quoting
-//   - -- line comments and /* */ block comments, which nest
+//   - -- line comments, which end at \n or \r, and /* */ block comments,
+//     which nest
 //   - $n placeholders, which are not dollar quotes and not part of an
 //     identifier such as a$1
 //
@@ -168,8 +169,12 @@ func (s *scanner) noteFirst(w string) {
 	}
 }
 
+// lineComment skips a -- comment. The server ends it at the first '\n' or
+// '\r' (its lexer's non_newline class is [^\n\r]), so a lone carriage return
+// ends a comment too. Ending only at '\n' would hide a statement after a '\r'
+// inside what looked like a comment.
 func (s *scanner) lineComment() {
-	for s.pos < len(s.sql) && s.sql[s.pos] != '\n' {
+	for s.pos < len(s.sql) && s.sql[s.pos] != '\n' && s.sql[s.pos] != '\r' {
 		s.pos++
 	}
 	// A line comment that ends the text without a newline is complete.
