@@ -136,6 +136,11 @@ func (s *ViolationStore) RecordOrUpdate(v Violation, cooldown time.Duration) (ui
 	if len(s.violations) > s.maxSize {
 		s.violations = s.violations[len(s.violations)-s.maxSize:]
 	}
+	// A new violation can reuse a key that is still cooling down (its predecessor
+	// was closed by a transient gap); it must not re-fire the action.
+	if last, ok := s.lastAction[key]; ok && cooldown > 0 && time.Since(last) < cooldown {
+		return v.id, false
+	}
 	s.lastAction[key] = time.Now()
 	return v.id, true
 }
