@@ -18,32 +18,73 @@ import (
 	"time"
 
 	"github.com/fraser-isbester/tusk/internal/config"
+	"github.com/fraser-isbester/tusk/internal/db"
 )
 
 // establishTimeout bounds how long we wait for a tunnel's local port to start
 // accepting connections before giving up.
 const establishTimeout = 15 * time.Second
 
-// Open resolves profile into a DSN that is reachable from localhost, starting a
+// Target is everything db.New needs to open a pool for a profile: a DSN that is
+// reachable from localhost and, when the profile's password does not live in
+// the DSN, the source that supplies it for each new connection.
+type Target struct {
+	DSN      string
+	Password db.PasswordSource // nil: the DSN (and pgx's pgpass/PGPASSWORD lookup) decides
+}
+
+// Options returns the db.New options that carry the password source.
+func (t Target) Options() []db.Option {
+	if t.Password == nil {
+		return nil
+	}
+	return []db.Option{db.WithPasswordSource(t.Password)}
+}
+
+// String redacts the DSN, which may embed a password.
+func (t Target) String() string { return "connect.Target{redacted}" }
+
+// GoString covers %#v.
+func (t Target) GoString() string { return t.String() }
+
+// Open resolves profile into a Target reachable from localhost, starting a
 // tunnel first when the profile's connect method requires one. The returned
 // closer must be called when the connection is no longer needed; for the direct
 // method it is a no-op.
-func Open(ctx context.Context, profile config.Profile) (dsn string, closer func() error, err error) {
+func Open(ctx context.Context, profile config.Profile) (Target, func() error, error) {
+	if err := profile.Validate(""); err != nil {
+		return Target{}, nil, err
+	}
 	method := "direct"
 	if profile.Connect != nil && profile.Connect.Via != "" {
 		method = profile.Connect.Via
 	}
 
+	var (
+		dsn    string
+		closer = noopCloser
+		err    error
+	)
 	switch method {
 	case "direct":
-		return profile.ConnectionString(), noopCloser, nil
+		dsn = profile.ConnectionString()
 	case "kube-port-forward":
-		return openKubePortForward(ctx, profile)
+		dsn, closer, err = openKubePortForward(ctx, profile)
 	case "exec":
-		return openExec(ctx, profile)
+		dsn, closer, err = openExec(ctx, profile)
 	default:
-		return "", nil, fmt.Errorf("unknown connect method %q (want direct, kube-port-forward, or exec)", method)
+		return Target{}, nil, fmt.Errorf("unknown connect method %q (want direct, kube-port-forward, or exec)", method)
 	}
+	if err != nil {
+		return Target{}, nil, err
+	}
+
+	src, err := passwordSource(profile, method != "direct")
+	if err != nil {
+		_ = closer()
+		return Target{}, nil, err
+	}
+	return Target{DSN: dsn, Password: src}, closer, nil
 }
 
 func noopCloser() error { return nil }

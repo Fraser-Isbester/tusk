@@ -15,17 +15,17 @@ import (
 var _ = Describe("Open", func() {
 	It("returns the profile DSN unchanged for the direct method", func() {
 		p := config.Profile{URL: "postgres://u:p@localhost:5432/db"} //nolint:gosec // test fixture
-		dsn, closer, err := Open(context.Background(), p)
+		target, closer, err := Open(context.Background(), p)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(dsn).To(Equal("postgres://u:p@localhost:5432/db"))
+		Expect(target.DSN).To(Equal("postgres://u:p@localhost:5432/db"))
 		Expect(closer()).To(Succeed())
 	})
 
 	It("treats an empty connect block as direct", func() {
 		p := config.Profile{URL: "postgres://localhost/db", Connect: &config.ConnectConfig{}}
-		dsn, _, err := Open(context.Background(), p)
+		target, _, err := Open(context.Background(), p)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(dsn).To(Equal("postgres://localhost/db"))
+		Expect(target.DSN).To(Equal("postgres://localhost/db"))
 	})
 
 	It("rejects an unknown method", func() {
@@ -60,10 +60,10 @@ var _ = Describe("Open", func() {
 				User: "readonly", Database: "appdb",
 				Connect: &config.ConnectConfig{Via: "exec", LocalPort: port, Command: []string{"sleep", "30"}},
 			}
-			dsn, closer, err := Open(context.Background(), p)
+			target, closer, err := Open(context.Background(), p)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(dsn).To(ContainSubstring("readonly@127.0.0.1:"))
-			Expect(dsn).To(ContainSubstring("/appdb?sslmode=disable"))
+			Expect(target.DSN).To(ContainSubstring("readonly@127.0.0.1:"))
+			Expect(target.DSN).To(ContainSubstring("/appdb?sslmode=disable"))
 			Expect(closer()).To(Succeed())
 		})
 

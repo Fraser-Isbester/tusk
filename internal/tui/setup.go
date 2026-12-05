@@ -100,12 +100,12 @@ func RunSetup(cfg *config.Config, reason string) (*SetupResult, bool) {
 		setStatus("#808080", "Connecting…")
 		app.ForceDraw()
 
-		dsn, closer, err := connect.Open(context.Background(), profile)
+		target, closer, err := connect.Open(context.Background(), profile)
 		if err != nil {
 			setStatus("#FF5F5F", err.Error())
 			return
 		}
-		database, err := db.New(dsn)
+		database, err := db.New(target.DSN, target.Options()...)
 		if err != nil {
 			_ = closer()
 			setStatus("#FF5F5F", err.Error())
@@ -200,7 +200,7 @@ func RunSetup(cfg *config.Config, reason string) (*SetupResult, bool) {
 // addCredFields adds the shared credential/database fields used by tunnel methods.
 func addCredFields(form *tview.Form, user, pass, dbname, sslmode *string) {
 	form.AddInputField("DB user", *user, 30, nil, func(t string) { *user = t })
-	form.AddPasswordField("DB password", *pass, 30, '*', func(t string) { *pass = t })
+	form.AddPasswordField("DB password (blank: pgpass)", *pass, 30, '*', func(t string) { *pass = t })
 	form.AddInputField("Database", *dbname, 30, nil, func(t string) { *dbname = t })
 	form.AddInputField("SSL mode", *sslmode, 20, nil, func(t string) { *sslmode = t })
 }
