@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -998,7 +999,13 @@ func (a *App) recompileAndSwap() {
 		return
 	}
 	if a.engine == nil {
-		a.engine = rules.NewEngine(compiled, a.db, 5*time.Minute, 1000)
+		safety, err := profile.Safety()
+		if err != nil {
+			a.showMessage("Config error", err.Error())
+			return
+		}
+		a.engine = rules.NewEngine(compiled, a.db, rules.WithSafety(safety))
+		log.Print("tusk: ", safety.Summary())
 		if qv, ok := a.viewMap["queries"].(*views.Queries); ok {
 			qv.SetEngine(a.engine)
 		}

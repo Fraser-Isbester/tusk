@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -29,18 +31,72 @@ type Engine struct {
 	violations *ViolationStore
 	mu         sync.RWMutex
 
+	safety Safety
+	dir    Directory
+	roles  *roleCache
+	window actionWindow
+	now    func() time.Time
+
 	actionTimeout time.Duration
 }
 
-// NewEngine creates a new rules engine.
-func NewEngine(rules []Rule, database *db.DB, violationTTL time.Duration, maxViolations int) *Engine {
-	return &Engine{
-		rules:      rules,
-		database:   database,
-		violations: NewViolationStore(violationTTL, maxViolations),
+// Option configures an Engine.
+type Option func(*Engine, *engineSettings)
 
+type engineSettings struct {
+	ttl time.Duration
+	max int
+}
+
+// WithRetention sets how long violations are kept and how many are retained.
+// The default is 5 minutes and 1000 violations.
+func WithRetention(ttl time.Duration, maxViolations int) Option {
+	return func(_ *Engine, s *engineSettings) { s.ttl, s.max = ttl, maxViolations }
+}
+
+// WithSafety sets the blast-radius limits. Without it the engine uses
+// DefaultSafety.
+func WithSafety(s Safety) Option { return func(e *Engine, _ *engineSettings) { e.safety = s } }
+
+// WithDirectory sets where role attributes and tusk's own backends come from.
+// By default it is the engine's database, when there is one.
+func WithDirectory(d Directory) Option { return func(e *Engine, _ *engineSettings) { e.dir = d } }
+
+// WithClock replaces time.Now for the per-minute cap and the role cache.
+func WithClock(now func() time.Time) Option {
+	return func(e *Engine, _ *engineSettings) { e.now = now }
+}
+
+// NewEngine creates a new rules engine.
+func NewEngine(rules []Rule, database *db.DB, opts ...Option) *Engine {
+	e := &Engine{
+		rules:         rules,
+		database:      database,
+		safety:        DefaultSafety(),
+		now:           time.Now,
 		actionTimeout: actionTimeout,
 	}
+	if database != nil {
+		e.dir = database
+	}
+	st := engineSettings{ttl: 5 * time.Minute, max: 1000}
+	for _, o := range opts {
+		o(e, &st)
+	}
+	e.violations = NewViolationStore(st.ttl, st.max)
+	e.roles = &roleCache{dir: e.dir, now: e.now}
+	return e
+}
+
+// Safety returns the engine's blast-radius limits.
+func (e *Engine) Safety() Safety { return e.safety }
+
+// pendingAction is a cancel or terminate that passed the guards and waits for
+// the per-tick and per-minute caps at the end of the tick.
+type pendingAction struct {
+	vid    uint64
+	rule   *Rule
+	target db.Target
 }
 
 // Evaluate runs all rules against the snapshot.
@@ -48,6 +104,17 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 	e.mu.RLock()
 	rules := e.rules
 	e.mu.RUnlock()
+
+	var pending []pendingAction
+	needsRoles := false
+	for i := range rules {
+		if rules[i].Enabled && signals(rules[i].Action.Name()) {
+			needsRoles = true
+		}
+	}
+	if needsRoles && e.needsRoles() {
+		e.roles.refresh(ctx, e.actionTimeout)
+	}
 
 	for i := range rules {
 		rule := &rules[i]
@@ -62,7 +129,7 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
 					if b, ok := matched.Value().(bool); ok && b {
 						qCopy := q
-						e.recordViolation(ctx, rule, db.QueryTarget(q.ID(), q.QueryStart), &qCopy, nil, nil)
+						e.recordViolation(ctx, &pending, rule, db.QueryTarget(q.ID(), q.QueryStart), &qCopy, nil, nil)
 					}
 				}
 			}
@@ -72,7 +139,7 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
 					if b, ok := matched.Value().(bool); ok && b {
 						tCopy := t
-						e.recordViolation(ctx, rule, db.TransactionTarget(t.ID(), t.XactStart), nil, &tCopy, nil)
+						e.recordViolation(ctx, &pending, rule, db.TransactionTarget(t.ID(), t.XactStart), nil, &tCopy, nil)
 					}
 				}
 			}
@@ -82,12 +149,14 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
 					if b, ok := matched.Value().(bool); ok && b {
 						lCopy := l
-						e.recordViolation(ctx, rule, db.BackendTarget(l.BlockedID()), nil, nil, &lCopy)
+						e.recordViolation(ctx, &pending, rule, db.BackendTarget(l.BlockedID()), nil, nil, &lCopy)
 					}
 				}
 			}
 		}
 	}
+
+	e.flush(ctx, pending)
 
 	// Every fetch is valid here; a caller whose fetch failed would leave that
 	// resource's map nil so its violations are not closed on missing data.
@@ -96,7 +165,7 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 	e.violations.Prune()
 }
 
-func (e *Engine) recordViolation(ctx context.Context, rule *Rule, target db.Target, qSnap *db.Query, tSnap *db.Transaction, lSnap *db.Lock) {
+func (e *Engine) recordViolation(ctx context.Context, pending *[]pendingAction, rule *Rule, target db.Target, qSnap *db.Query, tSnap *db.Transaction, lSnap *db.Lock) {
 	now := time.Now()
 
 	v := Violation{
@@ -122,6 +191,37 @@ func (e *Engine) recordViolation(ctx context.Context, rule *Rule, target db.Targ
 		return
 	}
 
+	var blocked *block
+	if signals(rule.Action.Name()) {
+		blocked = e.check(subjectOf(v))
+	}
+	if blocked != nil && !rule.DryRun {
+		// Skipped without a "triggering" event: nothing is sent, and the
+		// block is the whole story.
+		e.violations.AppendSkipOnce(vid, blocked.skipMessage())
+		return
+	}
+
+	if rule.DryRun {
+		e.appendActionEvents(vid, rule)
+		if blocked != nil {
+			e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSkipped, Message: blocked.dryRunMessage()})
+		}
+		return
+	}
+	if signals(rule.Action.Name()) {
+		// Deferred to flush, which applies the caps. Its action and cooldown
+		// events are written there, once the action is actually going out.
+		*pending = append(*pending, pendingAction{vid: vid, rule: rule, target: target})
+		return
+	}
+
+	e.appendActionEvents(vid, rule)
+	// Execute outside the store lock: the action is a database round trip.
+	e.execute(ctx, rule, target, vid)
+}
+
+func (e *Engine) appendActionEvents(vid uint64, rule *Rule) {
 	dryRunStr := ""
 	if rule.DryRun {
 		dryRunStr = " dry-run=true"
@@ -139,13 +239,61 @@ func (e *Engine) recordViolation(ctx context.Context, rule *Rule, target db.Targ
 		})
 	}
 	e.violations.AppendEvents(vid, events...)
+}
 
-	if rule.DryRun {
+// flush executes the pending actions oldest violation first, until a cap is
+// reached. A suppressed action releases its cooldown so it is retried on a
+// later tick, and gets a skipped event; one warning covers the whole tick.
+func (e *Engine) flush(ctx context.Context, pending []pendingAction) {
+	if len(pending) == 0 {
 		return
 	}
+	created := make(map[uint64]time.Time, len(pending))
+	for _, p := range pending {
+		if v, ok := e.violations.get(p.vid); ok {
+			created[p.vid] = v.CreatedAt()
+		}
+	}
+	sort.SliceStable(pending, func(i, j int) bool {
+		a, b := created[pending[i].vid], created[pending[j].vid]
+		if !a.Equal(b) {
+			return a.Before(b)
+		}
+		return pending[i].vid < pending[j].vid
+	})
 
-	// Execute outside the store lock: the action is a database round trip.
-	e.execute(ctx, rule, target, vid)
+	now := e.now()
+	sent := 0
+	inWindow := e.window.count(now)
+	var overTick, overMinute int
+	for _, p := range pending {
+		var g *block
+		switch {
+		case e.safety.MaxActionsPerTick > 0 && sent >= e.safety.MaxActionsPerTick:
+			g = &block{guardMaxPerTick, fmt.Sprintf("limit of %d actions per tick reached; will retry on a later tick", e.safety.MaxActionsPerTick)}
+			overTick++
+		case e.safety.MaxActionsPerMinute > 0 && inWindow >= e.safety.MaxActionsPerMinute:
+			g = &block{guardMaxPerMinute, fmt.Sprintf("limit of %d actions per minute reached; will retry on a later tick", e.safety.MaxActionsPerMinute)}
+			overMinute++
+		}
+		if g != nil {
+			e.violations.ReleaseCooldown(p.vid)
+			e.violations.AppendSkipOnce(p.vid, g.skipMessage())
+			continue
+		}
+		e.appendActionEvents(p.vid, p.rule)
+		e.execute(ctx, p.rule, p.target, p.vid)
+		sent++
+		inWindow++
+		e.window.add(now)
+	}
+	if overTick+overMinute > 0 {
+		slog.Warn("rules: action cap suppressed actions; they will be retried on later ticks",
+			"suppressed_by_max_actions_per_tick", overTick,
+			"suppressed_by_max_actions_per_minute", overMinute,
+			"max_actions_per_tick", e.safety.MaxActionsPerTick,
+			"max_actions_per_minute", e.safety.MaxActionsPerMinute)
+	}
 }
 
 // execute runs the rule's action against the target and appends the outcome
@@ -214,6 +362,17 @@ func (e *Engine) ManualAction(id uint64) string {
 		Kind:    EventAction,
 		Message: fmt.Sprintf("manual trigger of `%s`", rule.Action.Name()),
 	})
+	// Not subject to the caps (a person is deciding), but never past the
+	// guards: a protected session needs an explicit confirmation that does not
+	// exist yet, so it is refused.
+	if signals(rule.Action.Name()) {
+		if e.needsRoles() {
+			e.roles.refresh(context.Background(), e.actionTimeout)
+		}
+		if b := e.check(subjectOf(v)); b != nil {
+			return e.skip(id, b.skipMessage())
+		}
+	}
 	return e.execute(context.Background(), rule, v.Target, id)
 }
 

@@ -65,7 +65,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 	engineFor := func(cfg rules.RuleConfig) *rules.Engine {
 		built, err := rules.BuildRules([]rules.RuleConfig{cfg}, false)
 		Expect(err).NotTo(HaveOccurred())
-		return rules.NewEngine(built, database, 5*time.Minute, 100)
+		return rules.NewEngine(built, database, rules.WithRetention(5*time.Minute, 100), rules.WithSafety(rules.Safety{}))
 	}
 
 	// sleeping starts a long pg_sleep on a fresh session and waits until tusk sees it.
@@ -300,7 +300,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 		engineOn := func(d *db.DB, cfg rules.RuleConfig) *rules.Engine {
 			built, err := rules.BuildRules([]rules.RuleConfig{cfg}, false)
 			Expect(err).NotTo(HaveOccurred())
-			return rules.NewEngine(built, d, 5*time.Minute, 100)
+			return rules.NewEngine(built, d, rules.WithRetention(5*time.Minute, 100), rules.WithSafety(rules.Safety{}))
 		}
 
 		It("records an error, not a skip, when Postgres denies the signal", func() {

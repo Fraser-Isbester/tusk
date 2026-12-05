@@ -155,6 +155,45 @@ func (s *ViolationStore) AppendEvents(id uint64, events ...ViolationEvent) bool 
 	return false
 }
 
+// AppendSkipOnce appends a skipped event unless the violation's latest skipped
+// event already says the same, so a session that stays blocked for many ticks
+// is not logged on every one.
+func (s *ViolationStore) AppendSkipOnce(id uint64, msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		v := &s.violations[i]
+		if v.id != id {
+			continue
+		}
+		for j := len(v.Events) - 1; j >= 0; j-- {
+			if v.Events[j].Kind == EventSkipped {
+				if v.Events[j].Message == msg {
+					return
+				}
+				break
+			}
+		}
+		v.Events = append(v.Events, ViolationEvent{Time: time.Now(), Kind: EventSkipped, Message: msg})
+		return
+	}
+}
+
+// ReleaseCooldown forgets that the violation's action fired, for an action
+// that was deferred and so must stay eligible on the next tick.
+func (s *ViolationStore) ReleaseCooldown(id uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		if s.violations[i].id == id {
+			delete(s.lastAction, s.violations[i].key())
+			return
+		}
+	}
+}
+
 // get returns a copy of the violation with the given id.
 func (s *ViolationStore) get(id uint64) (Violation, bool) {
 	s.mu.Lock()
