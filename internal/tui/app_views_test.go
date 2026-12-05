@@ -38,6 +38,7 @@ var _ = Describe("slow queries, databases and roles views", func() {
 		a.viewMap["databases"].(*views.Databases).SetFetch(func(context.Context) ([]db.DatabaseInfo, error) { return nil, nil })
 		a.viewMap["roles"].(*views.Roles).SetFetch(func(context.Context) ([]db.RoleInfo, error) { return nil, nil })
 		a.viewMap["replication"].(*views.Replication).SetFetch(func(context.Context) (*db.ReplicationStatus, error) { return &db.ReplicationStatus{}, nil })
+		a.viewMap["maintenance"].(*views.Maintenance).SetFetch(func(context.Context) (*db.MaintenanceStatus, error) { return &db.MaintenanceStatus{}, nil })
 		DeferCleanup(func() {
 			for _, v := range a.viewMap {
 				v.Stop()
@@ -69,7 +70,7 @@ var _ = Describe("slow queries, databases and roles views", func() {
 			Expect(bar).To(ContainSubstring(n))
 		}
 		a.switchView("slow")
-		for _, want := range []string{"databases", "roles", "replication", "rules"} {
+		for _, want := range []string{"databases", "roles", "replication", "maintenance", "rules"} {
 			a.app.GetInputCapture()(tcell.NewEventKey(tcell.KeyRight, 0, tcell.ModNone))
 			Expect(a.activeView).To(Equal(want))
 		}
