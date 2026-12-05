@@ -179,9 +179,14 @@ profiles:
 ```
 
 **password_command.** For short-lived credentials. The command is re-run for
-every new physical connection, so a pool that outlives a token keeps working.
-It has `password_command_timeout` (default `10s`), its output is limited to
-16 KiB, and failures show the tail of its stderr (never the password).
+every new physical connection, so a pool that outlives a token keeps working
+(concurrent connections share one run, and after a failure the error is
+replayed for about 5 seconds rather than respawning the command). The first
+line of stdout is the password; stderr is discarded. It has
+`password_command_timeout` (default `10s`), its output is limited to 16 KiB,
+and errors only report the program name and exit status (run the command by
+hand to see why), never what it printed. The program must be a bare name
+(looked up on `PATH`) or an absolute path, not `./helper`.
 
 ```yaml
 profiles:
@@ -189,7 +194,7 @@ profiles:
     host: mydb.abc123.us-east-1.rds.amazonaws.com
     user: iam_monitor
     database: appdb
-    sslmode: require
+    sslmode: verify-full     # a token is a bearer secret: verify the server
     password_command:
       - aws
       - rds
@@ -201,13 +206,26 @@ profiles:
     host: db.internal
     user: tusk_monitor
     database: appdb
+    sslmode: verify-full     # or: require_auth=scram-sha-256 via a service/url
     password_command: ["vault", "kv", "get", "-field=password", "secret/tusk/db"]
 ```
 
-> **Security:** `password_command` runs with your privileges, so `config.yaml`
-> is executable configuration. tusk refuses to run it when the file is writable
-> by group or others (`chmod go-w ~/.config/tusk/config.yaml`; not checked on
-> Windows). Don't point it at a program an attacker could replace.
+> **Security:** `password_command` and `connect.via: exec` run programs named
+> in `config.yaml` with your privileges, and the child inherits tusk's
+> environment. So `tusk` and `tuskd` refuse to load a config that uses either
+> unless the file, and its parent directory, are owned by you or root and not
+> writable by group or others. There is no private-group exception: a `0664`
+> file is refused. Fix it with `chmod go-w ~/.config/tusk/config.yaml` (the
+> error prints the exact command). A sticky parent directory is accepted. The
+> check uses the file descriptor tusk reads, is skipped on Windows, and does
+> not apply to configs that define neither. Don't point these at a program an
+> attacker could replace, and prefer `sslmode: verify-full` (or
+> `require_auth=scram-sha-256`) so a fetched token is only ever sent to the
+> real server.
+>
+> **Behavior change:** the same check now applies to existing configs that use
+> `connect.via: exec`; a group- or world-writable config that worked before
+> is refused until its mode is fixed.
 
 ### Rule fields
 

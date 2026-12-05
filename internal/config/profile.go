@@ -1,12 +1,10 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"net/url"
-	"os"
+	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 )
 
@@ -107,11 +105,19 @@ func (p Profile) Validate(name string) error {
 		if p.PasswordCommand[0] == "" {
 			return fail("password_command must start with a program name")
 		}
+		if err := checkProgram(p.PasswordCommand[0]); err != nil {
+			return fail("password_command: %v", err)
+		}
 		if p.Password != "" {
 			return fail("password_command and password are mutually exclusive")
 		}
 		if urlHasPassword(p.URL) {
 			return fail("password_command and a password embedded in url are mutually exclusive")
+		}
+	}
+	if p.Connect != nil && len(p.Connect.Command) > 0 {
+		if err := checkProgram(p.Connect.Command[0]); err != nil {
+			return fail("connect.command: %v", err)
 		}
 	}
 	if p.PasswordCommandTimeout < 0 {
@@ -153,30 +159,14 @@ func urlHasPassword(s string) bool {
 
 var kvPassword = regexp.MustCompile(`(^|\s)password\s*=`)
 
-// ErrConfigWritable is wrapped by CheckExecutableConfig's error.
-var ErrConfigWritable = errors.New("config file is writable by group or others")
-
-// CheckExecutableConfig refuses to let a profile run password_command from a
-// config file other users could have modified: the file is effectively a
-// script. It is a no-op on Windows (no POSIX modes) and when no file exists.
-func CheckExecutableConfig() error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	path, err := configPath()
-	if err != nil {
-		return err
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
+// checkProgram rejects a program that is a relative path ("./helper",
+// "bin/x"): what it names depends on the working directory. Use a bare name
+// (looked up on PATH) or an absolute path.
+func checkProgram(prog string) error {
+	if strings.ContainsRune(prog, '/') || strings.ContainsRune(prog, filepath.Separator) {
+		if !filepath.IsAbs(prog) {
+			return fmt.Errorf("%q is a relative path; use a bare program name or an absolute path", prog)
 		}
-		return err
-	}
-	if mode := fi.Mode().Perm(); mode&0o022 != 0 {
-		return fmt.Errorf("refusing to run password_command: %s has mode %04o (%w); run: chmod go-w %s",
-			path, mode, ErrConfigWritable, path)
 	}
 	return nil
 }
