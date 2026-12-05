@@ -325,7 +325,7 @@ var _ = Describe("previewRunner", func() {
 })
 
 func pidsOf(s PreviewState) []int {
-	out := []int{}
+	out := make([]int, 0, len(s.Result.Matches))
 	for _, m := range s.Result.Matches {
 		out = append(out, m.PID)
 	}

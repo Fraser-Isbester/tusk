@@ -372,7 +372,8 @@ func newRulePreviewPane(app *tview.Application, cache *SnapshotCache) *rulePrevi
 	p.view.SetText(RenderPreview(PreviewState{Kind: PreviewIdle}))
 	p.view.SetDrawFunc(func(_ tcell.Screen, x, y, w, h int) (int, int, int, int) {
 		p.lastDraw.Store(p.now().UnixNano())
-		return x, y, w, h
+		// Return the inner rect: one cell in for the border.
+		return x + 1, y + 1, max(w-2, 0), max(h-2, 0)
 	})
 
 	apply := func(text string) {
