@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/fraser-isbester/tusk/internal/config"
+	"github.com/fraser-isbester/tusk/internal/notify"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -29,6 +30,9 @@ type ruleStore interface {
 	Rules() []rules.Rule
 	UpdateRules([]rules.Rule)
 }
+
+// planApplier is the part of *notify.Dispatcher a reload touches.
+type planApplier interface{ Apply(notify.Plan) }
 
 // connSettings holds the profile fields that determine how tuskd connects. It
 // is only ever compared, never logged, because it contains credentials.
@@ -59,6 +63,8 @@ type reloader struct {
 	reopenAudit func() error   // nil when there is nothing to reopen
 	conn        connSettings   // connection settings the daemon started with
 	obs         reloadObserver // nil when metrics are off
+	notifier    planApplier    // nil when notifications are not wired (tests)
+	notifyEnv   notify.Env
 
 	mu sync.Mutex
 }
@@ -110,8 +116,21 @@ func (r *reloader) reloadRules() error {
 		return fmt.Errorf("compiling rules: %w", err)
 	}
 
+	// Build (and so validate) the notifier plan before touching anything, so a
+	// bad notifier definition keeps the old rules and the old notifiers.
+	var plan notify.Plan
+	if r.notifier != nil {
+		plan, err = notify.NewPlan(profileNameOf(cfg, r.profileFlag), profile.Notifiers, profile.Rules, r.notifyEnv)
+		if err != nil {
+			return fmt.Errorf("notifiers: %w", err)
+		}
+	}
+
 	before := r.engine.Rules()
 	r.engine.UpdateRules(compiled)
+	if r.notifier != nil {
+		r.notifier.Apply(plan)
+	}
 
 	if now := connectionOf(profile); !reflect.DeepEqual(now, r.conn) {
 		slog.Warn("reload: connection settings changed; restart tuskd to apply them (rule changes were applied)")
@@ -124,6 +143,17 @@ func (r *reloader) reloadRules() error {
 		"removed", strings.Join(removed, ","),
 		"changed", strings.Join(changed, ","))
 	return nil
+}
+
+// profileNameOf returns the name ResolveProfile selects for flag.
+func profileNameOf(cfg *config.Config, flag string) string {
+	if flag != "" {
+		return flag
+	}
+	if cfg.DefaultProfile != "" {
+		return cfg.DefaultProfile
+	}
+	return "default"
 }
 
 // diffRules reports rule names that were added, removed, or kept with a

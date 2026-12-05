@@ -21,6 +21,7 @@ import (
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/connect"
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/notify"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -61,10 +62,7 @@ func main() {
 				return fmt.Errorf("resolving profile: %w", err)
 			}
 
-			profileName := profileFlag
-			if profileName == "" {
-				profileName = cfg.DefaultProfile
-			}
+			profileName := profileNameOf(cfg, profileFlag)
 
 			if len(profile.Rules) == 0 {
 				return fmt.Errorf("no rules configured in profile %q", profileName)
@@ -103,12 +101,26 @@ func main() {
 			tel := newTelemetry(time.Now, intervalFlag)
 			tel.SetRules(engine.Rules())
 			tel.MarkConfigLoaded()
+
+			version, _ := buildInfo()
+			notifyEnv := notify.Env{LookupEnv: os.LookupEnv, Version: version}
+			plan, err := notify.NewPlan(profileName, profile.Notifiers, profile.Rules, notifyEnv)
+			if err != nil {
+				return fmt.Errorf("notifiers: %w", err)
+			}
+			dispatcher := notify.NewDispatcher(notify.Options{Observer: tel})
+			dispatcher.Apply(plan)
+			// Registered after the audit close, so it runs first: queued
+			// notifications get their flush window before the process exits.
+			defer dispatcher.Shutdown()
+
 			engine.SetEventSink(multiSink{
 				logSink{next: audit.NewJSONSink(tel.countAuditErrors(auditOut))},
 				tel,
+				dispatcher,
 			})
 
-			slog.Info("tuskd started", "profile", profileName, "rules", engine.RuleCount(), "interval", intervalFlag.String())
+			slog.Info("tuskd started", "profile", profileName, "rules", engine.RuleCount(), "notifiers", len(plan.Specs), "interval", intervalFlag.String())
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
@@ -137,6 +149,8 @@ func main() {
 				reopenAudit: reopenAudit,
 				conn:        connectionOf(profile),
 				obs:         tel,
+				notifier:    dispatcher,
+				notifyEnv:   notifyEnv,
 			}
 			go reloadLoop(ctx, hup, rl)
 
