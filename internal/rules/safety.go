@@ -365,6 +365,8 @@ func guardedBlock(g *db.GuardedError) block {
 		return block{guardBackendType, fmt.Sprintf("PID %d is not a client backend (checked when signaling)", g.PID)}
 	case "superuser":
 		return block{guardSuperusers, fmt.Sprintf("the role of PID %d is a superuser (checked when signaling)", g.PID)}
+	case "app_changed":
+		return block{guardApps, fmt.Sprintf("the application_name of PID %d changed since it was checked against protect.apps and protect.self (checked when signaling)", g.PID)}
 	case "replication":
 		return block{guardReplication, fmt.Sprintf("the role of PID %d has the replication attribute (checked when signaling)", g.PID)}
 	}

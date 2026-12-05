@@ -64,6 +64,7 @@ FROM (
   SELECT a.pid,
     CASE
       WHEN $5::boolean AND a.backend_type IS DISTINCT FROM 'client backend' THEN 'backend_type'
+      WHEN $8::text IS NOT NULL AND a.application_name IS DISTINCT FROM $8::text THEN 'app_changed'
       WHEN ($6::boolean OR $7::boolean) AND r.oid IS NULL THEN 'role_unknown'
       WHEN $6::boolean AND r.rolsuper THEN 'superuser'
       WHEN $7::boolean AND r.rolreplication THEN 'replication'
@@ -109,7 +110,7 @@ func (d *DB) signalByTarget(ctx context.Context, query, fn string, t Target) err
 		ok      *bool
 	)
 	err := d.pool.QueryRow(ctx, query, t.Backend.PID, t.Backend.BackendStart, string(t.Scope), start,
-		t.Guard.ClientBackendOnly, t.Guard.NotSuperuser, t.Guard.NotReplication).Scan(&refused, &ok)
+		t.Guard.ClientBackendOnly, t.Guard.NotSuperuser, t.Guard.NotReplication, t.Guard.ExpectApp).Scan(&refused, &ok)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("pid %d (started %s): %w", t.Backend.PID, t.Backend.BackendStart.Format(time.RFC3339Nano), ErrBackendGone)
 	}

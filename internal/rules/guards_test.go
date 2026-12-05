@@ -131,6 +131,15 @@ var _ = Describe("ManualActionExpecting", func() {
 		Expect(eventKinds(engine.RecentViolations()[0])).NotTo(ContainElement(rules.EventSent))
 	})
 
+	It("logs a refusal made outside the engine as skipped", func() {
+		v := engine.RecentViolations()[0]
+		engine.NoteSkipped(v.ID(), "PID 3 not signaled: blocked by guard protect.apps")
+		got, _ := engine.Violation(v.ID())
+		last := got.Events[len(got.Events)-1]
+		Expect(last.Kind).To(Equal(rules.EventSkipped))
+		Expect(last.Message).To(ContainSubstring("protect.apps"))
+	})
+
 	It("sends nothing when the action is not the one that was shown", func() {
 		v := engine.RecentViolations()[0]
 		msg := engine.ManualActionExpecting(v.ID(), "terminate", v.Target)

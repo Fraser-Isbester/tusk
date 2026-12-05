@@ -384,6 +384,13 @@ func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint
 		// The same checks again, atomically with the signal: the role cache
 		// can be a minute stale.
 		target.Guard = e.guards.SignalGuard()
+		// The app name the guards were checked with must still be the
+		// session's when the signal lands. Without a snapshot there is
+		// nothing to compare.
+		if v, ok := e.violations.get(vid); ok && (v.QuerySnap != nil || v.TransactionSnap != nil || v.LockSnap != nil) {
+			app := subjectOf(v).App
+			target.Guard.ExpectApp = &app
+		}
 	}
 	// Detached from the caller's cancellation: a shutdown arriving after the
 	// signal was sent must not turn a successful kill into a recorded failure,
@@ -421,6 +428,11 @@ func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint
 	e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSent, Message: msg})
 	return msg, true
 }
+
+// NoteSkipped records in the violation's log that an action on it was refused
+// before it reached the engine (for instance by the UI's guard check), as the
+// engine's own refusals are.
+func (e *Engine) NoteSkipped(id uint64, msg string) { e.skip(id, msg) }
 
 func (e *Engine) skip(vid uint64, msg string) string {
 	e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSkipped, Message: msg})
