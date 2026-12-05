@@ -44,8 +44,8 @@ func (r *recorder) latest(source string) (int, error) {
 	return r.n[source], r.last[source]
 }
 
-// cellText is the text of body cell (row, 0).
-func cellText(t *tview.Table, row int) string { return t.GetCell(row, 0).Text }
+// firstRowText is the text of the first body row's first cell.
+func firstRowText(t *tview.Table) string { return t.GetCell(1, 0).Text }
 
 func tableNames(t *tview.Table) []string {
 	var out []string
@@ -56,7 +56,7 @@ func tableNames(t *tview.Table) []string {
 }
 
 func tbl(names ...string) []db.TableInfo {
-	var out []db.TableInfo
+	out := make([]db.TableInfo, 0, len(names))
 	for _, n := range names {
 		out = append(out, db.TableInfo{Schema: "public", Name: n, LiveTuples: 1})
 	}
@@ -96,7 +96,7 @@ var _ = Describe("fetch failure display", func() {
 
 			Expect(v.table.GetTitle()).To(And(ContainSubstring("ERROR"), ContainSubstring("pg_monitor")))
 			Expect(v.table.GetBorderColor()).To(Equal(theme.ColorRed))
-			Expect(cellText(v.table, 1)).To(And(ContainSubstring("Cannot load"), ContainSubstring("pg_monitor")))
+			Expect(firstRowText(v.table)).To(And(ContainSubstring("Cannot load"), ContainSubstring("pg_monitor")))
 			Expect(v.table.GetCell(1, 0).NotSelectable).To(BeTrue())
 			Expect(v.ItemCount()).To(BeZero())
 		})
@@ -130,7 +130,7 @@ var _ = Describe("fetch failure display", func() {
 				ContainSubstring("connection lost"),
 			))
 			Expect(v.table.GetBorderColor()).To(Equal(theme.ColorRed))
-			Expect(cellText(v.table, 1)).To(Equal("public"), "no error row displaces real data")
+			Expect(firstRowText(v.table)).To(Equal("public"), "no error row displaces real data")
 		})
 
 		It("clears every stale mark on the next good fetch, with the fresh rows", func() {
@@ -194,7 +194,7 @@ var _ = Describe("fetch failure display", func() {
 		err = errors.New("bad dsn: host=db password=hunter2 dbname=x")
 		fetchOnce()
 		Expect(v.table.GetTitle()).NotTo(ContainSubstring("hunter2"))
-		Expect(cellText(v.table, 1)).NotTo(ContainSubstring("hunter2"))
+		Expect(firstRowText(v.table)).NotTo(ContainSubstring("hunter2"))
 		Expect(v.table.GetTitle()).To(ContainSubstring("password=***"))
 	})
 
@@ -260,7 +260,7 @@ var _ = Describe("snapshot view failure display", func() {
 		Expect(t.table.GetTitle()).To(BeEmpty())
 		Expect(l.table.GetTitle()).To(And(ContainSubstring("ERROR"), ContainSubstring("pg_monitor")),
 			"first load of locks failed: error, not an empty table")
-		Expect(cellText(l.table, 1)).To(ContainSubstring("Cannot load"))
+		Expect(firstRowText(l.table)).To(ContainSubstring("Cannot load"))
 	})
 })
 

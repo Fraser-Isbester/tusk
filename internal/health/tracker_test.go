@@ -29,7 +29,7 @@ var _ = Describe("Tracker", func() {
 	})
 
 	names := func(st health.Status) []string {
-		var out []string
+		out := make([]string, 0, len(st.Failures))
 		for _, f := range st.Failures {
 			out = append(out, f.Source)
 		}

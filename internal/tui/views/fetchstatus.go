@@ -67,16 +67,14 @@ func (f *fetchStatus) decorate(t *tview.Table) {
 
 // placeholder fills the first body row with the error when a fetch failed
 // before any ever succeeded, so the table is not just a header over nothing.
-// It reports whether it did.
-func (f *fetchStatus) placeholder(t *tview.Table) bool {
+func (f *fetchStatus) placeholder(t *tview.Table) {
 	if f.err == nil || f.loaded() {
-		return false
+		return
 	}
 	t.SetCell(1, 0, tview.NewTableCell("Cannot load: "+f.problem().Message).
 		SetTextColor(theme.ColorRed).
 		SetSelectable(false).
 		SetExpansion(1))
-	return true
 }
 
 // fetchWithTimeout bounds a view's own fetch the same way the snapshot poller
