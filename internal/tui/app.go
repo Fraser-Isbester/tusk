@@ -118,6 +118,8 @@ type App struct {
 	// by specs. flash is the status-bar message shown in place of the hints.
 	explainer         views.Explainer // plans statements for the e key (see explain.go)
 	explainerOverride views.Explainer
+	explainOffForced  bool // WithExplain(false): off whatever the session says
+	explainDisabled   bool // explain: off, from the session or WithExplain(false)
 	clipOverride      clipboard.Clipboard
 
 	clip     clipboard.Clipboard
@@ -144,6 +146,8 @@ type options struct {
 	clip      clipboard.Clipboard
 	explainer views.Explainer
 	open      func(ctx context.Context, spec session.Spec) (*session.Session, error)
+
+	explainOff bool
 }
 
 // WithOpener sets how :profile and :db build the next session. cmd/tusk
@@ -176,6 +180,7 @@ func NewApp(sess *session.Session, cfg *config.Config, opts ...Option) *App {
 		quit:              make(chan struct{}),
 		open:              o.open,
 		explainerOverride: o.explainer,
+		explainOffForced:  o.explainOff,
 		clipOverride:      o.clip,
 	}
 	if a.open == nil {
@@ -220,6 +225,7 @@ func (a *App) bind(sess *session.Session) {
 	default:
 		a.explainer = sess.Source
 	}
+	a.explainDisabled = sess.ExplainOff || a.explainOffForced
 	a.clipMode = sess.Clipboard
 	if a.clipMode == "" {
 		a.clipMode = clipboard.Auto
@@ -812,7 +818,7 @@ func (a *App) cycleTab(dir int) {
 // Detail pages like "query-detail" map back to "queries", "txn-detail" to "transactions", etc.
 func (a *App) parentView() string {
 	av := a.activeView
-	if av == explainPage && len(a.viewStack) > 0 {
+	if (av == explainPage || av == explainConfirmPage) && len(a.viewStack) > 0 {
 		// The explain page belongs to whatever opened it.
 		av = a.viewStack[len(a.viewStack)-1]
 	}

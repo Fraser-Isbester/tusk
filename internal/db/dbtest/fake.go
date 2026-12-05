@@ -62,6 +62,10 @@ func (f *Fake) GetReplicationSlots(context.Context) ([]db.ReplicationSlot, error
 func (f *Fake) GetMaintenance(context.Context) (*db.MaintenanceStatus, error) {
 	return &db.MaintenanceStatus{}, f.Err
 }
+
+// ExplainPrivileged reports an unprivileged role, so planning never asks.
+func (f *Fake) ExplainPrivileged(context.Context) (bool, error) { return false, f.Err }
+
 func (f *Fake) Explain(context.Context, db.ExplainRequest) (*db.ExplainResult, error) {
 	return &db.ExplainResult{}, f.Err
 }
