@@ -134,6 +134,7 @@ type Lock struct {
 	BlockingApp   string
 	LockType      string
 	Mode          string
+	Relation      string // relation waited on; empty for row and transaction waits
 	WaitDuration  time.Duration
 	BlockedQuery  string
 	BlockingQuery string
