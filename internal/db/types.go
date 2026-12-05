@@ -25,6 +25,65 @@ func (b BackendID) Key() BackendKey {
 // Equal reports whether both identify the same backend process.
 func (b BackendID) Equal(o BackendID) bool { return b.Key() == o.Key() }
 
+// Scope says how much of a backend's activity a Target is pinned to.
+type Scope string
+
+const (
+	ScopeBackend     Scope = "backend"     // the session only
+	ScopeTransaction Scope = "transaction" // the session's transaction begun at Start
+	ScopeQuery       Scope = "query"       // the session's query begun at Start
+)
+
+// Target is what a violation was about: a backend and, depending on Scope, the
+// transaction or query running on it. Signals are verified against all of it,
+// so a newer transaction or query on the same backend is never hit.
+type Target struct {
+	Backend BackendID
+	Scope   Scope
+	Start   time.Time // xact_start or query_start; zero for ScopeBackend
+}
+
+// BackendTarget targets the session itself.
+func BackendTarget(id BackendID) Target { return Target{Backend: id, Scope: ScopeBackend} }
+
+// TransactionTarget targets one transaction of a session.
+func TransactionTarget(id BackendID, xactStart time.Time) Target {
+	return Target{Backend: id, Scope: ScopeTransaction, Start: xactStart}
+}
+
+// QueryTarget targets one query of a session.
+func QueryTarget(id BackendID, queryStart time.Time) Target {
+	return Target{Backend: id, Scope: ScopeQuery, Start: queryStart}
+}
+
+func unknownTime(t time.Time) bool { return t.IsZero() || t.Unix() == 0 }
+
+// Known reports whether the target can be verified. Postgres hides
+// backend_start, xact_start and query_start of other users' sessions from roles
+// without pg_read_all_stats; those scan as zero and must never be signaled on.
+func (t Target) Known() bool {
+	if unknownTime(t.Backend.BackendStart) {
+		return false
+	}
+	return t.Scope == ScopeBackend || !unknownTime(t.Start)
+}
+
+// Key returns the comparable form of the target.
+func (t Target) Key() TargetKey {
+	k := TargetKey{Backend: t.Backend.Key(), Scope: t.Scope}
+	if t.Scope != ScopeBackend {
+		k.StartMicro = t.Start.UnixMicro()
+	}
+	return k
+}
+
+// TargetKey is the comparable form of a Target.
+type TargetKey struct {
+	Backend    BackendKey
+	Scope      Scope
+	StartMicro int64
+}
+
 // ResourceBase contains fields shared across all pg_stat_activity-derived resources.
 type ResourceBase struct {
 	PID          int

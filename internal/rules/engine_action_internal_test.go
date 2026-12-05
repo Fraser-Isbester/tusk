@@ -1,0 +1,53 @@
+package rules
+
+import (
+	"context"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/fraser-isbester/tusk/internal/db"
+)
+
+// failingAction fails every execution with a fixed error.
+type failingAction struct{ err error }
+
+func (a failingAction) Name() string { return "log" }
+func (a failingAction) Execute(context.Context, *db.DB, db.Target) error {
+	return a.err
+}
+
+var _ = Describe("Engine action outcomes", func() {
+	snap := Snapshot{Queries: []db.Query{{
+		ResourceBase: db.ResourceBase{PID: 1, State: "active"}, Duration: time.Minute,
+	}}}
+
+	run := func(err error) Violation {
+		built, berr := BuildRules([]RuleConfig{{Name: "r", Resource: "query", When: "true", Action: "log"}}, false)
+		Expect(berr).NotTo(HaveOccurred())
+		built[0].Action = failingAction{err: err}
+		engine := NewEngine(built, nil, 5*time.Minute, 100)
+		engine.Evaluate(context.Background(), snap)
+		vs := engine.RecentViolations()
+		Expect(vs).To(HaveLen(1))
+		return vs[0]
+	}
+
+	It("records a gone target as skipped, not sent or failed", func() {
+		v := run(db.ErrBackendGone)
+		Expect(v.LastEvent().Kind).To(Equal(EventSkipped))
+		Expect(v.LastEvent().Message).To(ContainSubstring("gone or was reused"))
+	})
+
+	It("records an unknown identity as skipped with the privilege hint", func() {
+		v := run(db.ErrIdentityUnknown)
+		Expect(v.LastEvent().Kind).To(Equal(EventSkipped))
+		Expect(v.LastEvent().Message).To(ContainSubstring("pg_read_all_stats"))
+	})
+
+	It("records any other failure as an error", func() {
+		v := run(context.DeadlineExceeded)
+		Expect(v.LastEvent().Kind).To(Equal(EventError))
+	})
+})

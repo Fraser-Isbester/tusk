@@ -136,9 +136,11 @@ profiles:
 | `resource` | `query`, `transaction`, or `lock` |
 | `when` | CEL expression evaluated against the resource fields |
 | `action` | `terminate`, `cancel`, or `log` |
-| `cooldown` | Minimum interval between action firings per PID |
+| `cooldown` | Minimum interval between action firings per target (backend, plus transaction or query) |
 | `dry_run` | Record violations but don't execute the action |
 | `readonly` | Profile-level: forces all rules to dry-run |
+
+Actions are verified against the backend's `backend_start` (and the transaction or query's start) before signaling, so the connecting role needs `pg_read_all_stats` (or `pg_monitor`) to see those for other users' sessions, plus `pg_signal_backend` (or superuser) to signal them. Without it, actions are skipped and logged rather than sent.
 
 ### CEL expression fields
 

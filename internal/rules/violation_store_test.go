@@ -21,7 +21,7 @@ var _ = Describe("ViolationStore", func() {
 		return rules.Violation{
 			RuleName:     ruleName,
 			ResourceType: rules.ResourceQuery,
-			Backend:      db.BackendID{PID: pid},
+			Target:       db.QueryTarget(db.BackendID{PID: pid}, time.Time{}),
 			Expression:   "duration > duration('5s')",
 			ActionName:   "cancel",
 			Active:       true,
@@ -31,12 +31,12 @@ var _ = Describe("ViolationStore", func() {
 		}
 	}
 
-	live := func(pids ...int) map[db.BackendKey]bool {
-		m := map[db.BackendKey]bool{}
+	live := func(pids ...int) rules.LiveSet {
+		m := map[db.TargetKey]bool{}
 		for _, p := range pids {
-			m[db.BackendID{PID: p}.Key()] = true
+			m[db.QueryTarget(db.BackendID{PID: p}, time.Time{}).Key()] = true
 		}
-		return m
+		return rules.LiveSet{Queries: m, Transactions: map[db.TargetKey]bool{}, Locks: map[db.TargetKey]bool{}}
 	}
 
 	Describe("AppendEvents", func() {
@@ -87,7 +87,7 @@ var _ = Describe("ViolationStore", func() {
 			recent := store.Recent()
 			Expect(recent).To(HaveLen(1))
 			Expect(recent[0].RuleName).To(Equal("slow-query"))
-			Expect(recent[0].Backend.PID).To(Equal(100))
+			Expect(recent[0].Target.Backend.PID).To(Equal(100))
 		})
 
 		It("returns an existing active violation on subsequent calls", func() {
@@ -174,7 +174,98 @@ var _ = Describe("ViolationStore", func() {
 			Expect(recent).To(HaveLen(1))
 			lastEvt := recent[0].LastEvent()
 			Expect(lastEvt.Kind).To(Equal(rules.EventClosed))
-			Expect(lastEvt.Message).To(Equal("target backend gone"))
+			Expect(lastEvt.Message).To(Equal("target gone"))
+		})
+	})
+
+	Describe("identity beyond the PID", func() {
+		t0 := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
+		backend := func(_ int, start time.Time) db.BackendID { return db.BackendID{PID: 7, BackendStart: start} }
+		violation := func(rule string, rt rules.ResourceType, target db.Target) rules.Violation {
+			v := makeViolation(rule, target.Backend.PID)
+			v.ResourceType = rt
+			v.Target = target
+			return v
+		}
+		queryLive := func(targets ...db.Target) rules.LiveSet {
+			m := map[db.TargetKey]bool{}
+			for _, t := range targets {
+				m[t.Key()] = true
+			}
+			return rules.LiveSet{Queries: m, Transactions: map[db.TargetKey]bool{}, Locks: map[db.TargetKey]bool{}}
+		}
+
+		It("keeps one violation per backend start for the same PID, and closes only the old one", func() {
+			oldT := db.QueryTarget(backend(7, t0), t0)
+			newT := db.QueryTarget(backend(7, t0.Add(time.Hour)), t0)
+			store.RecordOrUpdate(violation("r", rules.ResourceQuery, oldT), 0)
+			store.RecordOrUpdate(violation("r", rules.ResourceQuery, newT), 0)
+			Expect(store.Recent()).To(HaveLen(2))
+
+			store.MarkActive(queryLive(newT)) // only the new backend is live
+			recent := store.Recent()          // newest first
+			Expect(recent[0].Active).To(BeTrue())
+			Expect(recent[0].Target.Backend.BackendStart).To(Equal(t0.Add(time.Hour)))
+			Expect(recent[1].Active).To(BeFalse())
+			Expect(recent[1].LastEvent().Kind).To(Equal(rules.EventClosed))
+		})
+
+		It("applies cooldown per target, not per PID", func() {
+			a := db.QueryTarget(backend(7, t0), t0)
+			b := db.QueryTarget(backend(7, t0.Add(time.Hour)), t0)
+			_, act := store.RecordOrUpdate(violation("r", rules.ResourceQuery, a), time.Hour)
+			Expect(act).To(BeTrue())
+			_, act = store.RecordOrUpdate(violation("r", rules.ResourceQuery, a), time.Hour)
+			Expect(act).To(BeFalse())
+			_, act = store.RecordOrUpdate(violation("r", rules.ResourceQuery, b), time.Hour)
+			Expect(act).To(BeTrue())
+		})
+
+		It("keys transaction violations on xact_start", func() {
+			id := backend(7, t0)
+			first := db.TransactionTarget(id, t0.Add(time.Second))
+			second := db.TransactionTarget(id, t0.Add(time.Minute))
+			store.RecordOrUpdate(violation("r", rules.ResourceTransaction, first), 0)
+			store.RecordOrUpdate(violation("r", rules.ResourceTransaction, first), 0)
+			Expect(store.Recent()).To(HaveLen(1))
+			store.RecordOrUpdate(violation("r", rules.ResourceTransaction, second), 0)
+			Expect(store.Recent()).To(HaveLen(2))
+		})
+
+		It("keys query violations on query_start", func() {
+			id := backend(7, t0)
+			store.RecordOrUpdate(violation("r", rules.ResourceQuery, db.QueryTarget(id, t0)), 0)
+			store.RecordOrUpdate(violation("r", rules.ResourceQuery, db.QueryTarget(id, t0.Add(time.Second))), 0)
+			Expect(store.Recent()).To(HaveLen(2))
+		})
+
+		It("closes each violation against its own resource type's snapshot", func() {
+			id := backend(7, t0)
+			qT := db.QueryTarget(id, t0)
+			xT := db.TransactionTarget(id, t0)
+			lT := db.BackendTarget(id)
+			store.RecordOrUpdate(violation("q", rules.ResourceQuery, qT), 0)
+			store.RecordOrUpdate(violation("x", rules.ResourceTransaction, xT), 0)
+			store.RecordOrUpdate(violation("l", rules.ResourceLock, lT), 0)
+
+			// The backend is live as a query only; its transaction and lock are over.
+			store.MarkActive(queryLive(qT))
+			active := map[string]bool{}
+			for _, v := range store.Recent() {
+				active[v.RuleName] = v.Active
+			}
+			Expect(active).To(Equal(map[string]bool{"q": true, "x": false, "l": false}))
+		})
+
+		It("leaves a resource's violations alone when its fetch failed (nil set), and closes them for an empty one", func() {
+			id := backend(7, t0)
+			store.RecordOrUpdate(violation("x", rules.ResourceTransaction, db.TransactionTarget(id, t0)), 0)
+
+			store.MarkActive(rules.LiveSet{Queries: map[db.TargetKey]bool{}, Locks: map[db.TargetKey]bool{}}) // Transactions nil
+			Expect(store.Recent()[0].Active).To(BeTrue())
+
+			store.MarkActive(rules.LiveSet{Transactions: map[db.TargetKey]bool{}})
+			Expect(store.Recent()[0].Active).To(BeFalse())
 		})
 	})
 
@@ -186,8 +277,8 @@ var _ = Describe("ViolationStore", func() {
 			}
 			recent := store.Recent()
 			Expect(recent).To(HaveLen(3))
-			Expect(recent[0].Backend.PID).To(Equal(3))
-			Expect(recent[2].Backend.PID).To(Equal(1))
+			Expect(recent[0].Target.Backend.PID).To(Equal(3))
+			Expect(recent[2].Target.Backend.PID).To(Equal(1))
 		})
 
 		It("returns empty slice when no violations exist", func() {

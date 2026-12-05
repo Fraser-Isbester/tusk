@@ -20,6 +20,8 @@ func eventKinds(v rules.Violation) []rules.EventKind {
 	return kinds
 }
 
+func lastKind(v rules.Violation) rules.EventKind { return v.LastEvent().Kind }
+
 func compile(cfg rules.RuleConfig, readonly bool) rules.Rule {
 	GinkgoHelper()
 	built, err := rules.BuildRules([]rules.RuleConfig{cfg}, readonly)
@@ -130,7 +132,7 @@ var _ = Describe("Engine lifecycle", func() {
 		miss.BlockedBy = 99
 
 		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{hit, miss}})
-		Expect(single().Backend.PID).To(Equal(1))
+		Expect(single().Target.Backend.PID).To(Equal(1))
 	})
 
 	It("refreshes the resource snapshot on each re-match", func() {
@@ -147,16 +149,15 @@ var _ = Describe("Engine lifecycle", func() {
 		Expect(v.QuerySnap.Duration).To(Equal(2 * time.Hour))
 	})
 
-	It("keeps a violation open while its PID appears under any resource", func() {
+	It("closes a violation when its own resource type no longer shows it, even if the backend is still around", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log", DryRun: true,
 		}, false)})
 		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(5)}})
-		// Next tick the backend is no longer a "query" but is still blocking a lock.
+		// Next tick PID 5 is still blocking someone, but it is no longer a query.
 		engine.Evaluate(ctx, rules.Snapshot{Locks: []db.Lock{{BlockedPID: 6, BlockingPID: 5}}})
-		Expect(engine.ViolatedPIDs()).To(HaveKey(5))
+		Expect(engine.ViolatedPIDs()).NotTo(HaveKey(5))
 
-		engine.Evaluate(ctx, rules.Snapshot{})
 		v := single()
 		Expect(v.Active).To(BeFalse())
 		Expect(v.LastEvent().Kind).To(Equal(rules.EventClosed))
@@ -181,6 +182,88 @@ var _ = Describe("Engine lifecycle", func() {
 		Expect(vs[1].Active).To(BeFalse())
 	})
 
+	Describe("backend identity", func() {
+		t0 := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
+		queryAt := func(_ int, start time.Time) db.Query {
+			q := activeQuery(7)
+			q.BackendStart = start
+			return q
+		}
+		txnAt := func(pid int, x time.Time) db.Transaction {
+			return db.Transaction{ResourceBase: db.ResourceBase{PID: pid, BackendStart: t0}, XactStart: x}
+		}
+
+		It("treats a reused PID with a new BackendStart as a new violation without inheriting cooldown", func() {
+			engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
+				Name: "r", Resource: "query", When: "true", Action: "log", Cooldown: "1h",
+			}, false)})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{queryAt(7, t0)}})
+			// Same PID, different backend, on the very next tick.
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{queryAt(7, t0.Add(time.Minute))}})
+
+			vs := engine.RecentViolations() // newest first
+			Expect(vs).To(HaveLen(2))
+			Expect(vs[1].Active).To(BeFalse())
+			Expect(vs[1].LastEvent().Kind).To(Equal(rules.EventClosed))
+			Expect(vs[0].Active).To(BeTrue())
+			Expect(vs[0].Target.Backend.BackendStart).To(Equal(t0.Add(time.Minute)))
+			// The new backend's action fired immediately despite the 1h cooldown.
+			Expect(eventKinds(vs[0])).To(Equal([]rules.EventKind{
+				rules.EventDetected, rules.EventAction, rules.EventCooldown, rules.EventSent,
+			}))
+		})
+
+		It("opens a new transaction violation when the same backend starts a new transaction", func() {
+			engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
+				Name: "r", Resource: "transaction", When: "true", Action: "log", Cooldown: "1h",
+			}, false)})
+			engine.Evaluate(ctx, rules.Snapshot{Transactions: []db.Transaction{txnAt(9, t0.Add(time.Second))}})
+			engine.Evaluate(ctx, rules.Snapshot{Transactions: []db.Transaction{txnAt(9, t0.Add(time.Second))}})
+			Expect(engine.RecentViolations()).To(HaveLen(1))
+
+			// T1 committed; the same backend is now in T2.
+			engine.Evaluate(ctx, rules.Snapshot{Transactions: []db.Transaction{txnAt(9, t0.Add(time.Minute))}})
+			vs := engine.RecentViolations()
+			Expect(vs).To(HaveLen(2))
+			Expect(vs[0].Target.Start).To(Equal(t0.Add(time.Minute)))
+			Expect(eventKinds(vs[0])).To(ContainElement(rules.EventSent)) // cooldown not inherited
+			// T1's violation is closed although PID 9 is still live.
+			Expect(vs[1].Active).To(BeFalse())
+			Expect(vs[1].LastEvent().Kind).To(Equal(rules.EventClosed))
+			Expect(vs[0].Active).To(BeTrue())
+		})
+
+		It("opens a new query violation when the same backend runs a newer query, and closes the old one", func() {
+			engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
+				Name: "r", Resource: "query", When: "true", Action: "log", DryRun: true,
+			}, false)})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{queryAt(7, t0)}})
+			newer := queryAt(7, t0)
+			newer.QueryStart = t0.Add(time.Minute)
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{newer}})
+
+			vs := engine.RecentViolations()
+			Expect(vs).To(HaveLen(2))
+			Expect(vs[1].Active).To(BeFalse())
+			Expect(vs[0].Active).To(BeTrue())
+		})
+
+		It("keys lock violations on the blocked backend's identity", func() {
+			engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
+				Name: "r", Resource: "lock", When: "true", Action: "log", DryRun: true,
+			}, false)})
+			lock := db.Lock{BlockedPID: 6, BlockedStart: t0, BlockingPID: 5, BlockingStart: t0}
+			engine.Evaluate(ctx, rules.Snapshot{Locks: []db.Lock{lock}})
+			lock.BlockedStart = t0.Add(time.Minute) // PID 6 reused
+			engine.Evaluate(ctx, rules.Snapshot{Locks: []db.Lock{lock}})
+
+			vs := engine.RecentViolations()
+			Expect(vs).To(HaveLen(2))
+			Expect(vs[0].Target.Backend).To(Equal(db.BackendID{PID: 6, BackendStart: t0.Add(time.Minute)}))
+			Expect(vs[1].Active).To(BeFalse())
+		})
+	})
+
 	Describe("ManualAction", func() {
 		BeforeEach(func() {
 			engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
@@ -188,23 +271,64 @@ var _ = Describe("Engine lifecycle", func() {
 			}, false)})
 		})
 
-		It("reports an unknown rule", func() {
-			Expect(engine.ManualAction("nope", db.BackendID{PID: 1})).To(Equal(`rule "nope" not found`))
-		})
-
-		It("reports a PID with no violation for that rule", func() {
-			Expect(engine.ManualAction("copilot", db.BackendID{PID: 1})).To(Equal("violation not found"))
+		It("reports an unknown violation id", func() {
+			Expect(engine.ManualAction(12345)).To(Equal("violation not found"))
 		})
 
 		It("executes a dry-run rule's action on demand and appends to its log", func() {
 			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(3)}})
-			Expect(engine.ManualAction("copilot", db.BackendID{PID: 3})).To(Equal("executed log on PID 3"))
-
 			v := single()
+			Expect(engine.ManualAction(v.ID())).To(Equal("executed log on PID 3"))
+
+			v = single()
 			Expect(eventKinds(v)).To(Equal([]rules.EventKind{
 				rules.EventDetected, rules.EventAction, rules.EventAction, rules.EventSent,
 			}))
 			Expect(v.Events[2].Message).To(ContainSubstring("manual trigger"))
+		})
+
+		It("acts on the violation that was selected, not the newest one for that backend", func() {
+			engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
+				Name: "copilot", Resource: "transaction", When: "true", Action: "log", DryRun: true,
+			}, false)})
+			t0 := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
+			txn := func(x time.Time) db.Transaction {
+				return db.Transaction{ResourceBase: db.ResourceBase{PID: 4, BackendStart: t0}, XactStart: x}
+			}
+			engine.Evaluate(ctx, rules.Snapshot{Transactions: []db.Transaction{txn(t0.Add(time.Second))}})
+			engine.Evaluate(ctx, rules.Snapshot{Transactions: []db.Transaction{txn(t0.Add(time.Minute))}})
+			vs := engine.RecentViolations() // newest first
+			Expect(vs).To(HaveLen(2))
+
+			engine.ManualAction(vs[1].ID()) // the older row
+
+			after := engine.RecentViolations()
+			Expect(eventKinds(after[1])).To(ContainElement(rules.EventSent))
+			Expect(eventKinds(after[0])).NotTo(ContainElement(rules.EventSent))
+		})
+
+		It("refuses, and says so in the log, when the rule was removed", func() {
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(3)}})
+			id := single().ID()
+			engine.UpdateRules(nil)
+
+			Expect(engine.ManualAction(id)).To(ContainSubstring(`rule "copilot" no longer exists`))
+			Expect(lastKind(single())).To(Equal(rules.EventSkipped))
+		})
+
+		It("refuses when the rule's action changed since the violation was recorded", func() {
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(3)}})
+			id := single().ID()
+			// terminate with a nil DB would panic if it were executed.
+			engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
+				Name: "copilot", Resource: "query", When: "true", Action: "terminate", DryRun: true,
+			}, false)})
+
+			msg := engine.ManualAction(id)
+			Expect(msg).To(ContainSubstring(`now runs "terminate"`))
+			Expect(msg).To(ContainSubstring(`recorded "log"`))
+			Expect(lastKind(single())).To(Equal(rules.EventSkipped))
+			Expect(eventKinds(single())).NotTo(ContainElement(rules.EventSent))
 		})
 	})
 
