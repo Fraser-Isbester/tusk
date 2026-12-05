@@ -109,7 +109,7 @@ func (d *Dispatcher) Apply(plan Plan) {
 	for name, w := range d.workers {
 		if !keep[name] {
 			delete(d.workers, name)
-			d.retire(w)
+			d.retire(w, false)
 		}
 	}
 }
@@ -121,7 +121,7 @@ func (d *Dispatcher) Shutdown() {
 	d.closed = true
 	for name, w := range d.workers {
 		delete(d.workers, name)
-		d.retire(w)
+		d.retire(w, true)
 	}
 	d.mu.Unlock()
 	d.wg.Wait()
@@ -129,8 +129,8 @@ func (d *Dispatcher) Shutdown() {
 }
 
 // retire asks w to flush and exit, and bounds the flush; d.mu need not be held.
-func (d *Dispatcher) retire(w *worker) {
-	w.stop()
+func (d *Dispatcher) retire(w *worker, shutdown bool) {
+	w.stop(shutdown)
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
@@ -177,9 +177,12 @@ func (d *Dispatcher) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
 	}
 }
 
+// dedupeKey identifies one event kind of one violation. The violation id, not
+// the pid, so a new violation on a reused or re-offending backend is not hidden
+// by the previous one's notification.
 type dedupeKey struct {
 	rule  string
-	pid   int
+	id    uint64
 	event string
 }
 
@@ -196,7 +199,8 @@ type worker struct {
 	spec         Spec
 	queue        []Message
 	stopping     bool
-	aborted      int // messages cut off mid-delivery by cancel
+	shutdown     bool // stopping because the daemon is exiting, not because of a reload
+	aborted      int  // messages cut off mid-delivery by cancel
 	lastAccepted time.Time
 	seen         map[dedupeKey]time.Time
 }
@@ -217,9 +221,17 @@ func (w *worker) setSpec(s Spec) {
 	w.mu.Unlock()
 }
 
-func (w *worker) stop() {
+// stop asks the worker to flush and exit. shutdown distinguishes process
+// shutdown from a reload removing the notifier, which only affects the log.
+// A stopping worker stops publishing the queue gauge: the name may already
+// belong to a new worker, whose value must not be overwritten.
+func (w *worker) stop(shutdown bool) {
 	w.mu.Lock()
 	w.stopping = true
+	w.shutdown = shutdown
+	if w.d.obs != nil {
+		w.d.obs.QueueLength(w.name, 0)
+	}
 	w.mu.Unlock()
 	w.signal()
 }
@@ -246,14 +258,19 @@ func (w *worker) offer(m Message) {
 	}
 
 	now := w.d.clock.Now()
-	key := dedupeKey{m.Record.Rule, m.Record.PID, m.Event}
+	key := dedupeKey{m.Record.Rule, m.Record.ViolationID, m.Event}
 	if dd := w.spec.Dedupe; dd > 0 {
 		if t, ok := w.seen[key]; ok && now.Sub(t) < dd {
 			w.count(ResultSuppressed)
 			return
 		}
 	}
-	if mi := w.spec.MinInterval; mi > 0 && !w.lastAccepted.IsZero() && now.Sub(w.lastAccepted) < mi {
+	// min_interval never applies to the outcome of an action: sent and error
+	// are bounded by rule cooldowns, and hiding them would leave an operator
+	// seeing "detected" with no sign the action ran or failed. They also do
+	// not restart the interval for the events that are limited.
+	limited := m.Event != EventSent && m.Event != EventError
+	if mi := w.spec.MinInterval; limited && mi > 0 && !w.lastAccepted.IsZero() && now.Sub(w.lastAccepted) < mi {
 		w.count(ResultSuppressed)
 		return
 	}
@@ -267,7 +284,9 @@ func (w *worker) offer(m Message) {
 		}
 		w.seen[key] = now
 	}
-	w.lastAccepted = now
+	if limited {
+		w.lastAccepted = now
+	}
 
 	if len(w.queue) >= w.d.queueMax {
 		w.queue = w.queue[1:]
@@ -280,7 +299,7 @@ func (w *worker) offer(m Message) {
 
 // queueLen publishes the queue length; w.mu must be held.
 func (w *worker) queueLen() {
-	if w.d.obs != nil {
+	if w.d.obs != nil && !w.stopping {
 		w.d.obs.QueueLength(w.name, len(w.queue))
 	}
 }
@@ -312,9 +331,15 @@ func (w *worker) run() {
 		m := w.queue[0]
 		w.queue = w.queue[1:]
 		n := w.spec.Notifier
+		// A reload may have narrowed on: since this message was queued.
+		wanted := w.spec.On[m.Event]
 		w.queueLen()
 		w.mu.Unlock()
 
+		if !wanted {
+			w.count(ResultSuppressed)
+			continue
+		}
 		w.deliver(n, m)
 	}
 }
@@ -324,6 +349,7 @@ func (w *worker) finish() {
 	w.mu.Lock()
 	lost := len(w.queue) + w.aborted
 	w.queue, w.aborted = nil, 0
+	shutdown := w.shutdown
 	w.queueLen()
 	w.mu.Unlock()
 	if lost == 0 {
@@ -332,7 +358,11 @@ func (w *worker) finish() {
 	for range lost {
 		w.count(ResultDropped)
 	}
-	slog.Warn("notifications dropped at shutdown", "notifier", w.name, "count", lost)
+	if shutdown {
+		slog.Warn("notifications dropped at shutdown", "notifier", w.name, "count", lost)
+	} else {
+		slog.Warn("notifications dropped: notifier removed by reload and its flush deadline passed", "notifier", w.name, "count", lost)
+	}
 }
 
 func (w *worker) deliver(n Notifier, m Message) {

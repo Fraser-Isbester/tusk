@@ -2,6 +2,7 @@ package notify_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -53,13 +54,15 @@ var _ = Describe("HTTP delivery", func() {
 		Eventually(rcv.Count).Should(Equal(1))
 		Eventually(clk.Waiting).Should(Equal(1))
 		clk.Advance(499 * time.Millisecond)
-		Consistently(rcv.Count, 50*time.Millisecond).Should(Equal(1))
+		Expect(clk.Waiting()).To(Equal(1), "the backoff timer has not fired")
+		Expect(rcv.Count()).To(Equal(1))
 		clk.Advance(time.Millisecond)
 
 		Eventually(rcv.Count).Should(Equal(2))
 		Eventually(clk.Waiting).Should(Equal(1))
 		clk.Advance(999 * time.Millisecond)
-		Consistently(rcv.Count, 50*time.Millisecond).Should(Equal(2))
+		Expect(clk.Waiting()).To(Equal(1), "the backoff timer has not fired")
+		Expect(rcv.Count()).To(Equal(2))
 		clk.Advance(time.Millisecond)
 
 		Eventually(rcv.Count).Should(Equal(3))
@@ -87,7 +90,8 @@ var _ = Describe("HTTP delivery", func() {
 		Eventually(rcv.Count).Should(Equal(1))
 		Eventually(clk.Waiting).Should(Equal(1))
 		clk.Advance(6999 * time.Millisecond)
-		Consistently(rcv.Count, 50*time.Millisecond).Should(Equal(1))
+		Expect(clk.Waiting()).To(Equal(1), "the backoff timer has not fired")
+		Expect(rcv.Count()).To(Equal(1))
 		clk.Advance(time.Millisecond)
 		Eventually(rcv.Count).Should(Equal(2))
 	})
@@ -99,7 +103,8 @@ var _ = Describe("HTTP delivery", func() {
 		emit()
 		Eventually(clk.Waiting).Should(Equal(1))
 		clk.Advance(29*time.Second + 999*time.Millisecond)
-		Consistently(rcv.Count, 50*time.Millisecond).Should(Equal(1))
+		Expect(clk.Waiting()).To(Equal(1), "the backoff timer has not fired")
+		Expect(rcv.Count()).To(Equal(1))
 		clk.Advance(time.Millisecond)
 		Eventually(rcv.Count).Should(Equal(2))
 	})
@@ -209,6 +214,21 @@ var _ = Describe("secret handling", func() {
 		Expect(out).NotTo(ContainSubstring(urlSecret))
 		Expect(out).NotTo(ContainSubstring(headerSecret))
 		Expect(out).NotTo(ContainSubstring("/services/"))
+	})
+
+	It("interprets an HTTP-date Retry-After against the injected clock", func() {
+		clk := newFakeClock()
+		rcv := newReceiver(429)
+		rcv.headers = map[string]string{"Retry-After": clk.Now().Add(10 * time.Second).UTC().Format(http.TimeFormat)}
+		e := env(nil)
+		e.Clock = clk
+		p := mustPlan(map[string]notify.Config{"n": {Type: "webhook", URL: rcv.URL}}, nil, e)
+
+		err := p.Specs[0].Notifier.Notify(context.Background(), notify.Message{})
+		var de *notify.DeliveryError
+		Expect(errors.As(err, &de)).To(BeTrue())
+		Expect(de.Retryable).To(BeTrue())
+		Expect(de.RetryAfter).To(Equal(10 * time.Second))
 	})
 
 	It("does not put the redirect target or response body in errors", func() {

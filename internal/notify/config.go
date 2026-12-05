@@ -47,6 +47,8 @@ type Env struct {
 	// each notifier makes. nil selects a default client.
 	Client  *http.Client
 	Version string // reported in webhook payloads
+	// Clock is used to interpret Retry-After dates; default RealClock.
+	Clock Clock
 }
 
 // Spec is one validated, constructed notifier with its delivery policy.
@@ -186,7 +188,11 @@ func buildSpec(profile, name string, c Config, env Env) (Spec, error) {
 		return Spec{}, err
 	}
 
-	t := transport{url: raw, headers: headers, client: newClient(env.Client, timeout)}
+	clock := env.Clock
+	if clock == nil {
+		clock = RealClock{}
+	}
+	t := transport{url: raw, headers: headers, client: newClient(env.Client, timeout), now: clock.Now}
 	var n Notifier
 	switch c.Type {
 	case TypeWebhook:

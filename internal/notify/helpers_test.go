@@ -252,6 +252,34 @@ func violation(rule string, pid int, dry bool) rules.Violation {
 	}
 }
 
+type capturingSink struct{ v rules.Violation }
+
+func (c *capturingSink) ViolationEvent(v rules.Violation, _ rules.ViolationEvent) { c.v = v }
+
+var (
+	idMu    sync.Mutex
+	idStore = rules.NewViolationStore(time.Hour, 100000)
+	idSink  = &capturingSink{}
+	idSeq   int
+)
+
+func init() { idStore.SetEventSink(idSink) }
+
+// storedViolation returns a violation carrying a fresh violation id, which
+// only a ViolationStore can assign. Reuse the returned value for more events
+// of the same violation.
+func storedViolation(rule string, pid int, dry bool) rules.Violation {
+	idMu.Lock()
+	defer idMu.Unlock()
+	idSeq++
+	v := violation(rule, idSeq, dry) // unique internal pid: always a new violation
+	v.Events = []rules.ViolationEvent{event(rules.EventDetected)}
+	idStore.RecordOrUpdate(v, 0)
+	out := idSink.v
+	out.PID = pid
+	return out
+}
+
 func event(kind rules.EventKind) rules.ViolationEvent {
 	return rules.ViolationEvent{Time: evTime, Kind: kind, Message: "m", Seq: 3}
 }

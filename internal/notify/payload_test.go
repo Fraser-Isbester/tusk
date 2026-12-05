@@ -108,6 +108,24 @@ var _ = Describe("Slack payload", func() {
 		Expect(strings.Count(text, "`")).To(Equal(4), "only our own two code spans")
 	})
 
+	It("folds and neutralizes user, app, database and the error message like the query", func() {
+		v := violation("r", 1, false)
+		v.QuerySnap.User = "u`ser\nx"
+		v.QuerySnap.App = "a`pp\n<@U1>"
+		v.QuerySnap.Database = "d`b\ny"
+		e := event(rules.EventError)
+		e.Message = "bad `thing`\n<!here>"
+		text := slackText(sendOne("slack", v, e, "error"))
+
+		Expect(text).NotTo(ContainSubstring("\n"))
+		Expect(text).NotTo(ContainSubstring("<"))
+		Expect(text).To(ContainSubstring("user u'ser x"))
+		Expect(text).To(ContainSubstring("app a'pp &lt;@U1&gt;"))
+		Expect(text).To(ContainSubstring("db d'b y"))
+		Expect(text).To(ContainSubstring("bad 'thing' &lt;!here&gt;"))
+		Expect(strings.Count(text, "`")).To(Equal(4), "only our own two code spans")
+	})
+
 	It("truncates long queries on a rune boundary", func() {
 		v := violation("r", 1, false)
 		v.QuerySnap.QueryText = strings.Repeat("é", 500)

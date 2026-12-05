@@ -53,25 +53,29 @@ func SlackText(m Message) string {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "*tuskd* rule `%s`: %s", slackCode(r.Rule), slackEscape.Replace(what))
+	fmt.Fprintf(&b, "*tuskd* rule `%s`: %s", slackCode(r.Rule), slackInline(what))
 	if m.Profile != "" {
-		fmt.Fprintf(&b, " [%s]", slackEscape.Replace(m.Profile))
+		fmt.Fprintf(&b, " [%s]", slackInline(m.Profile))
 	}
 	fmt.Fprintf(&b, " (pid %d", r.PID)
 	for _, f := range []struct{ k, v string }{{"user", r.User}, {"app", r.App}, {"db", r.Database}} {
 		if f.v != "" {
-			fmt.Fprintf(&b, ", %s %s", f.k, slackEscape.Replace(f.v))
+			fmt.Fprintf(&b, ", %s %s", f.k, slackInline(f.v))
 		}
 	}
 	b.WriteString(")")
 	if m.Event == EventError && r.Message != "" {
-		fmt.Fprintf(&b, ": %s", slackEscape.Replace(oneLine(r.Message)))
+		fmt.Fprintf(&b, ": %s", slackInline(r.Message))
 	}
 	if r.Query != "" {
 		fmt.Fprintf(&b, " `%s`", slackCode(truncateRunes(oneLine(r.Query), maxSlackQueryRunes)))
 	}
 	return b.String()
 }
+
+// slackInline renders user-controlled text outside a code span on one line,
+// escaped, with backticks neutralized so it cannot open a code span.
+func slackInline(s string) string { return slackCode(oneLine(s)) }
 
 // slackCode escapes s for use inside a code span; a backtick would end it.
 func slackCode(s string) string {

@@ -19,6 +19,7 @@ type transport struct {
 	url     string
 	headers map[string]string
 	client  *http.Client
+	now     func() time.Time // for the HTTP-date form of Retry-After
 }
 
 // newClient copies tmpl (or a default client) with redirects disabled and the
@@ -66,7 +67,7 @@ func (t *transport) post(ctx context.Context, body []byte) error {
 		return &DeliveryError{
 			Err:        fmt.Errorf("endpoint returned status %d", code),
 			Retryable:  true,
-			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), t.now()),
 		}
 	case code >= 300 && code < 400:
 		return &DeliveryError{Err: fmt.Errorf("endpoint returned redirect status %d; redirects are not followed", code)}
@@ -90,7 +91,7 @@ func (t *transport) scrub(err error) string {
 }
 
 // parseRetryAfter understands both delta-seconds and HTTP-date forms.
-func parseRetryAfter(v string) time.Duration {
+func parseRetryAfter(v string, now time.Time) time.Duration {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return 0
@@ -102,7 +103,7 @@ func parseRetryAfter(v string) time.Duration {
 		return time.Duration(secs) * time.Second
 	}
 	if t, err := http.ParseTime(v); err == nil {
-		return max(0, time.Until(t))
+		return max(0, t.Sub(now))
 	}
 	return 0
 }
