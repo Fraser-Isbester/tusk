@@ -83,7 +83,7 @@ homebrew_casks:
     binaries: [tusk, tuskd]
     homepage: https://github.com/Fraser-Isbester/tusk
     description: k9s-style terminal UI for PostgreSQL monitoring
-    skip_upload: '{{ if and (index .Env "HOMEBREW_TAP_TOKEN") (not .IsPrerelease) }}false{{ else }}true{{ end }}'
+    skip_upload: '{{ if and (index .Env "HOMEBREW_TAP_TOKEN") (not .Prerelease) }}false{{ else }}true{{ end }}'
     repository:
       owner: fraser-isbester
       name: homebrew-tap
