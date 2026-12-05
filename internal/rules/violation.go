@@ -55,7 +55,7 @@ type Violation struct {
 }
 
 // LastEvent returns the most recent event, or a zero event if empty.
-func (v *Violation) LastEvent() ViolationEvent {
+func (v Violation) LastEvent() ViolationEvent {
 	if len(v.Events) == 0 {
 		return ViolationEvent{}
 	}
@@ -63,7 +63,7 @@ func (v *Violation) LastEvent() ViolationEvent {
 }
 
 // CreatedAt returns the timestamp of the first event.
-func (v *Violation) CreatedAt() time.Time {
+func (v Violation) CreatedAt() time.Time {
 	if len(v.Events) == 0 {
 		return time.Time{}
 	}
