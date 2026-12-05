@@ -23,7 +23,7 @@ func (s *Sim) sorted() []*backend {
 	return out
 }
 
-func (b *backend) resource(now time.Time) db.ResourceBase {
+func (b *backend) resource() db.ResourceBase {
 	user := b.user
 	if b.system {
 		user = "(system)"
@@ -42,7 +42,7 @@ func (s *Sim) GetActiveQueries(context.Context) ([]db.Query, error) {
 	out := make([]db.Query, 0, len(s.backends)+1)
 	for _, b := range s.sorted() {
 		q := db.Query{
-			ResourceBase:  b.resource(s.now),
+			ResourceBase:  b.resource(),
 			Duration:      s.now.Sub(b.queryStart),
 			QueryStart:    b.queryStart,
 			WaitEventType: b.waitType,
@@ -75,7 +75,7 @@ func (s *Sim) GetTransactions(context.Context) ([]db.Transaction, error) {
 			continue
 		}
 		out = append(out, db.Transaction{
-			ResourceBase: b.resource(s.now), XactStart: b.xactStart,
+			ResourceBase: b.resource(), XactStart: b.xactStart,
 			XactDuration: s.now.Sub(b.xactStart), QueryDuration: s.now.Sub(b.queryStart),
 			QueryText: b.query, LockCount: b.locks,
 		})

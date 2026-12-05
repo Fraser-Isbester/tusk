@@ -77,7 +77,7 @@ func run(seed int64, steps int) []frame {
 }
 
 func pids[T any](xs []T, pid func(T) int) []int {
-	var out []int
+	out := make([]int, 0, len(xs))
 	for _, x := range xs {
 		out = append(out, pid(x))
 	}
@@ -119,6 +119,24 @@ var _ = Describe("the simulation", func() {
 			Expect(s.Ticks()).To(Equal(ticks + 1))
 			Expect(s.Now().Year()).To(Equal(2026))
 		})
+
+		It("only shifts timestamps when anchored elsewhere", func() {
+			ctx := context.Background()
+			base := time.Date(2030, 3, 4, 5, 6, 7, 0, time.UTC)
+			a, b := demo.New(3), demo.NewAt(3, base)
+			for i := 0; i < 20; i++ {
+				a.Step(time.Second)
+				b.Step(time.Second)
+			}
+			offset := b.Now().Sub(a.Now())
+			qa, _ := a.GetActiveQueries(ctx)
+			qb, _ := b.GetActiveQueries(ctx)
+			Expect(qb).To(HaveLen(len(qa)))
+			for i := range qa {
+				Expect(qb[i].PID).To(Equal(qa[i].PID))
+				Expect(qb[i].BackendStart.Sub(qa[i].BackendStart)).To(Equal(offset))
+			}
+		})
 	})
 
 	Describe("the scenario", func() {
@@ -141,7 +159,7 @@ var _ = Describe("the simulation", func() {
 
 			locks, _ := s.GetLocks(ctx)
 			type pair struct{ blocked, blocking int }
-			var got []pair
+			got := make([]pair, 0, len(locks))
 			for _, l := range locks {
 				got = append(got, pair{l.BlockedPID, l.BlockingPID})
 			}
@@ -211,7 +229,7 @@ var _ = Describe("the simulation", func() {
 
 				s.Step(time.Second)
 				locks, _ := s.GetLocks(ctx)
-				var blocked []int
+				blocked := make([]int, 0, len(locks))
 				for _, l := range locks {
 					blocked = append(blocked, l.BlockedPID)
 				}

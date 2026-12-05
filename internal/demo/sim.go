@@ -80,7 +80,7 @@ type vacuumRun struct {
 type Sim struct {
 	base time.Time // where the virtual clock started
 	mu   sync.Mutex
-	seed uint64
+	seed int64
 	rng  *rand.Rand
 
 	tick int
@@ -116,8 +116,8 @@ func New(seed int64) *Sim { return NewAt(seed, baseTime) }
 func NewAt(seed int64, base time.Time) *Sim {
 	s := &Sim{
 		base:          base,
-		seed:          uint64(seed),
-		rng:           rand.New(rand.NewPCG(uint64(seed), 0x7455534b44454d4f)),
+		seed:          seed,
+		rng:           rand.New(rand.NewPCG(uint64(seed), 0x7455534b44454d4f)), //nolint:gosec // G115, G404: a seeded PRNG is the point, the scenario must replay
 		now:           base,
 		backends:      map[int]*backend{},
 		retired:       map[int]bool{},
@@ -144,7 +144,7 @@ func NewAt(seed int64, base time.Time) *Sim {
 }
 
 // Seed returns the seed the simulation was created with.
-func (s *Sim) Seed() int64 { return int64(s.seed) }
+func (s *Sim) Seed() int64 { return s.seed }
 
 // Now is the simulation's virtual clock.
 func (s *Sim) Now() time.Time {
@@ -187,7 +187,7 @@ var workerTemplates = []template{
 	{"metrics", "monitor", "SELECT count(*) FROM pg_stat_activity WHERE state = 'active'"},
 }
 
-func (s *Sim) spawnWorker() *backend {
+func (s *Sim) spawnWorker() {
 	t := workerTemplates[s.rng.IntN(len(workerTemplates))]
 	b := &backend{
 		pid:        s.nextPID,
@@ -202,7 +202,6 @@ func (s *Sim) spawnWorker() *backend {
 	}
 	s.nextPID++
 	s.backends[b.pid] = b
-	return b
 }
 
 func itoa(n int) string {
