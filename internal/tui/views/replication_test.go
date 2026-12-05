@@ -124,7 +124,7 @@ var _ = Describe("replication presentation logic", func() {
 		in := []db.ReplicationSlot{
 			{Name: "none-b"}, slot("small", true, 10), slot("big", false, 5*gib), {Name: "none-a"}, slot("tie-b", true, 10), slot("tie-a", true, 10),
 		}
-		var names []string
+		names := make([]string, 0, len(in))
 		for _, s := range sortSlots(in) {
 			names = append(names, s.Name)
 		}
