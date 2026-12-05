@@ -287,6 +287,7 @@ func (w *worker) queueLen() {
 
 func (w *worker) run() {
 	defer close(w.done)
+	defer w.cancel() // release the context's registration with its parent on every exit path
 	for {
 		w.mu.Lock()
 		if len(w.queue) == 0 {
