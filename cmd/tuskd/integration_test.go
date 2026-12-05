@@ -28,7 +28,9 @@ var _ = Describe("runDaemon polling", func() {
 		src := &countingSource{}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		go func() { done <- runDaemon(ctx, rules.NewEngine(nil, nil, time.Minute, 10), src, 10*time.Millisecond) }()
+		go func() {
+			done <- runDaemon(ctx, rules.NewEngine(nil, nil, rules.WithRetention(time.Minute, 10)), src, 10*time.Millisecond)
+		}()
 
 		Eventually(src.calls.Load).WithTimeout(2 * time.Second).Should(BeNumerically(">=", 3))
 		cancel()
@@ -55,7 +57,9 @@ var _ = Describe("tuskd against PostgreSQL", Label("integration"), func() {
 		DeferCleanup(database.Close)
 
 		app := pgtest.UniqueName("tuskd_victim")
-		victim, err := pgtest.Client(ctx, tmp.DSN, app)
+		victimDSN, err := tmp.CreateRole(ctx, "tuskd_role")
+		Expect(err).NotTo(HaveOccurred())
+		victim, err := pgtest.Client(ctx, victimDSN, app)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { _ = victim.Close(context.Background()) })
 		_, err = victim.Exec(ctx, "BEGIN; SELECT 1")
@@ -68,7 +72,7 @@ var _ = Describe("tuskd against PostgreSQL", Label("integration"), func() {
 			When: "app == '" + app + "' && state == 'idle in transaction'",
 		}}, false)
 		Expect(err).NotTo(HaveOccurred())
-		engine := rules.NewEngine(compiled, database, 5*time.Minute, 1000)
+		engine := rules.NewEngine(compiled, database, rules.WithRetention(5*time.Minute, 1000))
 
 		dctx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)

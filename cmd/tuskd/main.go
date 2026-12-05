@@ -72,8 +72,13 @@ func main() {
 				return fmt.Errorf("compiling rules: %w", err)
 			}
 
-			engine := rules.NewEngine(compiled, database, 5*time.Minute, 1000)
+			safety, err := profile.Safety()
+			if err != nil {
+				return fmt.Errorf("profile %q: %w", profileName, err)
+			}
+			engine := rules.NewEngine(compiled, database, rules.WithSafety(safety))
 
+			log.Print("tuskd: ", safety.Summary())
 			log.Printf("tuskd: profile=%s rules=%d interval=%s", profileName, engine.RuleCount(), intervalFlag)
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

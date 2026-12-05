@@ -144,11 +144,66 @@ Actions are verified against the backend's `backend_start` (and the transaction 
 
 ### CEL expression fields
 
-**Query**: `pid`, `user`, `app`, `database`, `state`, `duration`, `wait_event_type`, `wait_event`, `query`, `blocked_by`, `query_id`, `route`, `controller`, `action_name`, `framework`
+**Query**: `pid`, `user`, `app`, `database`, `state`, `backend_type`, `duration`, `wait_event_type`, `wait_event`, `query`, `blocked_by`, `query_id`, `route`, `controller`, `action_name`, `framework`
 
-**Transaction**: `pid`, `user`, `app`, `database`, `state`, `xact_duration`, `query_duration`, `query`, `lock_count`
+**Transaction**: `pid`, `user`, `app`, `database`, `state`, `backend_type`, `xact_duration`, `query_duration`, `query`, `lock_count`
 
-**Lock**: `blocked_pid`, `blocking_pid`, `blocked_user`, `blocking_user`, `blocked_app`, `blocking_app`, `lock_type`, `mode`, `wait_duration`
+**Lock**: `blocked_pid`, `blocking_pid`, `blocked_user`, `blocking_user`, `blocked_app`, `blocking_app`, `blocked_backend_type`, `blocking_backend_type`, `lock_type`, `mode`, `wait_duration`
+
+### Safety limits
+
+A loose rule must not be able to take down the database, so `cancel` and `terminate` are
+fenced in by guards that run in the engine just before an action executes, for automatic
+and manual (Activity pane) actions alike. They never apply to the `log` action.
+A guarded action is not executed: the violation is still recorded, with an `action skipped`
+event that names the guard (`action skipped: blocked by guard <name>: <why>`).
+
+| Guard | Applies when | Configurable |
+|-------|--------------|--------------|
+| `backend_type` | the session is not a `client backend` (autovacuum, walsender, background and parallel workers, checkpointer, ...). A parallel worker is skipped on purpose: cancel its leader, a client backend, and the workers stop with it. An unknown type (hidden from a role without `pg_read_all_stats`) is skipped too. | no |
+| `protect.self` | the session is one of tusk's own connections (application_name `tusk`, or a PID of tusk's pool) | no |
+| `protect.superusers` | the session's role has `rolsuper` | `superusers: false` |
+| `protect.replication` | the session's role has `rolreplication` | `replication: false` |
+| `protect.users` | the role name is listed (exact match) | `users: [...]` |
+| `protect.apps` | `application_name` matches a listed pattern (`*` matches any run of characters) | `apps: [...]` |
+| `role_lookup` | role attributes could not be read, or the role is unknown (fails closed) | no |
+| `max_actions_per_tick` / `max_actions_per_minute` | more actions than allowed would execute (see below) | profile keys |
+
+```yaml
+profiles:
+  production:
+    protect:
+      superusers: true            # default true
+      replication: true           # default true
+      users: [rds_superuser_user] # extra role names
+      apps: ["pg_dump", "pgbackrest*"]
+    max_actions_per_tick: 5       # default 5, 0 = unlimited
+    max_actions_per_minute: 30    # default 30, 0 = unlimited
+```
+
+**Defaults apply when the block is absent.** Existing configs whose rules target sessions
+of superusers or replication roles stop acting on them after upgrading; set
+`protect: {superusers: false}` to restore the old behavior. The active protections are
+logged at startup. `protect.self` cannot be disabled (the config is rejected). Managed
+services' admin roles (`rds_superuser`, `cloudsqlsuperuser`) are not `rolsuper`: list the
+roles that carry them under `users:`. Role attributes are read from `pg_roles` and
+refreshed about once a minute; if they cannot be read, cancel and terminate are skipped.
+
+**Caps.** At most `max_actions_per_tick` (per 2s evaluation) and `max_actions_per_minute`
+(sliding window) cancel/terminate actions run across all rules. Over the cap, the least recently
+attempted violations go first (so ones a cancel does not end cannot starve the rest); the rest get an `action skipped` event and a single warning is logged
+per tick. They keep their cooldown free and are retried on later ticks. Manual actions are
+not capped, but are refused on protected sessions (a confirm-to-override flow does not exist
+yet).
+
+Client backend, superuser and replication checks are repeated inside the signal statement itself, so a role altered since its attributes were last read is still not signaled; actions that signal nothing (target gone, guard refused) do not count against the caps.
+
+**Dry-run.** Guards do not skip dry-run actions, since nothing runs; instead the violation
+gets `dry-run: would be blocked by guard <name>: <why>`, so you can see a rule's effect
+before arming it.
+
+For a `lock` rule the action targets the blocked backend, so the guards check the blocked
+side (`blocked_backend_type`, `blocked_user`, `blocked_app`).
 
 ## Connecting to remote / VPC databases
 

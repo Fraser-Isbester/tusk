@@ -52,10 +52,13 @@ type Violation struct {
 	// rather than through a pointer into the store's slice, which Prune and the
 	// maxSize trim move out from under them.
 	id uint64
+	// attempt orders attempts across violations: 0 until the engine first
+	// tried the violation's action, then the engine's attempt counter.
+	attempt uint64
 }
 
 // LastEvent returns the most recent event, or a zero event if empty.
-func (v *Violation) LastEvent() ViolationEvent {
+func (v Violation) LastEvent() ViolationEvent {
 	if len(v.Events) == 0 {
 		return ViolationEvent{}
 	}
@@ -63,7 +66,7 @@ func (v *Violation) LastEvent() ViolationEvent {
 }
 
 // CreatedAt returns the timestamp of the first event.
-func (v *Violation) CreatedAt() time.Time {
+func (v Violation) CreatedAt() time.Time {
 	if len(v.Events) == 0 {
 		return time.Time{}
 	}
@@ -158,6 +161,53 @@ func (s *ViolationStore) AppendEvents(id uint64, events ...ViolationEvent) bool 
 		}
 	}
 	return false
+}
+
+// AppendSkipOnce appends a skipped event unless the violation's latest event
+// is already that same skip, so a session that stays blocked for many ticks is
+// not logged on every one, while a block that returns after an action does.
+func (s *ViolationStore) AppendSkipOnce(id uint64, msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		v := &s.violations[i]
+		if v.id != id {
+			continue
+		}
+		if last := v.LastEvent(); last.Kind == EventSkipped && last.Message == msg {
+			return
+		}
+		v.Events = append(v.Events, ViolationEvent{Time: time.Now(), Kind: EventSkipped, Message: msg})
+		return
+	}
+}
+
+// MarkAttempted records that the violation's action was tried as attempt seq.
+func (s *ViolationStore) MarkAttempted(id, seq uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		if s.violations[i].id == id {
+			s.violations[i].attempt = seq
+			return
+		}
+	}
+}
+
+// ReleaseCooldown forgets that the violation's action fired, for an action
+// that was deferred and so must stay eligible on the next tick.
+func (s *ViolationStore) ReleaseCooldown(id uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		if s.violations[i].id == id {
+			delete(s.lastAction, s.violations[i].key())
+			return
+		}
+	}
 }
 
 // get returns a copy of the violation with the given id.

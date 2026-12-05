@@ -47,7 +47,7 @@ var _ = Describe("evaluate", func() {
 
 	BeforeEach(func() {
 		// nil db is safe: every rule is dry-run, so no action touches the DB.
-		engine = rules.NewEngine(nil, nil, 5*time.Minute, 100)
+		engine = rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 100))
 		engine.UpdateRules([]rules.Rule{
 			mustRule("slow-query", "query", "duration > duration('1s')", "cancel"),
 			mustRule("long-tx", "transaction", "xact_duration > duration('30s')", "log"),
@@ -87,7 +87,7 @@ var _ = Describe("evaluate", func() {
 
 var _ = Describe("runDaemon", func() {
 	It("evaluates once immediately and returns when the context is canceled", func() {
-		engine := rules.NewEngine(nil, nil, 5*time.Minute, 100)
+		engine := rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 100))
 		engine.UpdateRules([]rules.Rule{mustRule("r", "query", "true", "log")})
 		src := &fakeSource{
 			queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 1, State: "active"}}},
