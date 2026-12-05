@@ -39,7 +39,12 @@ type App struct {
 	profile  string
 	color    string
 	readonly bool
-	config   *config.Config
+
+	// profileColor is the parsed profile color, ColorDefault when unset or
+	// invalid. colorWarning holds the one-time notice for an invalid value.
+	profileColor tcell.Color
+	colorWarning string
+	config       *config.Config
 
 	layout    *tview.Flex
 	header    *tview.TextView
@@ -130,6 +135,12 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		poller:       poller,
 		refresher:    refresher,
 		display:      refresh.NewDisplay(poller, refresher),
+	}
+
+	if c, err := theme.ParseColor(profileColor); err != nil {
+		a.colorWarning = fmt.Sprintf("Profile %q: %s.\nThe default colors are used instead.", profileName, err)
+	} else {
+		a.profileColor = c
 	}
 
 	a.buildLayout()
@@ -522,7 +533,7 @@ func (a *App) updateHeader() {
 	infoLines := []string{
 		a.headerBadges(),
 		fmt.Sprintf(" %sTusk[-]      %s%s[-]", c, v, a.serverVersion),
-		fmt.Sprintf(" %sProfile:[-] %s%s[-]", l, v, a.profile),
+		fmt.Sprintf(" %sProfile:[-] %s", l, a.profileLabel()),
 		fmt.Sprintf(" %sUser:[-]    %s%s[-]", l, v, a.connUser),
 		fmt.Sprintf(" %sUptime:[-]  %s%s[-]", l, v, uptimeStr),
 		fmt.Sprintf(" %sConns:[-]   %s (max: %d)", l, connParts, a.connMax),
@@ -557,6 +568,22 @@ func (a *App) updateHeader() {
 	}
 
 	a.header.SetText(strings.Join(lines, "\n"))
+}
+
+// profileLabel is the profile name, shown as a chip in the profile's color
+// when it has one so a production profile stands out.
+func (a *App) profileLabel() string {
+	if a.profileColor == tcell.ColorDefault {
+		return fmt.Sprintf("[white]%s[-]", a.profile)
+	}
+	return fmt.Sprintf("[%s:%s:b] %s [-:-:-]", theme.ContrastFg(a.profileColor), theme.Hex(a.profileColor), a.profile)
+}
+
+// takeColorWarning returns the invalid-color notice once, then "".
+func (a *App) takeColorWarning() string {
+	w := a.colorWarning
+	a.colorWarning = ""
+	return w
 }
 
 // headerBadges is the top header row. Status badges (PAUSED today) live here
@@ -666,7 +693,11 @@ func (a *App) updateStatus() {
 		parts = append(parts, fmt.Sprintf("[#00D7FF]<%s>[-][#808080]%s[-]", h.key, h.label))
 	}
 
-	pill := fmt.Sprintf("[#000000:#00D7FF:b] %s [-:-:-]", a.activeView)
+	pillBg, pillFg := "#00D7FF", "#000000"
+	if a.profileColor != tcell.ColorDefault {
+		pillBg, pillFg = theme.Hex(a.profileColor), theme.ContrastFg(a.profileColor)
+	}
+	pill := fmt.Sprintf("[%s:%s:b] %s [-:-:-]", pillFg, pillBg, a.activeView)
 	// Badges follow the pill; leave this slot free for further indicators.
 	badges := ""
 	if b := a.pauseBadge(); b != "" {
@@ -1318,6 +1349,11 @@ func (a *App) Run() error {
 	}()
 	a.startServerInfoPoller(ctx)
 	a.startPauseClock(ctx)
+
+	if w := a.takeColorWarning(); w != "" {
+		// Queued from a goroutine: QueueUpdate blocks until the loop runs.
+		go a.app.QueueUpdate(func() { a.showMessage("Invalid profile color", w) })
+	}
 
 	a.app.SetRoot(a.layout, true)
 	return a.app.Run()
