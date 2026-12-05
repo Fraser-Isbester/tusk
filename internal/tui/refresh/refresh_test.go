@@ -28,6 +28,10 @@ func (f *fakeTimers) timer(d time.Duration) (<-chan time.Time, func()) {
 	return ch, func() {}
 }
 
+// fire sends two ticks. Only the first is guaranteed handled when it returns;
+// the second is still in flight. That is fine while paused (both are dropped)
+// but while running it can deliver a second tick later, so never assert that a
+// running ticker produced exactly one tick.
 func (f *fakeTimers) fire(i int) {
 	f.mu.Lock()
 	ch := f.chans[i]
@@ -101,13 +105,27 @@ var _ = Describe("Refresher", func() {
 		Eventually(tk.C).WithTimeout(waitFor).Should(Receive())
 	})
 
-	It("does not tick on a redundant SetPaused(false)", func() {
+	It("does not refresh on a redundant SetPaused(false)", func() {
+		// Resume is the only SetPaused path that kicks tickers, and every kick
+		// goes through fire, which also runs the refresh hooks. A hook count
+		// of zero therefore proves no kick was queued, without waiting on
+		// goroutine scheduling to see whether a tick shows up.
+		calls := 0
+		r.OnRefresh(func() { calls++ })
 		tk := r.NewTicker(0)
 		DeferCleanup(tk.Stop)
+
 		r.SetPaused(false)
-		timer.fire(0)
-		Expect(tk.C).To(Receive(), "the one tick came from the timer")
-		Expect(tk.C).NotTo(Receive())
+		Expect(calls).To(BeZero())
+		for k := range r.kicks {
+			Expect(k.ch).To(BeEmpty(), "no kick queued")
+		}
+
+		r.SetPaused(true)
+		r.SetPaused(true)
+		Expect(calls).To(BeZero(), "pausing, even twice, never refreshes")
+		r.SetPaused(false)
+		Expect(calls).To(Equal(1), "a real resume does")
 	})
 
 	It("one-shot Refresh ticks every ticker even while paused", func() {
