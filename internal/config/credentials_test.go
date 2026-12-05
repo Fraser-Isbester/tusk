@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -376,40 +375,4 @@ var _ = Describe("Profile formatting", func() {
 			Expect(s).NotTo(ContainSubstring("hunter2"))
 		}
 	})
-})
-
-var _ = Describe("CheckExecutableConfig", func() {
-	var cfgPath string
-
-	BeforeEach(func() {
-		if runtime.GOOS == "windows" {
-			Skip("POSIX modes only")
-		}
-		home := GinkgoT().TempDir()
-		isolateLibpqEnv(home)
-		cfgPath = filepath.Join(home, ".config", "tusk", "config.yaml")
-	})
-
-	It("passes when there is no config file", func() {
-		Expect(config.CheckExecutableConfig()).To(Succeed())
-	})
-
-	DescribeTable("by mode",
-		func(mode os.FileMode, refuse bool) {
-			writeFile(cfgPath, "profiles: {}\n", mode)
-			err := config.CheckExecutableConfig()
-			if !refuse {
-				Expect(err).NotTo(HaveOccurred())
-				return
-			}
-			Expect(err).To(MatchError(config.ErrConfigWritable))
-			Expect(err).To(MatchError(ContainSubstring(cfgPath)))
-			Expect(err).To(MatchError(ContainSubstring("chmod go-w")))
-		},
-		Entry("0600", os.FileMode(0o600), false),
-		Entry("0644 (readable is fine)", os.FileMode(0o644), false),
-		Entry("0620 group-writable", os.FileMode(0o620), true),
-		Entry("0602 world-writable", os.FileMode(0o602), true),
-		Entry("0666", os.FileMode(0o666), true),
-	)
 })

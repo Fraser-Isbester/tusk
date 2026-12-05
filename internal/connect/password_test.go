@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -21,10 +22,16 @@ var _ = Describe("runPasswordCommand", func() {
 		return runPasswordCommand(context.Background(), []string{"sh", "-c", script}, timeout)
 	}
 
-	It("returns trimmed stdout", func() {
-		pw, err := run("printf '  "+secret+"\\n\\n'", time.Second)
+	It("returns the first line of stdout", func() {
+		pw, err := run("printf '"+secret+"\\nsecond line\\nthird\\n'", time.Second)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(pw).To(Equal(secret))
+	})
+
+	It("trims a trailing carriage return and nothing else", func() {
+		pw, err := run("printf ' "+secret+" \\r\\n'", time.Second)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pw).To(Equal(" " + secret + " "))
 	})
 
 	It("passes argv without a shell", func() {
@@ -33,49 +40,65 @@ var _ = Describe("runPasswordCommand", func() {
 		Expect(pw).To(Equal("a b;$(echo x)"))
 	})
 
-	It("surfaces a non-zero exit with the stderr tail but not stdout", func() {
-		_, err := run("echo "+secret+"; echo 'token service unavailable' >&2; exit 3", time.Second)
-		Expect(err).To(MatchError(ContainSubstring("exit status 3")))
-		Expect(err).To(MatchError(ContainSubstring("token service unavailable")))
+	It("reports the exit status and how to investigate, nothing the command printed", func() {
+		_, err := run("echo "+secret+"; echo 'stderr "+secret+"' >&2; exit 3", time.Second)
+		Expect(err).To(MatchError(ContainSubstring(`password_command "sh"`)))
+		Expect(err).To(MatchError(ContainSubstring("status 3")))
+		Expect(err).To(MatchError(ContainSubstring("run it by hand")))
 		Expect(err.Error()).NotTo(ContainSubstring(secret))
 	})
 
-	It("masks the password if the program also writes it to stderr", func() {
-		_, err := run("echo "+secret+"; echo \"bad token "+secret+"\" >&2; exit 1", time.Second)
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).NotTo(ContainSubstring(secret))
-		Expect(err.Error()).To(ContainSubstring("[redacted]"))
-	})
+	DescribeTable("never puts command output in an error",
+		func(script string, leak string) {
+			_, err := run(script, time.Second)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).NotTo(ContainSubstring(leak))
+		},
+		Entry("secret only on stderr", "echo "+secret+" >&2; exit 1", secret),
+		Entry("multi-line stdout, failing", "echo line1-"+secret+"; echo line2-"+secret+"; exit 1", secret),
+		Entry("multi-line stdout, second line", "printf '\\nhidden-"+secret+"\\n'", secret),
+		Entry("short secret on stdout", "echo zq; exit 4", "zq"),
+		Entry("short secret on stderr", "echo zq >&2; exit 4", "zq"),
+		Entry("NUL in output", "printf 'ab\\000"+secret+"'", secret),
+	)
 
-	It("keeps only the tail of long stderr, on one line", func() {
-		_, err := run("i=0; while [ $i -lt 300 ]; do echo \"noise line $i\" >&2; i=$((i+1)); done; echo END >&2; exit 2", time.Second)
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(HaveSuffix("END"))
-		Expect(err.Error()).NotTo(ContainSubstring("noise line 0 "))
-		Expect(err.Error()).NotTo(ContainSubstring("\n"))
-		Expect(len(err.Error())).To(BeNumerically("<", 600))
-	})
-
-	It("times out and kills the command", func() {
+	It("times out, names the command's own timeout, and kills it", func() {
 		start := time.Now()
 		_, err := run("echo partial "+secret+"; sleep 30", 300*time.Millisecond)
-		Expect(err).To(MatchError(ContainSubstring("timed out after 300ms")))
+		Expect(err).To(MatchError(ContainSubstring("timed out after 300ms (password_command_timeout)")))
 		Expect(err.Error()).NotTo(ContainSubstring(secret))
 		Expect(time.Since(start)).To(BeNumerically("<", 5*time.Second))
 	})
 
-	It("is not held open by a grandchild that keeps stdout", func() {
-		start := time.Now()
-		_, err := run("sleep 30 & wait", 300*time.Millisecond)
-		Expect(err).To(HaveOccurred())
-		Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
+	It("does not blame password_command_timeout when the caller's deadline expires first", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		_, err := runPasswordCommand(ctx, []string{"sleep", "30"}, 10*time.Second)
+		Expect(err).To(MatchError(ContainSubstring("caller's context")))
+		Expect(err).To(MatchError(context.DeadlineExceeded))
+		Expect(err.Error()).NotTo(ContainSubstring("password_command_timeout"))
 	})
 
 	It("honors cancellation of the caller's context", func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() { time.Sleep(100 * time.Millisecond); cancel() }()
 		_, err := runPasswordCommand(ctx, []string{"sleep", "30"}, 10*time.Second)
-		Expect(err).To(MatchError(ContainSubstring("canceled")))
+		Expect(err).To(MatchError(context.Canceled))
+	})
+
+	It("is not held open by a grandchild that keeps stdout when the command times out", func() {
+		start := time.Now()
+		_, err := run("sleep 30 & wait", 300*time.Millisecond)
+		Expect(err).To(HaveOccurred())
+		Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
+	})
+
+	It("accepts the output of a command that exited 0 while a grandchild still holds stdout", func() {
+		start := time.Now()
+		pw, err := run("echo "+secret+"; sleep 5 &", 10*time.Second)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pw).To(Equal(secret))
+		Expect(time.Since(start)).To(BeNumerically("<", 4*time.Second))
 	})
 
 	It("rejects oversized output without echoing it", func() {
@@ -92,10 +115,12 @@ var _ = Describe("runPasswordCommand", func() {
 		Expect(time.Since(start)).To(BeNumerically("<", 5*time.Second))
 	})
 
-	It("rejects empty output", func() {
-		_, err := run("printf '  \\n'; echo 'no creds' >&2", time.Second)
-		Expect(err).To(MatchError(ContainSubstring("produced no output")))
-		Expect(err).To(MatchError(ContainSubstring("no creds")))
+	It("rejects an empty first line, even when later lines have content", func() {
+		for _, script := range []string{"printf '\\n" + secret + "\\n'", "printf '\\r\\n" + secret + "\\n'", "true"} {
+			_, err := run(script, time.Second)
+			Expect(err).To(MatchError(ContainSubstring("first line of output is empty")), script)
+			Expect(err.Error()).NotTo(ContainSubstring(secret))
+		}
 	})
 
 	It("reports a missing program by name without the path error noise", func() {
@@ -109,10 +134,112 @@ var _ = Describe("runPasswordCommand", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).NotTo(ContainSubstring(secret))
 	})
+})
 
-	It("rejects NUL bytes, which Postgres cannot accept", func() {
-		_, err := run("printf 'ab\\000cd'", time.Second)
-		Expect(err).To(MatchError(ContainSubstring("NUL")))
+var _ = Describe("commandSource", func() {
+	var (
+		dir     string
+		counter string
+		clock   time.Time
+	)
+
+	BeforeEach(func() {
+		dir = GinkgoT().TempDir()
+		counter = filepath.Join(dir, "n")
+		Expect(os.WriteFile(counter, nil, 0o600)).To(Succeed())
+		clock = time.Unix(1_700_000_000, 0)
+	})
+
+	runs := func() int {
+		GinkgoHelper()
+		b, err := os.ReadFile(counter) //nolint:gosec // test-controlled temp path
+		Expect(err).NotTo(HaveOccurred())
+		return strings.Count(string(b), "x")
+	}
+
+	newSource := func(script string) *commandSource {
+		return &commandSource{
+			argv:    []string{"sh", "-c", "echo x >> " + counter + "; " + script},
+			timeout: 5 * time.Second,
+			backoff: 5 * time.Second,
+			now:     func() time.Time { return clock },
+		}
+	}
+
+	It("coalesces concurrent callers into one run", func() {
+		s := newSource("sleep 0.4; echo shared-pw")
+		var wg sync.WaitGroup
+		results := make([]string, 8)
+		for i := range results {
+			wg.Add(1)
+			go func() {
+				defer GinkgoRecover()
+				defer wg.Done()
+				pw, err := s.password(context.Background())
+				Expect(err).NotTo(HaveOccurred())
+				results[i] = pw
+			}()
+		}
+		wg.Wait()
+		Expect(runs()).To(Equal(1))
+		for _, r := range results {
+			Expect(r).To(Equal("shared-pw"))
+		}
+	})
+
+	It("does not cache a success: each later call re-runs, so rotation works", func() {
+		s := newSource("echo pw$(wc -l < " + counter + ")")
+		for i := 1; i <= 3; i++ {
+			pw, err := s.password(context.Background())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pw).To(Equal(fmt.Sprintf("pw%d", i)))
+		}
+		Expect(runs()).To(Equal(3))
+	})
+
+	It("replays a failure for the backoff instead of respawning, then retries", func() {
+		s := newSource("exit 7")
+		_, first := s.password(context.Background())
+		Expect(first).To(MatchError(ContainSubstring("status 7")))
+		for range 5 {
+			_, err := s.password(context.Background())
+			Expect(err).To(Equal(first))
+		}
+		Expect(runs()).To(Equal(1))
+
+		clock = clock.Add(4 * time.Second)
+		_, _ = s.password(context.Background())
+		Expect(runs()).To(Equal(1), "still inside the backoff")
+
+		clock = clock.Add(2 * time.Second)
+		_, _ = s.password(context.Background())
+		Expect(runs()).To(Equal(2))
+	})
+
+	It("recovers on the first success after a failure", func() {
+		s := newSource("[ $(wc -l < " + counter + ") -gt 1 ] && echo ok || exit 1")
+		_, err := s.password(context.Background())
+		Expect(err).To(HaveOccurred())
+		clock = clock.Add(time.Minute)
+		pw, err := s.password(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pw).To(Equal("ok"))
+		pw, err = s.password(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pw).To(Equal("ok"))
+	})
+
+	It("lets a waiter leave on its own context without failing the shared run", func() {
+		s := newSource("sleep 0.5; echo late")
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		_, err := s.password(ctx)
+		Expect(err).To(MatchError(context.DeadlineExceeded))
+
+		pw, err := s.password(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pw).To(Equal("late"))
+		Expect(runs()).To(Equal(1), "the detached run was joined, not restarted")
 	})
 })
 
@@ -126,59 +253,16 @@ var _ = Describe("passwordSource", func() {
 		GinkgoT().Setenv("PGPASSFILE", filepath.Join(home, ".pgpass"))
 	})
 
-	writeConfig := func(mode os.FileMode) {
-		GinkgoHelper()
-		path := filepath.Join(home, ".config", "tusk", "config.yaml")
-		Expect(os.MkdirAll(filepath.Dir(path), 0o750)).To(Succeed())
-		Expect(os.WriteFile(path, []byte("profiles: {}\n"), mode)).To(Succeed())
-		Expect(os.Chmod(path, mode)).To(Succeed())
-	}
-
 	It("is nil for a plain profile, leaving the password to pgx", func() {
-		src, err := passwordSource(config.Profile{User: "u"}, false)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(src).To(BeNil())
+		Expect(passwordSource(config.Profile{User: "u"}, false)).To(BeNil())
 	})
 
-	It("re-runs the command on every call", func() {
-		writeConfig(0o600)
-		counter := filepath.Join(home, "n")
-		Expect(os.WriteFile(counter, nil, 0o600)).To(Succeed())
-		src, err := passwordSource(config.Profile{
-			PasswordCommand: []string{"sh", "-c", "echo x >> " + counter + "; echo pw$(wc -l < " + counter + ")"},
-		}, false)
-		Expect(err).NotTo(HaveOccurred())
-		for i := 1; i <= 3; i++ {
-			pw, err := src(context.Background())
-			Expect(err).NotTo(HaveOccurred())
-			Expect(pw).To(Equal(fmt.Sprintf("pw%d", i)))
-		}
-	})
-
-	It("refuses to run from a group- or world-writable config, at startup and later", func() {
-		writeConfig(0o666)
-		_, err := passwordSource(config.Profile{PasswordCommand: []string{"true"}}, false)
-		Expect(err).To(MatchError(config.ErrConfigWritable))
-
-		writeConfig(0o600)
-		src, err := passwordSource(config.Profile{PasswordCommand: []string{"echo", "pw"}}, false)
-		Expect(err).NotTo(HaveOccurred())
-		_, err = src(context.Background())
-		Expect(err).NotTo(HaveOccurred())
-
-		writeConfig(0o620)
-		_, err = src(context.Background())
-		Expect(err).To(MatchError(config.ErrConfigWritable))
-	})
-
-	It("applies the default and configured timeouts", func() {
-		writeConfig(0o600)
-		src, err := passwordSource(config.Profile{
+	It("applies the configured timeout", func() {
+		src := passwordSource(config.Profile{
 			PasswordCommand:        []string{"sleep", "5"},
 			PasswordCommandTimeout: 200 * time.Millisecond,
 		}, false)
-		Expect(err).NotTo(HaveOccurred())
-		_, err = src(context.Background())
+		_, err := src(context.Background())
 		Expect(err).To(MatchError(ContainSubstring("timed out after 200ms")))
 	})
 
@@ -195,30 +279,33 @@ var _ = Describe("passwordSource", func() {
 		}
 
 		It("looks up the logical host:port, defaulting the port to 5432", func() {
-			src, err := passwordSource(tunnelProfile(), true)
-			Expect(err).NotTo(HaveOccurred())
-			pw, err := src(context.Background())
+			pw, err := passwordSource(tunnelProfile(), true)(context.Background())
 			Expect(err).NotTo(HaveOccurred())
 			Expect(pw).To(Equal("default-port-pw"))
 
 			p := tunnelProfile()
 			p.PgpassPort = 6432
-			src, _ = passwordSource(p, true)
-			pw, _ = src(context.Background())
+			pw, _ = passwordSource(p, true)(context.Background())
 			Expect(pw).To(Equal("tunnel-pw"))
 		})
 
-		It("returns empty (no opinion) when no entry matches", func() {
+		It("fails clearly, naming the entry sought, when no line matches", func() {
 			p := tunnelProfile()
 			p.PgpassHost = "other.internal"
-			src, _ := passwordSource(p, true)
-			pw, err := src(context.Background())
-			Expect(err).NotTo(HaveOccurred())
+			pw, err := passwordSource(p, true)(context.Background())
 			Expect(pw).To(BeEmpty())
+			Expect(err).To(MatchError(ContainSubstring("other.internal:5432:app:monitor")))
+			Expect(err).To(MatchError(ContainSubstring("pgpass_host")))
+		})
+
+		It("fails the same way when there is no pgpass file at all", func() {
+			Expect(os.Remove(filepath.Join(home, ".pgpass"))).To(Succeed())
+			_, err := passwordSource(tunnelProfile(), true)(context.Background())
+			Expect(err).To(MatchError(ContainSubstring("no pgpass entry matches")))
 		})
 
 		It("re-reads the file for each connection", func() {
-			src, _ := passwordSource(tunnelProfile(), true)
+			src := passwordSource(tunnelProfile(), true)
 			Expect(os.WriteFile(filepath.Join(home, ".pgpass"), []byte("db.internal:5432:app:monitor:rotated\n"), 0o600)).To(Succeed())
 			pw, _ := src(context.Background())
 			Expect(pw).To(Equal("rotated"))
@@ -227,17 +314,14 @@ var _ = Describe("passwordSource", func() {
 		It("is skipped when the profile has a password or PGPASSWORD is set", func() {
 			p := tunnelProfile()
 			p.Password = "explicit"
-			src, _ := passwordSource(p, true)
-			Expect(src).To(BeNil())
+			Expect(passwordSource(p, true)).To(BeNil())
 
 			GinkgoT().Setenv("PGPASSWORD", "env")
-			src, _ = passwordSource(tunnelProfile(), true)
-			Expect(src).To(BeNil())
+			Expect(passwordSource(tunnelProfile(), true)).To(BeNil())
 		})
 
 		It("is not used by direct profiles", func() {
-			src, _ := passwordSource(tunnelProfile(), false)
-			Expect(src).To(BeNil())
+			Expect(passwordSource(tunnelProfile(), false)).To(BeNil())
 		})
 	})
 })
@@ -253,5 +337,28 @@ var _ = Describe("Target", func() {
 	It("rejects an invalid profile before doing anything", func() {
 		_, _, err := Open(context.Background(), config.Profile{PasswordCommand: []string{"x"}, Password: "p"})
 		Expect(err).To(MatchError(ContainSubstring("mutually exclusive")))
+	})
+})
+
+var _ = Describe("unmet", func() {
+	record := func() (func(string, ...int), *string) {
+		var got string
+		return func(m string, _ ...int) { got = m }, &got
+	}
+
+	It("fails, not skips, when the database is required", func() {
+		fail, failed := record()
+		skip, skipped := record()
+		unmetWith(true, "trust auth", fail, skip)
+		Expect(*failed).To(ContainSubstring("trust auth"))
+		Expect(*skipped).To(BeEmpty())
+	})
+
+	It("skips when the database is optional", func() {
+		fail, failed := record()
+		skip, skipped := record()
+		unmetWith(false, "trust auth", fail, skip)
+		Expect(*skipped).To(Equal("trust auth"))
+		Expect(*failed).To(BeEmpty())
 	})
 })

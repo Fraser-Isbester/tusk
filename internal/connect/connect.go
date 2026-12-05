@@ -79,12 +79,7 @@ func Open(ctx context.Context, profile config.Profile) (Target, func() error, er
 		return Target{}, nil, err
 	}
 
-	src, err := passwordSource(profile, method != "direct")
-	if err != nil {
-		_ = closer()
-		return Target{}, nil, err
-	}
-	return Target{DSN: dsn, Password: src}, closer, nil
+	return Target{DSN: dsn, Password: passwordSource(profile, method != "direct")}, closer, nil
 }
 
 func noopCloser() error { return nil }

@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -82,13 +83,11 @@ func Load() (*Config, error) {
 	// Try config file first.
 	cfgPath, err := configPath()
 	if err == nil {
-		data, readErr := os.ReadFile(cfgPath) //nolint:gosec // path from configPath(), not user input
-		if readErr == nil {
-			cfg := &Config{}
-			if parseErr := yaml.Unmarshal(data, cfg); parseErr != nil {
-				return nil, fmt.Errorf("parsing config %s: %w", cfgPath, parseErr)
-			}
-			applyProfileDefaults(cfg)
+		cfg, found, loadErr := loadFile(cfgPath)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		if found {
 			return cfg, nil
 		}
 	}
@@ -100,6 +99,48 @@ func Load() (*Config, error) {
 		DefaultProfile: "default",
 	}
 	return cfg, nil
+}
+
+// loadFile reads and parses path. The trust check (see checkTrusted) is applied
+// to the same open descriptor whose bytes are parsed, so the file cannot be
+// swapped between the check and the read. found is false when the file cannot
+// be opened (absent or unreadable), which falls back to the environment.
+func loadFile(path string) (cfg *Config, found bool, err error) {
+	f, openErr := os.Open(path) //nolint:gosec // path from configPath(), not user input
+	if openErr != nil {
+		return nil, false, nil
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, false, fmt.Errorf("reading config %s: %w", path, err)
+	}
+	cfg = &Config{}
+	if err := yaml.Unmarshal(data, cfg); err != nil {
+		return nil, false, fmt.Errorf("parsing config %s: %w", path, err)
+	}
+	if cfg.runsPrograms() {
+		if err := checkTrusted(f, path); err != nil {
+			return nil, false, err
+		}
+	}
+	applyProfileDefaults(cfg)
+	return cfg, true, nil
+}
+
+// runsPrograms reports whether any profile makes tusk execute an argv taken
+// from the file: password_command or the exec tunnel method.
+func (c *Config) runsPrograms() bool {
+	for _, p := range c.Profiles {
+		if len(p.PasswordCommand) > 0 {
+			return true
+		}
+		if p.Connect != nil && (p.Connect.Via == "exec" || len(p.Connect.Command) > 0) {
+			return true
+		}
+	}
+	return false
 }
 
 // profileFromEnv builds a Profile from environment variables, falling back to

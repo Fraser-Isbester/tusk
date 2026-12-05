@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,8 +14,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/onsi/gomega/types"
 
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/db"
@@ -102,7 +105,7 @@ var _ = Describe("credential sources against PostgreSQL", Label("integration"), 
 		Expect(err).NotTo(HaveOccurred())
 		serverHost, serverPort = cc.Host, int(cc.Port)
 		if strings.HasPrefix(serverHost, "/") {
-			Skip("server reached over a unix socket; pgpass matching specs need TCP")
+			unmet(required, "server reached over a unix socket; pgpass matching specs need TCP")
 		}
 		if u, err := url.Parse(adminDSN); err == nil {
 			sslmode = u.Query().Get("sslmode")
@@ -111,7 +114,7 @@ var _ = Describe("credential sources against PostgreSQL", Label("integration"), 
 		role = pgtest.UniqueName("tusk_cred")
 		pw = pgtest.UniqueName("pw")
 		if _, err := admin.Exec(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", role, pw)); err != nil {
-			Skip("cannot create roles on the test server: " + err.Error())
+			unmet(required, "cannot create roles on the test server: "+err.Error())
 		}
 		DeferCleanup(func() {
 			_, _ = admin.Exec(context.Background(), "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '"+role+"'")
@@ -123,7 +126,7 @@ var _ = Describe("credential sources against PostgreSQL", Label("integration"), 
 		wrong := fmt.Sprintf("postgres://%s:definitely-wrong@%s/postgres?sslmode=%s", role, net.JoinHostPort(serverHost, fmt.Sprint(serverPort)), orDisable(sslmode))
 		if conn, err := pgx.Connect(ctx, wrong); err == nil {
 			_ = conn.Close(ctx)
-			Skip("server accepts wrong passwords (trust auth); credential specs would be vacuous")
+			unmet(required, "server accepts wrong passwords (trust auth); credential specs would be vacuous")
 		}
 
 		tmp, err = pgtest.CreateDatabase(ctx, adminDSN)
@@ -199,7 +202,7 @@ var _ = Describe("credential sources against PostgreSQL", Label("integration"), 
 			d, err := open(profile())
 			Expect(err).NotTo(HaveOccurred())
 			_, _, err = identity(d)
-			Expect(err).To(MatchError(ContainSubstring("password authentication failed")))
+			Expect(err).To(BeAuthFailure())
 		})
 
 		It("reaches a tunneled profile through pgpass_host/pgpass_port", func() {
@@ -281,9 +284,6 @@ var _ = Describe("credential sources against PostgreSQL", Label("integration"), 
 		BeforeEach(func() {
 			pwFile = filepath.Join(home, "token")
 			Expect(os.WriteFile(pwFile, []byte(pw+"\n"), 0o600)).To(Succeed())
-			cfgPath := filepath.Join(home, ".config", "tusk", "config.yaml")
-			Expect(os.MkdirAll(filepath.Dir(cfgPath), 0o750)).To(Succeed())
-			Expect(os.WriteFile(cfgPath, []byte("profiles: {}\n"), 0o600)).To(Succeed())
 		})
 
 		withCommand := func(p config.Profile) config.Profile {
@@ -315,7 +315,7 @@ var _ = Describe("credential sources against PostgreSQL", Label("integration"), 
 			d, err := open(p)
 			Expect(err).NotTo(HaveOccurred())
 			_, _, err = identity(d)
-			Expect(err).To(MatchError(ContainSubstring("token endpoint down")))
+			Expect(err).To(MatchError(ContainSubstring("exited with status 1")))
 			Expect(err.Error()).NotTo(ContainSubstring(pw))
 		})
 
@@ -335,7 +335,7 @@ var _ = Describe("credential sources against PostgreSQL", Label("integration"), 
 			Eventually(func() error {
 				_, _, err := identity(d)
 				return err
-			}, 10*time.Second, 100*time.Millisecond).Should(MatchError(ContainSubstring("password authentication failed")),
+			}, 10*time.Second, 100*time.Millisecond).Should(BeAuthFailure(),
 				"the pool must redial and re-run the command, and the stale password must be refused")
 
 			// The command now yields the new token; the same pool recovers.
@@ -351,6 +351,33 @@ var _ = Describe("credential sources against PostgreSQL", Label("integration"), 
 		})
 	})
 })
+
+// unmet reports a precondition the credential specs need but the test server
+// lacks. Where the database is mandatory (CI) that is a failure, so a server
+// that cannot prove anything cannot let the pipeline go green.
+func unmet(required bool, msg string) {
+	unmetWith(required, msg, Fail, Skip)
+}
+
+func unmetWith(required bool, msg string, fail, skip func(string, ...int)) {
+	if required {
+		fail(msg + " (" + pgtest.EnvRequire + " is set)")
+		return
+	}
+	skip(msg)
+}
+
+// BeAuthFailure matches a server rejection of the password by SQLSTATE
+// (invalid_password), not by message text.
+func BeAuthFailure() types.GomegaMatcher {
+	return WithTransform(func(err error) string {
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) {
+			return pe.Code
+		}
+		return ""
+	}, Equal("28P01"))
+}
 
 func orDisable(sslmode string) string {
 	if sslmode == "" {
