@@ -185,14 +185,6 @@ func reselect(t *tview.Table, prevRow int, prevKey string, keys []string) {
 	}
 }
 
-// keyAt is the key of table row row, or "" when there is no such data row.
-func keyAt(keys []string, row int) string {
-	if row < 1 || row > len(keys) {
-		return ""
-	}
-	return keys[row-1]
-}
-
 var colorMuted = tcell.NewRGBColor(0x80, 0x80, 0x80)
 
 // noteRow fills the first body row with a muted, unselectable message.

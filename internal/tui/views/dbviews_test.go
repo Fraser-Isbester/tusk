@@ -21,10 +21,10 @@ import (
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
-func colText(t *tview.Table, col int) []string {
+func colText(t *tview.Table) []string {
 	var out []string
 	for r := 1; r < t.GetRowCount(); r++ {
-		out = append(out, t.GetCell(r, col).Text)
+		out = append(out, t.GetCell(r, 0).Text)
 	}
 	return out
 }
@@ -96,7 +96,7 @@ var _ = Describe("databases, roles and slow queries", func() {
 			v.fetch = func(context.Context) ([]db.DatabaseInfo, error) { return dbRows, failure() }
 			return listView{
 				refresh: v.refresh, render: v.render, table: v.table, filter: v.SetFilter, count: v.ItemCount,
-				names:    func() []string { return colText(v.table, 0) },
+				names:    func() []string { return colText(v.table) },
 				selected: func() string { n, _ := v.SelectedDatabase(); return n },
 				rows:     func(n ...string) { set(func() { dbRows = dbs(n...) }) },
 				fail:     func(e error) { set(func() { err = e }) },
@@ -109,7 +109,7 @@ var _ = Describe("databases, roles and slow queries", func() {
 			v.fetch = func(context.Context) ([]db.RoleInfo, error) { return rlRows, failure() }
 			return listView{
 				refresh: v.refresh, render: v.render, table: v.table, filter: v.SetFilter, count: v.ItemCount,
-				names:    func() []string { return colText(v.table, 0) },
+				names:    func() []string { return colText(v.table) },
 				selected: func() string { n, _ := v.SelectedRole(); return n },
 				rows:     func(n ...string) { set(func() { rlRows = roleList(n...) }) },
 				fail:     func(e error) { set(func() { err = e }) },
@@ -125,7 +125,7 @@ var _ = Describe("databases, roles and slow queries", func() {
 			return listView{
 				refresh: v.refresh, render: v.render, table: v.table, filter: v.SetFilter, count: v.ItemCount,
 				names: func() []string {
-					var out []string
+					out := make([]string, 0, len(v.shown))
 					for i := range v.shown {
 						out = append(out, byID(v.shown[i]))
 					}
@@ -133,7 +133,7 @@ var _ = Describe("databases, roles and slow queries", func() {
 				},
 				selected: func() string { q, _ := v.SelectedQuery(); return byID(q) },
 				rows: func(n ...string) {
-					var want []int64
+					want := make([]int64, 0, len(n))
 					for _, k := range n {
 						id, _ := strconv.ParseInt(k[1:], 10, 64)
 						want = append(want, id)
@@ -252,7 +252,7 @@ var _ = Describe("databases, roles and slow queries", func() {
 			v.fetch = func(context.Context) ([]db.SlowQuery, error) { return sqRows, failure() }
 		})
 		cycle := func() { v.refresh(); v.render() }
-		body := func() string { return strings.Join(colText(v.table, 0), "\n") }
+		body := func() string { return strings.Join(colText(v.table), "\n") }
 
 		Context("when pg_stat_statements is missing or not preloaded", func() {
 			BeforeEach(func() { set(func() { err = pgss() }); cycle() })
@@ -337,13 +337,13 @@ var _ = Describe("databases, roles and slow queries", func() {
 
 			v.SetFilter("needle") // beyond the 80 character cut in the table
 			Expect(v.ItemCount()).To(Equal(1))
-			Expect(colText(v.table, 0)).To(HaveLen(1))
+			Expect(colText(v.table)).To(HaveLen(1))
 			v.SetFilter("billing")
-			Expect(colText(v.table, 0)).To(HaveLen(1))
+			Expect(colText(v.table)).To(HaveLen(1))
 			v.SetFilter("carol")
-			Expect(colText(v.table, 0)).To(HaveLen(1))
+			Expect(colText(v.table)).To(HaveLen(1))
 			v.SetFilter("zzz")
-			Expect(strings.Join(colText(v.table, 0), "")).To(ContainSubstring("No statements match"))
+			Expect(strings.Join(colText(v.table), "")).To(ContainSubstring("No statements match"))
 		})
 
 		It("formats sub-millisecond and long times legibly", func() {
