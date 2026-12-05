@@ -101,7 +101,7 @@ func (c *Confirm) Text() string {
 		return tview.Escape(v)
 	}
 	row := func(label, value string) string {
-		return fmt.Sprintf(" [#D78700]%-13s[-] [white]%s[-]\n", label, value)
+		return fmt.Sprintf(" [#D78700]%-17s[-] [white]%s[-]\n", label, value)
 	}
 
 	var b strings.Builder
