@@ -80,7 +80,7 @@ var _ = Describe("explain key", func() {
 	BeforeEach(func() {
 		ex = &fakeExplainer{res: goodResult()}
 		clip := &fakeClipboard{}
-		a = NewApp(nil, nil, "test", "", "tester", false, nil, WithExplainer(ex), WithClipboard(clip))
+		a = NewApp(testSession("test", "", "tester", false), nil, WithExplainer(ex), WithClipboard(clip))
 		rows := []db.SlowQuery{{QueryID: 7, Query: slowSQL, Database: "shop", User: "alice", Calls: 3}}
 		a.viewMap["slow"].(*views.SlowQueries).SetFetch(func(context.Context) ([]db.SlowQuery, error) { return rows, nil })
 		a.viewMap["databases"].(*views.Databases).SetFetch(func(context.Context) ([]db.DatabaseInfo, error) { return nil, nil })
@@ -298,13 +298,14 @@ var _ = Describe("explain key", func() {
 
 var _ = Describe("explain with no way to plan", func() {
 	It("does not offer or use e", func() {
-		a := NewApp(nil, nil, "test", "", "tester", false, nil)
+		a := NewApp(testSession("test", "", "tester", false), nil)
 		DeferCleanup(func() {
 			for _, v := range a.viewMap {
 				v.Stop()
 			}
 		})
-		Expect(a.explainer).To(BeNil())
+		a.explainer = nil // a source that cannot plan
+		a.updateStatus()
 		Expect(statusText(a)).NotTo(ContainSubstring("<e>explain"))
 		Expect(press(a, 'e')).NotTo(BeNil())
 	})

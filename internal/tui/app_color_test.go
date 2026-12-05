@@ -7,7 +7,7 @@ import (
 
 var _ = Describe("profile color", func() {
 	newApp := func(color string) *App {
-		a := NewApp(nil, nil, "prod", color, "tester", false, nil)
+		a := NewApp(testSession("prod", color, "tester", false), nil)
 		DeferCleanup(func() {
 			for _, v := range a.viewMap {
 				v.Stop()

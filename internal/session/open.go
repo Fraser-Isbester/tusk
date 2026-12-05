@@ -31,6 +31,18 @@ type Spec struct {
 	Database string
 }
 
+// InvalidProfileError reports a profile that cannot be used at all (a bad
+// refresh interval, clipboard mode or rule), found before anything was dialed.
+// Unlike a connection failure it is not fixed by retrying or by another
+// connection, so startup exits on it instead of offering the setup screen.
+type InvalidProfileError struct {
+	Name string
+	Err  error
+}
+
+func (e *InvalidProfileError) Error() string { return fmt.Sprintf("profile %q: %s", e.Name, e.Err) }
+func (e *InvalidProfileError) Unwrap() error { return e.Err }
+
 // Opener builds sessions. The zero value works; the fields are overrides.
 type Opener struct {
 	// Config supplies the top-level clipboard default. May be nil.
@@ -54,15 +66,15 @@ type Opener struct {
 func (o Opener) Open(ctx context.Context, spec Spec) (*Session, error) {
 	refresh, err := config.ResolveRefreshInterval(o.Refresh, spec.Profile.RefreshInterval)
 	if err != nil {
-		return nil, fmt.Errorf("profile %q: %w", spec.Name, err)
+		return nil, &InvalidProfileError{Name: spec.Name, Err: err}
 	}
 	clip, err := config.ResolveClipboard(o.Config, spec.Profile.Clipboard)
 	if err != nil {
-		return nil, fmt.Errorf("profile %q: %w", spec.Name, err)
+		return nil, &InvalidProfileError{Name: spec.Name, Err: err}
 	}
 	compiled, err := rules.BuildRules(spec.Profile.Rules, spec.Profile.Readonly)
 	if err != nil {
-		return nil, fmt.Errorf("profile %q: compiling rules: %w", spec.Name, err)
+		return nil, &InvalidProfileError{Name: spec.Name, Err: fmt.Errorf("compiling rules: %w", err)}
 	}
 
 	timeout := o.ConnectTimeout

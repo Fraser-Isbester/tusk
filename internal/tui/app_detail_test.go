@@ -34,7 +34,7 @@ var _ = Describe("App detail page lifecycle", func() {
 	BeforeEach(func() {
 		// No database or terminal is needed: views only touch the poller once
 		// a snapshot arrives, and the poller is never run here.
-		a = NewApp(nil, nil, "test", "", "tester", false, nil)
+		a = NewApp(testSession("test", "", "tester", false), nil)
 		queries = &spyView{View: a.viewMap["queries"]}
 		a.viewMap["queries"] = queries
 		DeferCleanup(func() { queries.View.Stop() })

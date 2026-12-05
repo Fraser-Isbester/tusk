@@ -15,7 +15,7 @@ var _ = Describe("maintenance view in the app", func() {
 	var a *App
 
 	BeforeEach(func() {
-		a = NewApp(nil, nil, "test", "", "tester", false, nil)
+		a = NewApp(testSession("test", "", "tester", false), nil)
 		a.viewMap["maintenance"].(*views.Maintenance).SetFetch(func(context.Context) (*db.MaintenanceStatus, error) {
 			return &db.MaintenanceStatus{Database: "app"}, nil
 		})

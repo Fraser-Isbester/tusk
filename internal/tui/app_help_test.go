@@ -13,7 +13,7 @@ var _ = Describe("help key", func() {
 	var a *App
 
 	BeforeEach(func() {
-		a = NewApp(nil, nil, "test", "", "tester", false, nil)
+		a = NewApp(testSession("test", "", "tester", false), nil)
 		DeferCleanup(func() {
 			for _, v := range a.viewMap {
 				v.Stop()
