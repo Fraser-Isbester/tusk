@@ -3,46 +3,47 @@ package views
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
+	"github.com/fraser-isbester/tusk/internal/snapshot"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
 // Queries is the active queries view.
 type Queries struct {
-	table        *tview.Table
-	db           *db.DB
-	queries      []db.Query
-	completed    []db.Query // recently finished queries shown in grey
-	visibleData  []db.Query
-	engine       *rules.Engine
-	userFilter   string
-	filterText   string
-	queryHistory *db.QueryHistory
-	prevPIDs     map[int]db.Query // previous poll's active queries
-	sortCol      string           // column name to sort by, "" for default
-	sortAsc      bool             // true=ascending, false=descending
-	mu           sync.Mutex
-	ticker       *time.Ticker
-	done         chan struct{}
+	table       *tview.Table
+	db          *db.DB
+	queries     []db.Query
+	completed   []db.Query // recently finished queries shown in grey
+	visibleData []db.Query
+	engine      *rules.Engine
+	userFilter  string
+	filterText  string
+	prevPIDs    map[int]db.Query // previous poll's active queries
+	sortCol     string           // column name to sort by, "" for default
+	sortAsc     bool             // true=ascending, false=descending
+	poller      *snapshot.Poller
+	mu          sync.Mutex
+	done        chan struct{}
 }
 
 // NewQueriesView creates a new Queries view.
-func NewQueriesView(database *db.DB) *Queries {
+func NewQueriesView(database *db.DB, poller *snapshot.Poller) *Queries {
 	v := &Queries{
 		table: tview.NewTable().
 			SetSelectable(true, false).
 			SetFixed(1, 0).
 			SetSelectedStyle(theme.SelectedStyle),
-		db: database,
+		db:     database,
+		poller: poller,
 	}
 	v.table.SetBackgroundColor(tcell.ColorDefault)
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
@@ -83,11 +84,11 @@ func NewQueriesView(database *db.DB) *Queries {
 				switch event.Rune() {
 				case 'c':
 					_ = v.db.CancelQuery(ctx, pid)
-					v.refresh()
+					v.poller.Refresh()
 					return nil
 				case 't':
 					_ = v.db.TerminateBackend(ctx, pid)
-					v.refresh()
+					v.poller.Refresh()
 					return nil
 				}
 			}
@@ -114,45 +115,45 @@ func (v *Queries) ItemCount() int {
 	return count
 }
 
-// Start begins the background refresh loop.
+// Start subscribes to the shared snapshot stream.
 func (v *Queries) Start(app *tview.Application) {
-	v.done = make(chan struct{})
-	v.ticker = time.NewTicker(2 * time.Second)
+	snaps, unsubscribe := v.poller.Subscribe()
+	done := make(chan struct{})
+	v.done = done
 	go func() {
-		v.refresh()
-		app.QueueUpdateDraw(func() { v.render() })
+		defer unsubscribe()
 		for {
 			select {
-			case <-v.ticker.C:
-				v.refresh()
+			case snap, ok := <-snaps:
+				if !ok {
+					return
+				}
+				v.update(snap)
 				app.QueueUpdateDraw(func() { v.render() })
-			case <-v.done:
+			case <-done:
 				return
 			}
 		}
 	}()
 }
 
-// Stop stops the background refresh loop.
+// Stop unsubscribes from the snapshot stream.
 func (v *Queries) Stop() {
-	if v.ticker != nil {
-		v.ticker.Stop()
-	}
 	if v.done != nil {
 		close(v.done)
 		v.done = nil
 	}
 }
 
-func (v *Queries) refresh() {
-	ctx := context.Background()
-	queries, err := v.db.GetActiveQueries(ctx)
-	if err != nil {
+// update folds a snapshot into the view's state. A failed fetch keeps the
+// previous data (and completed-tracking state) rather than showing it empty.
+func (v *Queries) update(snap snapshot.Snapshot) {
+	if snap.QueriesErr != nil {
 		return
 	}
-	if v.queryHistory != nil {
-		v.queryHistory.RecordAll(queries)
-	}
+	// The view sorts its slice in place on render; copy so the snapshot shared
+	// with other consumers is never mutated.
+	queries := slices.Clone(snap.Queries)
 
 	// Build set of currently active PIDs
 	currentPIDs := make(map[int]bool)
@@ -428,11 +429,6 @@ func (v *Queries) sortQueries(queries []db.Query) {
 		}
 		return less
 	})
-}
-
-// SetQueryHistory sets the shared query history tracker.
-func (v *Queries) SetQueryHistory(h *db.QueryHistory) {
-	v.queryHistory = h
 }
 
 // SetEngine sets the rules engine for violation indicators.

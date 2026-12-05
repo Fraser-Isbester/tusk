@@ -3,16 +3,17 @@ package views
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
+	"github.com/fraser-isbester/tusk/internal/snapshot"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
@@ -29,12 +30,13 @@ type Transactions struct {
 	prevPIDs     map[int]db.Transaction
 	sortCol      string
 	sortAsc      bool
+	poller       *snapshot.Poller
 	mu           sync.Mutex
-	ticker       *time.Ticker
 	done         chan struct{}
 }
 
-// SetQueryHistory sets the shared query history tracker.
+// SetQueryHistory sets the shared query history, read to show per-transaction
+// query counts. Recording happens once per snapshot in the App, not here.
 func (v *Transactions) SetQueryHistory(h *db.QueryHistory) {
 	v.queryHistory = h
 }
@@ -45,10 +47,11 @@ func (v *Transactions) SetEngine(e *rules.Engine) {
 }
 
 // NewTransactionsView creates a new Transactions view.
-func NewTransactionsView(database *db.DB) *Transactions {
+func NewTransactionsView(database *db.DB, poller *snapshot.Poller) *Transactions {
 	v := &Transactions{
 		table:   tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:      database,
+		poller:  poller,
 		sortCol: "TXN AGE",
 		sortAsc: false, // longest first
 	}
@@ -93,30 +96,30 @@ func (v *Transactions) Table() *tview.Table { return v.table }
 // ItemCount returns the number of transactions.
 func (v *Transactions) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v.data) }
 
-// Start begins the periodic refresh loop.
+// Start subscribes to the shared snapshot stream.
 func (v *Transactions) Start(app *tview.Application) {
-	v.done = make(chan struct{})
-	v.ticker = time.NewTicker(2 * time.Second)
+	snaps, unsubscribe := v.poller.Subscribe()
+	done := make(chan struct{})
+	v.done = done
 	go func() {
-		v.refresh()
-		app.QueueUpdateDraw(func() { v.render() })
+		defer unsubscribe()
 		for {
 			select {
-			case <-v.ticker.C:
-				v.refresh()
+			case snap, ok := <-snaps:
+				if !ok {
+					return
+				}
+				v.update(snap)
 				app.QueueUpdateDraw(func() { v.render() })
-			case <-v.done:
+			case <-done:
 				return
 			}
 		}
 	}()
 }
 
-// Stop stops the periodic refresh loop.
+// Stop unsubscribes from the snapshot stream.
 func (v *Transactions) Stop() {
-	if v.ticker != nil {
-		v.ticker.Stop()
-	}
 	if v.done != nil {
 		close(v.done)
 		v.done = nil
@@ -174,15 +177,15 @@ func (v *Transactions) SetFilter(text string) {
 	v.render()
 }
 
-func (v *Transactions) refresh() {
-	ctx := context.Background()
-	data, err := v.db.GetTransactions(ctx)
-	if err != nil {
+// update folds a snapshot into the view's state. A failed fetch keeps the
+// previous data (and completed-tracking state) rather than showing it empty.
+func (v *Transactions) update(snap snapshot.Snapshot) {
+	if snap.TransactionsErr != nil {
 		return
 	}
-	if v.queryHistory != nil {
-		v.queryHistory.RecordTransactions(data)
-	}
+	// The view sorts its slice in place on render; copy so the snapshot shared
+	// with other consumers is never mutated.
+	data := slices.Clone(snap.Transactions)
 
 	currentPIDs := make(map[int]bool)
 	for _, t := range data {
