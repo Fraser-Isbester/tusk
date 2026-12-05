@@ -88,7 +88,8 @@ tuskd -P production -i 5s
 ```
 
 `tuskd` requires the selected profile to define at least one rule; it reads the same
-`~/.config/tusk/config.yaml` as `tusk`, honors `readonly`/`dry_run`, and shuts down
+config file as `tusk` (`--config <path>`, else `$TUSK_CONFIG`, else
+`~/.config/tusk/config.yaml`; both binaries accept `--config`), honors `readonly`/`dry_run`, and shuts down
 cleanly on `SIGINT`/`SIGTERM`.
 
 **systemd:** the `.deb`/`.rpm` packages install `tuskd.service` and create a `tusk`
@@ -103,6 +104,29 @@ sudo systemctl enable --now tuskd
 ```
 The unit file is at [`packaging/tuskd.service`](packaging/tuskd.service) if you install
 from a tarball instead.
+
+## Container
+
+A multi-arch (`linux/amd64`, `linux/arm64`) image of `tuskd` is published to
+`ghcr.io/fraser-isbester/tuskd` on each release, tagged `<version>`, `<major>.<minor>`
+and `latest` (the floating tags are not moved for prereleases). It is a static binary on
+`distroless/static`, runs as a non-root user (UID 65532), and reads its config from
+`/etc/tusk/config.yaml` (`TUSK_CONFIG`).
+
+```bash
+docker run --rm \
+  -v "$PWD/config.yaml:/etc/tusk/config.yaml:ro" \
+  ghcr.io/fraser-isbester/tuskd:latest -P production
+```
+
+The config holds the database password, so in Kubernetes keep it in a Secret rather
+than a ConfigMap; see [`examples/kubernetes/tuskd.yaml`](examples/kubernetes/tuskd.yaml)
+for a Deployment (non-root, read-only root filesystem, no Service) that mounts one.
+
+The image supports **direct connections only**. It contains neither `kubectl` nor `ssh`,
+so `connect.via: kube-port-forward` and `exec` profiles fail at startup with an error
+naming the missing binary. Point `url`/`host` at a database the container can reach, or
+run `tuskd` on a host that has the tunnel tooling.
 
 ## Configuration
 
