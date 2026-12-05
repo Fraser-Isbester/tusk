@@ -57,6 +57,30 @@ interactive setup screen instead of erroring out. Enter a connection (or a
 tunnel, see below), and tusk validates it and optionally saves it as a profile
 so the next launch connects straight through.
 
+## Demo mode
+
+```bash
+tusk --demo        # or: tusk demo
+```
+
+Runs the full TUI against a deterministic in-memory simulated server: no
+database, no config file, nothing connects. The header and status bar carry a
+`DEMO` badge. The scenario is scripted and seeded (`--demo-seed`, same seed and
+same story) on a virtual clock: steady traffic, a slow analyst query, an
+idle-in-transaction session holding locks with a chain of waiters behind it,
+three dry-run rules recording violations, a running vacuum and wobbling
+replication lag. Cancel and terminate act on the simulation, so killing the
+blocker (`t` in Transactions) drains the chain. `:profile` and `:db` are not
+available. The views are the real ones: the simulation implements the same
+`db.Source` interface as the Postgres client.
+
+<p align="center">
+  <img src="assets/tusk-demo.gif" width="700" alt="Tour of tusk in demo mode" />
+</p>
+
+The GIF is rendered with [vhs](https://github.com/charmbracelet/vhs) by
+`task demo:gif` (from `scripts/demo.tape`) and is not checked in yet.
+
 ## Daemon
 
 `tuskd` runs a profile's rules engine headlessly — the same rules, evaluation, and

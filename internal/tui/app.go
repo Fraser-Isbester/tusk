@@ -24,6 +24,9 @@ import (
 	"github.com/fraser-isbester/tusk/internal/tui/views"
 )
 
+// demoBadge marks a simulated session in the header and the status bar.
+const demoBadge = "[#000000:#D78700:b] DEMO [-:-:-]"
+
 // helpPage is the page name of the help screen.
 const helpPage = "help-detail"
 
@@ -753,6 +756,9 @@ func (a *App) takeColorWarning() string {
 // the status bar it also spells out what is wrong and what to do about it.
 func (a *App) headerBadges() string {
 	var out string
+	if a.sess.Demo {
+		out += " " + demoBadge + " [#D78700]simulated data: nothing is connected[-]"
+	}
 	if b := a.pauseBadge(); b != "" {
 		out += " " + b
 	}
@@ -912,8 +918,11 @@ func (a *App) updateStatus() {
 	// Badges follow the pill: pause state, then connection health. They
 	// compose, so a paused display over a dead connection shows both.
 	badges := ""
+	if a.sess.Demo {
+		badges = " " + demoBadge
+	}
 	if b := a.pauseBadge(); b != "" {
-		badges = " " + b
+		badges += " " + b
 	}
 	badges += " " + a.healthBadge(a.health.Status(), time.Now())
 	right := strings.Join(parts, " ")

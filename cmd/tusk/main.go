@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/fraser-isbester/tusk/internal/config"
+	"github.com/fraser-isbester/tusk/internal/demo"
 	"github.com/fraser-isbester/tusk/internal/session"
 	"github.com/fraser-isbester/tusk/internal/tui"
 )
@@ -17,6 +18,8 @@ import (
 func main() {
 	var profileFlag string
 	var refreshFlag time.Duration
+	var demoFlag bool
+	var demoSeed int64
 
 	rootCmd := &cobra.Command{
 		Use:   "tusk [connection-string]",
@@ -26,6 +29,12 @@ func main() {
 			":db (or :database) to another database on the current server.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if demoFlag {
+				if len(args) > 0 || profileFlag != "" {
+					return errors.New("--demo takes no connection string or profile: it connects nowhere")
+				}
+				return runDemo(demoSeed, refreshFlag)
+			}
 			// Fail on a bad flag before dialing anything.
 			if _, err := config.ResolveRefreshInterval(refreshFlag, 0); err != nil {
 				return err
@@ -70,9 +79,48 @@ func main() {
 		fmt.Sprintf("refresh interval, overriding the profile's refresh_interval (min %s, default %s)",
 			config.MinRefreshInterval, config.DefaultRefreshInterval))
 
+	rootCmd.Flags().BoolVar(&demoFlag, "demo", false, "run against a simulated in-memory server: no database, no config, nothing connected")
+	rootCmd.Flags().Int64Var(&demoSeed, "demo-seed", demo.DefaultSeed, "seed of the simulated server (same seed, same scenario)")
+
+	demoCmd := &cobra.Command{
+		Use:   "demo",
+		Short: "Try tusk against a simulated server (same as --demo)",
+		Long: "Runs the full TUI against a deterministic in-memory simulation: steady traffic, a slow\n" +
+			"query, an idle-in-transaction session with a blocking chain behind it, dry-run rules\n" +
+			"recording violations, a running vacuum and wobbling replication lag. Cancel and\n" +
+			"terminate act on the simulation. Nothing is read from your config and nothing connects.",
+		Args: cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error { return runDemo(demoSeed, refreshFlag) },
+	}
+	demoCmd.Flags().Int64Var(&demoSeed, "demo-seed", demo.DefaultSeed, "seed of the simulated server")
+	demoCmd.Flags().DurationVar(&refreshFlag, "refresh", 0, "refresh interval (min 500ms)")
+	rootCmd.AddCommand(demoCmd)
+
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
 	}
+}
+
+// runDemo runs the TUI over the simulated server. It never loads the config
+// and never dials: the session's source is in memory and the App is given no
+// config and an opener that refuses.
+func runDemo(seed int64, refresh time.Duration) error {
+	interval, err := config.ResolveRefreshInterval(refresh, 0)
+	if err != nil {
+		return err
+	}
+	sess, err := demo.NewSession(seed, interval)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sess.Close() }()
+	refuse := func(context.Context, session.Spec) (*session.Session, error) {
+		return nil, errors.New("demo mode does not connect anywhere")
+	}
+	if err := tui.NewApp(sess, nil, tui.WithOpener(refuse)).Run(); err != nil {
+		return fmt.Errorf("running tusk: %w", err)
+	}
+	return nil
 }
 
 // establish attempts to open and validate a connection. It returns a live
