@@ -116,6 +116,13 @@ var _ = Describe("the demo", func() {
 		Eventually(func() string { return w.text() }, 8*time.Second).ShouldNot(ContainSubstring("billing-worker"))
 	})
 
+	It("plans a statement from the simulation with e, without a confirmation", func() {
+		w.onUI(func() { w.a.switchView("slow") })
+		Eventually(w.text, 5*time.Second).Should(ContainSubstring("customers"))
+		w.screen.InjectKey(tcell.KeyRune, 'e', tcell.ModNone)
+		Eventually(w.text, 5*time.Second).Should(ContainSubstring("Scan"))
+	})
+
 	It("does not switch profile or database", func() {
 		w.onUI(func() { w.a.runCommand("profile other") })
 		Eventually(func() bool {

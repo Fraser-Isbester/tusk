@@ -384,6 +384,10 @@ func (s *Sim) Explain(_ context.Context, req db.ExplainRequest) (*db.ExplainResu
 	}, nil
 }
 
+// ExplainPrivileged is false: the simulated role runs no programs, so planning
+// never asks for confirmation.
+func (s *Sim) ExplainPrivileged(context.Context) (bool, error) { return false, nil }
+
 // CancelQuery ends the backend's statement; a backend with none is unaffected.
 func (s *Sim) CancelQuery(_ context.Context, pid int) error {
 	s.mu.Lock()
