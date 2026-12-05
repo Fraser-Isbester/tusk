@@ -80,7 +80,7 @@ func main() {
 
 			engine := rules.NewEngine(compiled, database, 5*time.Minute, 1000)
 
-			auditOut, closeAudit, err := openAudit(auditFlag, os.Stdout)
+			auditOut, closeAudit, reopenAudit, err := openAudit(auditFlag, os.Stdout)
 			if err != nil {
 				return fmt.Errorf("opening audit log: %w", err)
 			}
@@ -95,6 +95,20 @@ func main() {
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
+
+			// SIGHUP exists on Windows but is never delivered, so this is inert there.
+			hup := make(chan os.Signal, 1)
+			signal.Notify(hup, syscall.SIGHUP)
+			defer signal.Stop(hup)
+			rl := &reloader{
+				load:        config.Load,
+				profileFlag: profileFlag,
+				engine:      engine,
+				reopenAudit: reopenAudit,
+				conn:        connectionOf(profile),
+			}
+			go reloadLoop(ctx, hup, rl)
+
 			return runDaemon(ctx, engine, database, intervalFlag)
 		},
 	}
@@ -140,18 +154,19 @@ func (l logSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
 	}
 }
 
-// openAudit returns the audit destination and a function that flushes and
-// closes it. "-" selects stdout, which is never closed.
-func openAudit(path string, stdout io.Writer) (io.Writer, func() error, error) {
+// openAudit returns the audit destination, a function that flushes and closes
+// it, and a function that reopens it after rotation (nil for stdout, where
+// there is nothing to reopen). "-" selects stdout, which is never closed.
+func openAudit(path string, stdout io.Writer) (io.Writer, func() error, func() error, error) {
 	if path == "-" {
 		// Hide any Sync method: fsync on a pipe or tty fails and means nothing.
-		return struct{ io.Writer }{stdout}, func() error { return nil }, nil
+		return struct{ io.Writer }{stdout}, func() error { return nil }, nil, nil
 	}
 	f, err := audit.OpenFile(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return f, f.Close, nil
+	return f, f.Close, f.Reopen, nil
 }
 
 // snapshotter fetches the live database state that the engine evaluates against.

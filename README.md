@@ -101,7 +101,7 @@ including dry-run actions that were not executed:
   that closes the pipe terminates `tuskd`.
 - `sent`, `error` and `closed` events are fsynced to the audit file; `sent` and `error` are also logged
   to stderr. `log` rules write an event to the audit stream instead of a stderr line.
-- Until SIGHUP reopen lands, rotate the audit file with `copytruncate`.
+- `SIGHUP` reopens the audit file, so rename-based rotation works (see [Reloading](#reloading-config-and-log-rotation)).
 
 **systemd unit** (`/etc/systemd/system/tuskd.service`):
 ```ini
@@ -111,11 +111,42 @@ After=network.target
 
 [Service]
 ExecStart=/usr/local/bin/tuskd -P production
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 User=tusk
 
 [Install]
 WantedBy=multi-user.target
+```
+
+### Reloading config and log rotation
+
+Send `SIGHUP` (`systemctl reload tuskd`, or `kill -HUP <pid>`) to:
+
+- **Reload rules.** `tuskd` re-reads the config file, re-resolves the profile it was started with, and
+  swaps in the recompiled rules (honoring `readonly`). It logs one line with the rule counts before and
+  after and the names of rules added, removed and changed.
+- **Reopen the audit file**, so `logrotate` can rotate it by renaming. Stdout auditing is unaffected.
+
+If the config can't be loaded, the profile is missing, a rule fails to compile, or the profile now has no
+rules, `tuskd` logs the reason at error level and keeps running the previous rules. Violations already
+recorded for a removed rule stay in the history until they expire.
+
+Connection settings (`url`, `host`, `port`, `user`, `password`, `database`, `sslmode`, `connect`) are
+**not** reloaded: if they changed, `tuskd` logs a warning (without the values) that a restart is
+required, and still applies the rule changes. Command-line flags such as `--interval` also need a restart.
+
+```
+/var/log/tuskd/audit.jsonl {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    postrotate
+        systemctl reload tuskd.service
+    endscript
+}
 ```
 
 ## Configuration

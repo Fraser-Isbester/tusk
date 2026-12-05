@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/fraser-isbester/tusk/internal/config"
 )
@@ -87,9 +86,7 @@ func substituteLocalPort(argv []string, port int) []string {
 // and returns an error that names the target.
 func spawnTunnel(ctx context.Context, name string, args []string, localPort int, dsn, target string) (string, func() error, error) {
 	cmd := exec.Command(name, args...) //nolint:gosec // command/args come from the user's own config
-	// Run in its own process group so we can kill the whole tree on teardown
-	// (kubectl and proxies spawn children).
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(cmd)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 
@@ -101,8 +98,7 @@ func spawnTunnel(ctx context.Context, name string, args []string, localPort int,
 		if cmd.Process == nil {
 			return nil
 		}
-		// Negative PID signals the whole process group.
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		killTree(cmd)
 		_, _ = cmd.Process.Wait()
 		return nil
 	}
