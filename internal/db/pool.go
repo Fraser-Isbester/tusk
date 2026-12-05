@@ -32,11 +32,7 @@ func New(connString string) (*DB, error) {
 
 	cfg.ConnConfig.RuntimeParams["application_name"] = "tusk"
 
-	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
-		d.own.Store(int(conn.PgConn().PID()), struct{}{})
-		_, err := conn.Exec(ctx, "SET statement_timeout = '5s'")
-		return err
-	}
+	cfg.AfterConnect = d.afterConnect
 	cfg.BeforeClose = func(conn *pgx.Conn) {
 		d.own.Delete(int(conn.PgConn().PID()))
 	}
@@ -64,4 +60,16 @@ func (d *DB) Pool() *pgxpool.Pool {
 func (d *DB) OwnBackend(pid int) bool {
 	_, ok := d.own.Load(pid)
 	return ok
+}
+
+// afterConnect prepares a new pool connection and records it as tusk's own.
+func (d *DB) afterConnect(ctx context.Context, conn *pgx.Conn) error {
+	pid := int(conn.PgConn().PID())
+	d.own.Store(pid, struct{}{})
+	if _, err := conn.Exec(ctx, "SET statement_timeout = '5s'"); err != nil {
+		// pgxpool closes the connection without calling BeforeClose.
+		d.own.Delete(pid)
+		return err
+	}
+	return nil
 }

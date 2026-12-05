@@ -41,6 +41,17 @@ type Target struct {
 	Backend BackendID
 	Scope   Scope
 	Start   time.Time // xact_start or query_start; zero for ScopeBackend
+	// Guard is checked in the same statement as the signal; see Guard.
+	Guard Guard
+}
+
+// Guard lists conditions the signal statement itself enforces against the live
+// session, so a role or session that changed since the caller last looked is
+// still not signaled. It is not part of a target's identity (see Key).
+type Guard struct {
+	ClientBackendOnly bool // backend_type must be 'client backend'
+	NotSuperuser      bool // the session's role must not be rolsuper
+	NotReplication    bool // the session's role must not be rolreplication
 }
 
 // BackendTarget targets the session itself.

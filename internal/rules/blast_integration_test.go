@@ -2,10 +2,12 @@ package rules_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -96,6 +98,13 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 		}
 	}
 
+	currentUser := func() string {
+		GinkgoHelper()
+		var u string
+		Expect(database.Pool().QueryRow(ctx, "SELECT current_user").Scan(&u)).To(Succeed())
+		return u
+	}
+
 	byPID := func(engine *rules.Engine) map[int]rules.Violation {
 		m := map[int]rules.Violation{}
 		for _, v := range engine.RecentViolations() {
@@ -127,7 +136,7 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 		roles, err := database.RoleAttributes(ctx)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(roles).To(ContainElement(db.RoleAttr{Name: repl, Replication: true}))
-		Expect(roles).To(ContainElement(db.RoleAttr{Name: "postgres", Superuser: true, Replication: true}))
+		Expect(roles).To(ContainElement(And(HaveField("Name", currentUser()), HaveField("Superuser", true))))
 	})
 
 	It("recognizes its own pool connections", func() {
@@ -137,25 +146,66 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 		Expect(database.OwnBackend(1)).To(BeFalse())
 	})
 
-	It("terminates only the plain client session when a rule matches everything", func() {
-		victimRole, victimDSN := role("victim")
+	It("terminates only the plain client session when a rule matches everything it owns", func() {
+		_, victimDSN := role("victim")
 		replRole, replDSN := role("replrole")
 		_, err := database.Pool().Exec(ctx, "ALTER ROLE "+replRole+" REPLICATION")
 		Expect(err).NotTo(HaveOccurred())
 		listedRole, listedDSN := role("listed")
-		_ = victimRole
 
-		victim, victimPID := connect(victimDSN, pgtest.UniqueName("victim"))
-		super, superPID := connect(tmp.DSN, pgtest.UniqueName("super"))
-		repl, replPID := connect(replDSN, pgtest.UniqueName("repl"))
-		listed, listedPID := connect(listedDSN, pgtest.UniqueName("listed"))
-		pgbackrest, pgbackrestPID := connect(victimDSN, "pgbackrest_"+pgtest.UniqueName("x"))
+		prefix := pgtest.UniqueName("own")
+		_, victimPID := connect(victimDSN, prefix+"_victim")
+		super, superPID := connect(tmp.DSN, prefix+"_super")
+		repl, replPID := connect(replDSN, prefix+"_repl")
+		listed, listedPID := connect(listedDSN, prefix+"_listed")
+		pgbackrest, pgbackrestPID := connect(victimDSN, prefix+"_pgbackrest")
 
 		safety := rules.DefaultSafety()
 		safety.Users = []string{listedRole}
-		safety.Apps = []string{"pgbackrest*"}
-		engine := engineFor("database == '"+tmp.Name+"' || backend_type != 'client backend'", safety)
+		safety.Apps = []string{"*_pgbackrest"}
 
+		// First a rule that also matches every server process and tusk's own
+		// connections, with an action that only records. This is what shows
+		// that nothing but the plain client session gets through, without
+		// putting the server's own processes at risk if a guard regressed.
+		// Make sure the pool holds more than the one connection the snapshot
+		// query itself uses, so others show up as sessions of tusk.
+		held := make([]*pgxpool.Conn, 0, 3)
+		for range 3 {
+			c, err := database.Pool().Acquire(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = c.Exec(ctx, "SELECT 1")
+			Expect(err).NotTo(HaveOccurred())
+			held = append(held, c)
+		}
+		for _, c := range held {
+			c.Release()
+		}
+
+		recorder := &recordingAction{name: "terminate"}
+		wide := engineFor("database == '"+tmp.Name+"' || backend_type != 'client backend'", safety)
+		wideRules := wide.Rules()
+		wideRules[0].Action = recorder
+		wide.UpdateRules(wideRules)
+		wide.Evaluate(ctx, snapshot())
+
+		Expect(recorder.signaled()).To(Equal([]int{victimPID}))
+		nonClient, own := 0, 0
+		for pid, v := range byPID(wide) {
+			switch {
+			case v.QuerySnap != nil && v.QuerySnap.BackendType != "client backend":
+				nonClient++
+				Expect(v.LastEvent().Message).To(HavePrefix("action skipped: blocked by guard backend_type: "), v.QuerySnap.BackendType)
+			case database.OwnBackend(pid):
+				own++
+				Expect(v.LastEvent().Message).To(HavePrefix("action skipped: blocked by guard protect.self: "))
+			}
+		}
+		Expect(nonClient).To(BeNumerically(">", 0))
+		Expect(own).To(BeNumerically(">", 0))
+
+		// Then the real thing, scoped to the sessions this spec owns.
+		engine := engineFor("app.startsWith('"+prefix+"')", safety)
 		engine.Evaluate(ctx, snapshot())
 
 		Eventually(gone(victimPID)).WithTimeout(5 * time.Second).Should(BeTrue())
@@ -177,25 +227,135 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 		Expect(skipped(replPID)).To(HavePrefix("action skipped: blocked by guard protect.replication: "))
 		Expect(skipped(listedPID)).To(HavePrefix("action skipped: blocked by guard protect.users: "))
 		Expect(skipped(pgbackrestPID)).To(HavePrefix("action skipped: blocked by guard protect.apps: "))
+	})
 
-		// Server processes matched too, and none was signaled.
-		nonClient := 0
-		for _, v := range vs {
-			if v.QuerySnap != nil && v.QuerySnap.BackendType != "client backend" {
-				nonClient++
-				Expect(v.LastEvent().Message).To(HavePrefix("action skipped: blocked by guard backend_type: "), v.QuerySnap.BackendType)
-				Expect(eventMessages(v, rules.EventSent)).To(BeEmpty())
-			}
-		}
-		Expect(nonClient).To(BeNumerically(">", 0))
+	It("refuses at signal time a role that became a superuser after the role cache loaded", func() {
+		stale, staleDSN := role("stale")
+		prefix := pgtest.UniqueName("toctou")
+		c, pid := connect(staleDSN, prefix)
 
-		// tusk's own pool connections sit in the temp database and matched.
-		for pid, v := range vs {
-			if database.OwnBackend(pid) {
-				Expect(eventMessages(v, rules.EventSent)).To(BeEmpty())
+		engine := engineFor("app == '"+prefix+"'", rules.DefaultSafety())
+		engine.Evaluate(ctx, rules.Snapshot{}) // loads the role cache: not a superuser yet
+
+		_, err := database.Pool().Exec(ctx, "ALTER ROLE "+stale+" SUPERUSER")
+		Expect(err).NotTo(HaveOccurred())
+
+		engine.Evaluate(ctx, snapshot())
+		Expect(alive(c)).To(BeTrue())
+		v := byPID(engine)[pid]
+		Expect(eventMessages(v, rules.EventSent)).To(BeEmpty())
+		Expect(v.LastEvent()).To(And(
+			HaveField("Kind", rules.EventSkipped),
+			HaveField("Message", HavePrefix("action skipped: blocked by guard protect.superusers: "))))
+		Expect(v.LastEvent().Message).To(ContainSubstring("when signaling"))
+	})
+
+	It("refuses at signal time a role that gained the replication attribute", func() {
+		stale, staleDSN := role("stalerepl")
+		prefix := pgtest.UniqueName("toctou_repl")
+		c, pid := connect(staleDSN, prefix)
+
+		engine := engineFor("app == '"+prefix+"'", rules.DefaultSafety())
+		engine.Evaluate(ctx, rules.Snapshot{})
+		_, err := database.Pool().Exec(ctx, "ALTER ROLE "+stale+" REPLICATION")
+		Expect(err).NotTo(HaveOccurred())
+
+		engine.Evaluate(ctx, snapshot())
+		Expect(alive(c)).To(BeTrue())
+		Expect(byPID(engine)[pid].LastEvent().Message).To(HavePrefix("action skipped: blocked by guard protect.replication: "))
+	})
+
+	Describe("the signal statement's own guard", func() {
+		target := func(pid int) db.Target {
+			GinkgoHelper()
+			qs, err := database.GetActiveQueries(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			for _, q := range qs {
+				if q.PID == pid {
+					return db.BackendTarget(q.ID())
+				}
 			}
+			Fail("session not visible")
+			return db.Target{}
 		}
-		_ = victim
+
+		It("refuses a superuser, a replication role and a server process, and signals nothing", func() {
+			super, superPID := connect(tmp.DSN, pgtest.UniqueName("g_super"))
+			replRole, replDSN := role("g_repl")
+			_, err := database.Pool().Exec(ctx, "ALTER ROLE "+replRole+" REPLICATION")
+			Expect(err).NotTo(HaveOccurred())
+			repl, replPID := connect(replDSN, pgtest.UniqueName("g_repl"))
+
+			guard := db.Guard{ClientBackendOnly: true, NotSuperuser: true, NotReplication: true}
+			for pid, reason := range map[int]string{superPID: "superuser", replPID: "replication"} {
+				t := target(pid)
+				t.Guard = guard
+				err := database.TerminateBackendByID(ctx, t)
+				Expect(err).To(MatchError(db.ErrGuarded))
+				var ge *db.GuardedError
+				Expect(errors.As(err, &ge)).To(BeTrue())
+				Expect(ge.Reason).To(Equal(reason))
+			}
+			Expect(alive(super)).To(BeTrue())
+			Expect(alive(repl)).To(BeTrue())
+
+			qs, err := database.GetActiveQueries(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			for _, q := range qs {
+				if q.BackendType == "checkpointer" {
+					t := db.BackendTarget(q.ID())
+					t.Guard = guard
+					Expect(database.TerminateBackendByID(ctx, t)).To(MatchError(db.ErrGuarded))
+				}
+			}
+		})
+
+		It("still reports a gone target as gone, not guarded", func() {
+			c, pid := connect(tmp.DSN, pgtest.UniqueName("g_gone"))
+			t := target(pid)
+			t.Guard = db.Guard{ClientBackendOnly: true, NotSuperuser: true, NotReplication: true}
+			_ = c.Close(ctx)
+			Eventually(gone(pid)).WithTimeout(5 * time.Second).Should(BeTrue())
+			Expect(database.TerminateBackendByID(ctx, t)).To(MatchError(db.ErrBackendGone))
+		})
+
+		It("signals a plain client session that passes the guard", func() {
+			_, dsn := role("g_ok")
+			c, pid := connect(dsn, pgtest.UniqueName("g_ok"))
+			t := target(pid)
+			t.Guard = db.Guard{ClientBackendOnly: true, NotSuperuser: true, NotReplication: true}
+			Expect(database.TerminateBackendByID(ctx, t)).To(Succeed())
+			Eventually(gone(pid)).WithTimeout(5 * time.Second).Should(BeTrue())
+			_ = c
+		})
+	})
+
+	It("rotates a per-tick cap of 1 across three idle-in-transaction sessions that cancel does not end", func() {
+		_, dsn := role("rot")
+		prefix := pgtest.UniqueName("rot")
+		pids := make([]int, 0, 3)
+		for i := range 3 {
+			c, pid := connect(dsn, fmt.Sprintf("%s_%d", prefix, i))
+			_, err := c.Exec(ctx, "BEGIN; SELECT 1")
+			Expect(err).NotTo(HaveOccurred())
+			pids = append(pids, pid)
+		}
+		safety := rules.DefaultSafety()
+		safety.MaxActionsPerTick, safety.MaxActionsPerMinute = 1, 0
+		built, err := rules.BuildRules([]rules.RuleConfig{{
+			Name: "idle", Resource: "transaction", Action: "cancel",
+			When: "app.startsWith('" + prefix + "') && state == 'idle in transaction'",
+		}}, false)
+		Expect(err).NotTo(HaveOccurred())
+		engine := rules.NewEngine(built, database, rules.WithSafety(safety))
+
+		for range 6 {
+			engine.Evaluate(ctx, snapshot())
+		}
+		vs := byPID(engine)
+		for _, pid := range pids {
+			Expect(eventMessages(vs[pid], rules.EventSent)).To(HaveLen(2), "PID %d", pid)
+		}
 	})
 
 	It("stops at the per-tick cap with ten matching client sessions, and finishes on later ticks", func() {

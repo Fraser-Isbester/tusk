@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fraser-isbester/tusk/internal/db"
@@ -39,7 +40,10 @@ type Engine struct {
 	dir    Directory
 	roles  *roleCache
 	window actionWindow
-	now    func() time.Time
+	// attempts numbers action attempts, to rotate through violations whose
+	// action does not end them.
+	attempts atomic.Uint64
+	now      func() time.Time
 
 	actionTimeout time.Duration
 }
@@ -216,6 +220,8 @@ func (e *Engine) recordViolation(ctx context.Context, pending *[]pendingAction, 
 		// Skipped without a "triggering" event: nothing is sent, and the
 		// block is the whole story.
 		e.violations.AppendSkipOnce(vid, blocked.skipMessage())
+		// A block is not an attempt: once it clears, the action must be free to run.
+		e.violations.ReleaseCooldown(vid)
 		return
 	}
 
@@ -258,23 +264,33 @@ func (e *Engine) appendActionEvents(vid uint64, rule *Rule) {
 	e.violations.AppendEvents(vid, events...)
 }
 
-// flush executes the pending actions oldest violation first, until a cap is
-// reached. A suppressed action releases its cooldown so it is retried on a
-// later tick, and gets a skipped event; one warning covers the whole tick.
+// flush executes the pending actions until a cap is reached, least recently
+// attempted violation first (never attempted first, then oldest). Oldest-first
+// alone would let violations whose action does not end them, such as a cancel
+// of an idle-in-transaction session, take the whole budget every tick. A
+// suppressed action releases its cooldown so it is retried on a later tick, and
+// gets a skipped event; one warning covers the whole tick.
 func (e *Engine) flush(ctx context.Context, pending []pendingAction) {
 	if len(pending) == 0 {
 		return
 	}
-	created := make(map[uint64]time.Time, len(pending))
+	type order struct {
+		attempt uint64
+		created time.Time
+	}
+	ord := make(map[uint64]order, len(pending))
 	for _, p := range pending {
 		if v, ok := e.violations.get(p.vid); ok {
-			created[p.vid] = v.CreatedAt()
+			ord[p.vid] = order{v.attempt, v.CreatedAt()}
 		}
 	}
 	sort.SliceStable(pending, func(i, j int) bool {
-		a, b := created[pending[i].vid], created[pending[j].vid]
-		if !a.Equal(b) {
-			return a.Before(b)
+		a, b := ord[pending[i].vid], ord[pending[j].vid]
+		if a.attempt != b.attempt {
+			return a.attempt < b.attempt
+		}
+		if !a.created.Equal(b.created) {
+			return a.created.Before(b.created)
 		}
 		return pending[i].vid < pending[j].vid
 	})
@@ -305,10 +321,12 @@ func (e *Engine) flush(ctx context.Context, pending []pendingAction) {
 			continue
 		}
 		e.appendActionEvents(p.vid, p.rule)
-		e.execute(ctx, p.rule, p.target, p.vid)
-		sent++
-		inWindow++
-		e.window.add(now)
+		e.violations.MarkAttempted(p.vid, e.attempts.Add(1))
+		if _, signaled := e.run(ctx, p.rule, p.target, p.vid); signaled {
+			sent++
+			inWindow++
+			e.window.add(now)
+		}
 	}
 	if overTick+overMinute > 0 {
 		slog.Warn("rules: action cap suppressed actions; they will be retried on later ticks",
@@ -322,27 +340,50 @@ func (e *Engine) flush(ctx context.Context, pending []pendingAction) {
 // execute runs the rule's action against the target and appends the outcome
 // to the violation's log. It returns the message for display.
 func (e *Engine) execute(ctx context.Context, rule *Rule, target db.Target, vid uint64) string {
+	msg, _ := e.run(ctx, rule, target, vid)
+	return msg
+}
+
+// run is execute that also reports whether the action counts against the
+// caps: false when nothing was signaled because the target was gone, could not
+// be verified, or a guard refused it at signal time.
+func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint64) (string, bool) {
 	pid := target.Backend.PID
+	if signals(rule.Action.Name()) {
+		// The same checks again, atomically with the signal: the role cache
+		// can be a minute stale.
+		target.Guard = db.Guard{
+			ClientBackendOnly: true,
+			NotSuperuser:      e.safety.Superusers,
+			NotReplication:    e.safety.Replication,
+		}
+	}
 	// Detached from the caller's cancellation: a shutdown arriving after the
 	// signal was sent must not turn a successful kill into a recorded failure,
 	// or abort one in flight. The timeout still bounds how long it can take.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.actionTimeout)
 	defer cancel()
 	err := rule.Action.Execute(ctx, e.database, target)
+	var guarded *db.GuardedError
 	switch {
+	case errors.As(err, &guarded):
+		b := guardedBlock(guarded)
+		e.violations.AppendSkipOnce(vid, b.skipMessage())
+		e.violations.ReleaseCooldown(vid)
+		return b.skipMessage(), false
 	case errors.Is(err, db.ErrBackendGone):
-		return e.skip(vid, fmt.Sprintf("action skipped: target on PID %d is gone or was reused by another backend, transaction or query", pid))
+		return e.skip(vid, fmt.Sprintf("action skipped: target on PID %d is gone or was reused by another backend, transaction or query", pid)), false
 	case errors.Is(err, db.ErrIdentityUnknown):
-		return e.skip(vid, fmt.Sprintf("action skipped: cannot verify the identity of PID %d (its start times are hidden from the monitoring role; grant it pg_read_all_stats or pg_monitor)", pid))
+		return e.skip(vid, fmt.Sprintf("action skipped: cannot verify the identity of PID %d (its start times are hidden from the monitoring role; grant it pg_read_all_stats or pg_monitor)", pid)), false
 	case err != nil:
 		msg := fmt.Sprintf("action failed: %s", err.Error())
 		e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventError, Message: msg})
 		log.Printf("[rules] action %s failed for PID %d: %v", rule.Action.Name(), pid, err)
-		return msg
+		return msg, true
 	}
 	msg := fmt.Sprintf("executed %s on PID %d", rule.Action.Name(), pid)
 	e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSent, Message: msg})
-	return msg
+	return msg, true
 }
 
 func (e *Engine) skip(vid uint64, msg string) string {

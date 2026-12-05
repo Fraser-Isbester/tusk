@@ -52,6 +52,9 @@ type Violation struct {
 	// rather than through a pointer into the store's slice, which Prune and the
 	// maxSize trim move out from under them.
 	id uint64
+	// attempt orders attempts across violations: 0 until the engine first
+	// tried the violation's action, then the engine's attempt counter.
+	attempt uint64
 }
 
 // LastEvent returns the most recent event, or a zero event if empty.
@@ -160,9 +163,9 @@ func (s *ViolationStore) AppendEvents(id uint64, events ...ViolationEvent) bool 
 	return false
 }
 
-// AppendSkipOnce appends a skipped event unless the violation's latest skipped
-// event already says the same, so a session that stays blocked for many ticks
-// is not logged on every one.
+// AppendSkipOnce appends a skipped event unless the violation's latest event
+// is already that same skip, so a session that stays blocked for many ticks is
+// not logged on every one, while a block that returns after an action does.
 func (s *ViolationStore) AppendSkipOnce(id uint64, msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -172,16 +175,24 @@ func (s *ViolationStore) AppendSkipOnce(id uint64, msg string) {
 		if v.id != id {
 			continue
 		}
-		for j := len(v.Events) - 1; j >= 0; j-- {
-			if v.Events[j].Kind == EventSkipped {
-				if v.Events[j].Message == msg {
-					return
-				}
-				break
-			}
+		if last := v.LastEvent(); last.Kind == EventSkipped && last.Message == msg {
+			return
 		}
 		v.Events = append(v.Events, ViolationEvent{Time: time.Now(), Kind: EventSkipped, Message: msg})
 		return
+	}
+}
+
+// MarkAttempted records that the violation's action was tried as attempt seq.
+func (s *ViolationStore) MarkAttempted(id, seq uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		if s.violations[i].id == id {
+			s.violations[i].attempt = seq
+			return
+		}
 	}
 }
 

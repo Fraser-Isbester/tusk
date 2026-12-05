@@ -94,6 +94,9 @@ func NewSafety(p *ProtectConfig, perTick, perMinute *int) (Safety, error) {
 			if u == "" {
 				return Safety{}, errors.New("protect.users: empty role name")
 			}
+			if strings.ContainsAny(u, "*?[") {
+				return Safety{}, fmt.Errorf("protect.users: %q has a glob character, but roles are matched exactly (patterns are only supported in protect.apps, with *)", u)
+			}
 		}
 		for _, a := range p.Apps {
 			if a == "" {
@@ -279,6 +282,19 @@ func (e *Engine) check(subj subject) *block {
 		}
 	}
 	return nil
+}
+
+// guardedBlock names the guard behind a signal-time refusal from the database.
+func guardedBlock(g *db.GuardedError) block {
+	switch g.Reason {
+	case "backend_type":
+		return block{guardBackendType, fmt.Sprintf("PID %d is not a client backend (checked when signaling)", g.PID)}
+	case "superuser":
+		return block{guardSuperusers, fmt.Sprintf("the role of PID %d is a superuser (checked when signaling)", g.PID)}
+	case "replication":
+		return block{guardReplication, fmt.Sprintf("the role of PID %d has the replication attribute (checked when signaling)", g.PID)}
+	}
+	return block{guardRoleLookup, fmt.Sprintf("the role of PID %d could not be identified (checked when signaling)", g.PID)}
 }
 
 // subjectOf is the session a violation's action would signal. For a lock
