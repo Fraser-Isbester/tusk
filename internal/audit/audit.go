@@ -20,6 +20,8 @@ const MaxQueryRunes = 1024
 // record is one audit line. Field names are a stable, documented contract.
 type record struct {
 	Time        string `json:"time"`
+	Seq         uint64 `json:"seq"`
+	ViolationID uint64 `json:"violation_id"`
 	Kind        string `json:"kind"`
 	Message     string `json:"message"`
 	Rule        string `json:"rule"`
@@ -27,6 +29,7 @@ type record struct {
 	PID         int    `json:"pid"`
 	Action      string `json:"action"`
 	DryRun      bool   `json:"dry_run"`
+	Manual      bool   `json:"manual,omitempty"`
 	User        string `json:"user,omitempty"`
 	App         string `json:"app,omitempty"`
 	Database    string `json:"database,omitempty"`
@@ -58,15 +61,29 @@ func kindName(k rules.EventKind) string {
 
 // JSONSink writes one JSON object per violation event to an io.Writer.
 type JSONSink struct {
-	mu     sync.Mutex
-	w      io.Writer
-	failed bool
+	mu    sync.Mutex
+	w     io.Writer
+	syncr interface{ Sync() error }
+	now   func() time.Time
+
+	dirty   bool      // the last write may have left a partial line
+	lost    int       // events dropped since the last successful write
+	lastLog time.Time // last time a failure was logged
 }
 
 var _ rules.EventSink = (*JSONSink)(nil)
 
+// errLogInterval rate-limits repeated failure logs.
+const errLogInterval = time.Minute
+
 // NewJSONSink returns a sink writing JSON lines to w. Writes are serialized.
-func NewJSONSink(w io.Writer) *JSONSink { return &JSONSink{w: w} }
+// If w also has a Sync() error method it is called after sent, error and
+// closed events, the records of what the daemon actually did.
+func NewJSONSink(w io.Writer) *JSONSink {
+	s := &JSONSink{w: w, now: time.Now}
+	s.syncr, _ = w.(interface{ Sync() error })
+	return s
+}
 
 // ViolationEvent implements rules.EventSink.
 func (s *JSONSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
@@ -78,7 +95,12 @@ func (s *JSONSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
 		Resource: string(v.ResourceType),
 		PID:      v.PID,
 		Action:   v.ActionName,
-		DryRun:   v.DryRun,
+		// Manual actions run even for dry-run rules, so dry_run reports
+		// whether this event's action was actually suppressed.
+		DryRun:      v.DryRun && !e.Manual,
+		Manual:      e.Manual,
+		Seq:         e.Seq,
+		ViolationID: v.ID(),
 	}
 	switch {
 	case v.QuerySnap != nil:
@@ -104,10 +126,41 @@ func (s *JSONSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.w.Write(b); err != nil && !s.failed {
-		// Once: a full disk would otherwise log on every event.
-		s.failed = true
-		slog.Error("audit: write failed; further write errors are suppressed", "err", err)
+	if s.dirty {
+		// Terminate any partial line so the damage stays confined to it.
+		b = append([]byte{'\n'}, b...)
+	}
+	n, err := s.w.Write(b)
+	if err == nil && n < len(b) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		s.dirty = true
+		s.lost++
+		s.logFailure("audit: write failed; events are being lost", err)
+		return
+	}
+	s.dirty = false
+	if s.lost > 0 {
+		slog.Info("audit recovered", "lost", s.lost)
+		s.lost = 0
+		s.lastLog = time.Time{}
+	}
+	switch e.Kind {
+	case rules.EventSent, rules.EventError, rules.EventClosed:
+		if s.syncr != nil {
+			if err := s.syncr.Sync(); err != nil {
+				s.logFailure("audit: sync failed", err)
+			}
+		}
+	}
+}
+
+// logFailure logs at most once per errLogInterval; s.mu must be held.
+func (s *JSONSink) logFailure(msg string, err error) {
+	if now := s.now(); s.lastLog.IsZero() || now.Sub(s.lastLog) >= errLogInterval {
+		s.lastLog = now
+		slog.Error(msg, "err", err, "lost", s.lost)
 	}
 }
 
@@ -141,6 +194,13 @@ func (f *FileSink) Write(p []byte) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.f.Write(p)
+}
+
+// Sync flushes the file to stable storage.
+func (f *FileSink) Sync() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.f.Sync()
 }
 
 // Reopen closes and reopens the file at its path, e.g. after rotation.
