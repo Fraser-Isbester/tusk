@@ -13,7 +13,7 @@ A k9s-style terminal UI for real-time PostgreSQL monitoring and management. This
 
 ## Features
 
-- **Live views** — Queries, transactions, sessions, locks, tables, indexes, slow statements, databases and roles with auto-refresh (2s by default, see `refresh_interval`)
+- **Live views** — Queries, transactions, sessions, locks, tables, indexes, blocking tree, slow statements, databases and roles with auto-refresh (2s by default, see `refresh_interval`)
 - **Rules engine** — Define policy rules in YAML using [CEL](https://cel.dev/) expressions that evaluate against live database state
 - **Violation tracking** — Audit log of rule violations with timestamped event lifecycle (detected → action → cooldown → closed)
 - **Auto Remediation** — Automatically take actions on rule violations based on defined policies
@@ -223,12 +223,37 @@ the tunnel. The default method is `direct`, which uses `url`/fields as-is.
 | `:sessions` | Connections grouped by user, app, state |
 | `:tables` | Table sizes, row counts, dead tuple %, vacuum stats |
 | `:locks` | Blocked/blocking lock pairs |
+| `:blocking` (`:tree`, `:blockers`) | Blocking tree: root blockers (sessions that block others and are not blocked) with the sessions stuck behind them. Roots read `blocks N, longest wait Xs`; idle-in-transaction roots are flagged `IDLE IN TXN`. `Enter` opens the lock detail for a waiter, or the transaction/query detail for a root |
 | `:indexes` | Index scan counts and sizes |
 | `:slow` (`:slowqueries`, `:statements`) | Top 50 statements by total time from `pg_stat_statements`, cluster-wide. `Enter` opens the full formatted query with calls, total/mean time, rows and shared-block stats |
 | `:databases` (`:db`) | Databases with size and owner. `Enter` opens the queries view filtered to that database |
 | `:roles` | Roles with superuser / create role / create db / login / connection limit. `Enter` opens the queries view filtered to that role |
 | `:rules` | Configured rules with violation counts |
 | `:violations` | Violation audit log with event timeline |
+
+### Blocking tree
+
+`:blocking` answers "who is the root blocker and how much is stuck behind it?".
+Each root is a session that holds a lock someone waits for while waiting for
+nothing itself; its children are the sessions it blocks, recursively, with the
+lock they wait for and for how long. The root row shows how many sessions it
+holds up in total and the longest wait among them. Roots are ordered by that
+count, then the longest wait, then PID. The tab count is the number of roots,
+and the header shows `N blocked` while sessions wait on a lock.
+
+- A session blocked by several sessions appears under each, expanded under the
+  first; the repeats are dimmed. A blocking cycle (a deadlock in progress, or a
+  snapshot taken mid-change) is broken at one session, shown twice and marked
+  `CYCLE`.
+- A prepared transaction holds locks without a backend; Postgres reports it as
+  PID 0, shown as `prepared xact` (see `pg_prepared_xacts`). All prepared
+  transactions share that one row.
+- `/` keeps every session that matches plus the blockers above it. "No
+  blocking" means no session is waiting; a failed fetch is marked on the border
+  instead (`ERROR`, or `STALE` with the last good tree kept).
+- The view is read-only: open a session with `Enter` and act from its detail
+  view. Lock waits are timed from `pg_locks.waitstart`, so a session that ran a
+  long statement before blocking is not credited with all of it.
 
 ### Slow statements
 
