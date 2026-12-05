@@ -54,7 +54,7 @@ type ConnectionGroup struct {
 // DatabaseInfo describes a single non-template database.
 type DatabaseInfo struct {
 	Name  string
-	Size  int64
+	Size  int64 // bytes; -1 when the role may not measure it
 	Owner string
 }
 
@@ -81,16 +81,38 @@ type TableInfo struct {
 	LastAutoVacuum *time.Time
 }
 
-// SlowQuery holds a row from pg_stat_statements ordered by total execution time.
+// InsufficientPrivilegeText is what pg_stat_statements shows in place of the
+// text of another user's statement when the role lacks pg_read_all_stats.
+const InsufficientPrivilegeText = "<insufficient privilege>"
+
+// SlowQuery holds a row from pg_stat_statements ordered by total execution
+// time. Times are milliseconds. Query is the full normalized text.
 type SlowQuery struct {
-	QueryID   int64
-	Query     string
-	Calls     int64
-	TotalTime float64
-	MeanTime  float64
-	Rows      int64
-	HitRatio  float64
+	QueryID           int64 // 0 when the server hides or did not assign it
+	Query             string
+	Database          string
+	User              string
+	Calls             int64
+	TotalTime         float64
+	MeanTime          float64
+	Rows              int64
+	SharedBlksHit     int64
+	SharedBlksRead    int64
+	SharedBlksDirtied int64
+	SharedBlksWritten int64
 }
+
+// HitRatio is the shared buffer hit ratio, 0..1; 0 when no blocks were touched.
+func (s SlowQuery) HitRatio() float64 {
+	total := s.SharedBlksHit + s.SharedBlksRead
+	if total == 0 {
+		return 0
+	}
+	return float64(s.SharedBlksHit) / float64(total)
+}
+
+// Restricted reports whether the server withheld this statement's text.
+func (s SlowQuery) Restricted() bool { return s.Query == InsufficientPrivilegeText }
 
 // Transaction represents an active transaction from pg_stat_activity.
 type Transaction struct {

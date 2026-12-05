@@ -36,3 +36,9 @@ func wrapMissingExtension(name string, err error) error {
 	}
 	return err
 }
+
+// isUndefinedColumn reports SQLSTATE undefined_column (42703).
+func isUndefinedColumn(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42703"
+}
