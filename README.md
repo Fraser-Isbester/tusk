@@ -48,6 +48,42 @@ interactive setup screen instead of erroring out. Enter a connection (or a
 tunnel, see below), and tusk validates it and optionally saves it as a profile
 so the next launch connects straight through.
 
+## Required privileges
+
+tusk works with any role that can connect, but without extra privileges
+PostgreSQL hides data from it: for other users' sessions `pg_stat_activity`
+returns NULL query text, state and timestamps unless the role has
+`pg_read_all_stats`, and `pg_cancel_backend` / `pg_terminate_backend` fail
+unless the role has `pg_signal_backend`. A minimal-privilege monitoring role:
+
+```sql
+CREATE ROLE tusk LOGIN;
+GRANT pg_monitor TO tusk;          -- includes pg_read_all_stats
+GRANT pg_signal_backend TO tusk;   -- only needed to cancel/terminate sessions
+```
+
+`pg_signal_backend` cannot signal sessions owned by superusers; only a
+superuser can. Omit the second grant for a strictly read-only role (rules with
+`cancel`/`terminate` actions then fail; use `log` actions or dry-run).
+`pg_stat_statements` additionally needs `shared_preload_libraries` and
+`CREATE EXTENSION pg_stat_statements;` in the database you connect to.
+
+Check what a connection can do with:
+
+```bash
+tusk doctor -P production          # or: tusk doctor 'postgres://...'
+tusk doctor --format json ...      # machine-readable
+```
+
+It prints a pass/fail line per feature with the exact `GRANT` that fixes it.
+Exit status is 0 when fully capable, 1 when degraded, 2 when it cannot connect.
+The TUI shows a one-time notice on startup when the role is limited, and
+`tuskd` logs a warning (and names any enabled cancel/terminate rules that
+cannot work) at startup. Neither refuses to run.
+
+Hosted PostgreSQL services often restrict superuser access and how roles are
+granted; check your provider's documentation for how to grant these roles.
+
 ## Daemon
 
 `tuskd` runs a profile's rules engine headlessly — the same rules, evaluation, and
