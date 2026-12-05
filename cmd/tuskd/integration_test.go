@@ -28,7 +28,9 @@ var _ = Describe("runDaemon polling", func() {
 		src := &countingSource{}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		go func() { done <- runDaemon(ctx, rules.NewEngine(nil, nil, time.Minute, 10), src, 10*time.Millisecond) }()
+		go func() {
+			done <- runDaemon(ctx, rules.NewEngine(nil, nil, time.Minute, 10), src, 10*time.Millisecond, nil)
+		}()
 
 		Eventually(src.calls.Load).WithTimeout(2 * time.Second).Should(BeNumerically(">=", 3))
 		cancel()
@@ -72,7 +74,7 @@ var _ = Describe("tuskd against PostgreSQL", Label("integration"), func() {
 
 		dctx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
-		go func() { done <- runDaemon(dctx, engine, database, 50*time.Millisecond) }()
+		go func() { done <- runDaemon(dctx, engine, database, 50*time.Millisecond, nil) }()
 		DeferCleanup(cancel)
 
 		Eventually(func() ([]db.Transaction, error) { return database.GetTransactions(ctx) }).

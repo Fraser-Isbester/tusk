@@ -67,6 +67,9 @@ tuskd -P production
 
 # Custom polling interval
 tuskd -P production -i 5s
+
+# Expose metrics and health endpoints on localhost
+tuskd -P production --listen 127.0.0.1:9187
 ```
 
 `tuskd` requires the selected profile to define at least one rule; it reads the same
@@ -102,6 +105,67 @@ including dry-run actions that were not executed:
 - `sent`, `error` and `closed` events are fsynced to the audit file; `sent` and `error` are also logged
   to stderr. `log` rules write an event to the audit stream instead of a stderr line.
 - On `SIGHUP`, `tuskd` reopens the audit file. With logrotate's rename-based rotation, the `postrotate` script sends HUP and `tuskd` starts writing to the new file (see [Reloading](#reloading-config-and-log-rotation)).
+
+**Metrics and health:**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--listen <addr>` | empty (disabled) | Serve `/metrics`, `/healthz` and `/readyz` on this address, e.g. `127.0.0.1:9187`. A bind failure aborts startup. |
+
+There is no TLS or authentication. Bind to localhost or a private interface, never a public one.
+
+| Endpoint | Meaning |
+|---|---|
+| `GET /metrics` | Prometheus text exposition format 0.0.4. |
+| `GET /healthz` | `200` while the process is up (liveness). |
+| `GET /readyz` | `200` only if the last evaluation tick fetched queries, transactions and locks successfully and finished within the last `max(3 x interval, 10s)`; otherwise `503` with a one-line reason. This is how you tell a daemon that is alive but blind (database unreachable, fetch failing, loop stuck) from a healthy one. |
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `tuskd_build_info` | gauge | `version`, `commit` | Always 1. |
+| `tuskd_evaluations_total` | counter | | Ticks completed, including ticks with failed fetches. |
+| `tuskd_evaluation_duration_seconds` | histogram | | Fetch plus rule evaluation time per tick. |
+| `tuskd_last_evaluation_timestamp_seconds` | gauge | | When the last tick completed. |
+| `tuskd_last_successful_evaluation_timestamp_seconds` | gauge | | When the last tick completed with all three fetches succeeding. |
+| `tuskd_fetch_errors_total` | counter | `resource` = `queries`, `transactions`, `locks` | Failed fetches. |
+| `tuskd_snapshot_resources` | gauge | `resource` | Rows in the last successful fetch (kept as-is while a fetch is failing). |
+| `tuskd_violations_detected_total` | counter | `rule`, `resource` | Violations detected. |
+| `tuskd_violations_active` | gauge | `rule` | Violations currently open. |
+| `tuskd_actions_total` | counter | `rule`, `action`, `result` = `executed`, `failed`, `dry_run` | Actions taken. `dry_run` counts firings suppressed by `dry_run: true`; actions triggered manually from the TUI count as `executed` or `failed`. Firings suppressed by `cooldown` are not counted. |
+| `tuskd_rules` | gauge | `state` = `enabled`, `disabled` | Rules in the running config. |
+| `tuskd_config_reloads_total` | counter | `result` = `success`, `failure` | `SIGHUP` rule reloads. |
+| `tuskd_config_last_reload_success_timestamp_seconds` | gauge | | Last successful config load (startup counts). |
+| `tuskd_audit_write_errors_total` | counter | | Failed audit writes and fsyncs; each failed write is a lost audit event. |
+
+Labels are limited to rule names and fixed values, never PIDs, users or SQL. After a reload that
+removes a rule, its per-rule series stay exported until `tuskd` restarts, so counters never
+disappear mid-window and `tuskd_violations_active` can still fall to zero as its violations close.
+
+Example Prometheus scrape config:
+
+```yaml
+scrape_configs:
+  - job_name: tuskd
+    static_configs:
+      - targets: ["db-monitor.internal:9187"]
+```
+
+Example alerts:
+
+```yaml
+groups:
+  - name: tuskd
+    rules:
+      - alert: TuskdBlind
+        expr: time() - tuskd_last_successful_evaluation_timestamp_seconds > 60
+        for: 1m
+        annotations:
+          summary: tuskd has not completed a full evaluation for over a minute
+      - alert: TuskdActionFailures
+        expr: increase(tuskd_actions_total{result="failed"}[5m]) > 0
+        annotations:
+          summary: tuskd failed to cancel or terminate a backend
+```
 
 **systemd unit** (`/etc/systemd/system/tuskd.service`):
 ```ini
