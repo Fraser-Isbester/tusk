@@ -190,7 +190,7 @@ func (v *Violations) render() {
 
 		v.table.SetCell(row, 0, tview.NewTableCell(ts).SetTextColor(theme.ColorDim))
 		v.table.SetCell(row, 1, tview.NewTableCell(viol.RuleName).SetTextColor(rowColor))
-		v.table.SetCell(row, 2, tview.NewTableCell(fmt.Sprintf("%d", viol.Backend.PID)).SetTextColor(rowColor))
+		v.table.SetCell(row, 2, tview.NewTableCell(fmt.Sprintf("%d", viol.Target.Backend.PID)).SetTextColor(rowColor))
 		v.table.SetCell(row, 3, tview.NewTableCell(expr).SetTextColor(theme.ColorDim).SetExpansion(1))
 		v.table.SetCell(row, 4, tview.NewTableCell(viol.ActionName).SetTextColor(rowColor))
 		v.table.SetCell(row, 5, tview.NewTableCell(status).SetTextColor(statusColor))
