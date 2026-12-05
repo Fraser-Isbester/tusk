@@ -14,7 +14,7 @@ type DB struct {
 	pool *pgxpool.Pool
 
 	// own holds the backend PIDs of this pool's connections, so rules can
-	// recognise tusk's own sessions without trusting application_name alone.
+	// recognize tusk's own sessions without trusting application_name alone.
 	own sync.Map
 }
 

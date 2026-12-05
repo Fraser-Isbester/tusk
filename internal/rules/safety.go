@@ -201,7 +201,7 @@ func (c *roleCache) refresh(ctx context.Context, timeout time.Duration) {
 	defer c.mu.Unlock()
 	now := c.now()
 	age := now.Sub(c.fetched)
-	if c.loaded && age < roleRefreshEvery && !(c.unknown && age >= roleUnknownRefresh) {
+	if c.loaded && age < roleRefreshEvery && (!c.unknown || age < roleUnknownRefresh) {
 		return
 	}
 	if c.dir == nil {

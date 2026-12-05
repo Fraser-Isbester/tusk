@@ -110,7 +110,7 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 
 		qs, err := database.GetActiveQueries(ctx)
 		Expect(err).NotTo(HaveOccurred())
-		var types []string
+		types := make([]string, 0, len(qs))
 		for _, q := range qs {
 			types = append(types, q.BackendType)
 			if q.PID == pid {
@@ -130,7 +130,7 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 		Expect(roles).To(ContainElement(db.RoleAttr{Name: "postgres", Superuser: true, Replication: true}))
 	})
 
-	It("recognises its own pool connections", func() {
+	It("recognizes its own pool connections", func() {
 		var pid int
 		Expect(database.Pool().QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid)).To(Succeed())
 		Expect(database.OwnBackend(pid)).To(BeTrue())
@@ -201,7 +201,7 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 	It("stops at the per-tick cap with ten matching client sessions, and finishes on later ticks", func() {
 		_, dsn := role("capped")
 		prefix := pgtest.UniqueName("cap")
-		var pids []int
+		pids := make([]int, 0, 10)
 		for i := range 10 {
 			_, pid := connect(dsn, fmt.Sprintf("%s_%d", prefix, i))
 			pids = append(pids, pid)

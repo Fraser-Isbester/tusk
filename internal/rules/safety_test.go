@@ -169,7 +169,7 @@ var _ = Describe("Safety", func() {
 			Expect(action.signaled()).To(Equal([]int{1}))
 		})
 
-		It("recognises tusk's own connections by PID, whatever their application_name", func() {
+		It("recognizes tusk's own connections by PID, whatever their application_name", func() {
 			dir.own[7] = true
 			engine := build("terminate", rules.RuleConfig{}, rules.Safety{})
 			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{clientQuery(7, "app_user", "renamed")}})
@@ -471,7 +471,7 @@ var _ = Describe("Safety", func() {
 })
 
 func clientSnap(pids ...int) rules.Snapshot {
-	var qs []db.Query
+	qs := make([]db.Query, 0, len(pids))
 	for _, p := range pids {
 		qs = append(qs, clientQuery(p, "app_user", "web"))
 	}
@@ -496,7 +496,7 @@ var _ = Describe("NewSafety", func() {
 		Expect(s.Users).To(Equal([]string{"a"}))
 	})
 
-	It("honours overrides, including 0 for unlimited", func() {
+	It("honors overrides, including 0 for unlimited", func() {
 		s, err := rules.NewSafety(&rules.ProtectConfig{Superusers: ptr(false), Replication: ptr(false), Apps: []string{"x*"}}, num(0), num(7))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(s).To(Equal(rules.Safety{Apps: []string{"x*"}, MaxActionsPerTick: 0, MaxActionsPerMinute: 7}))
@@ -519,7 +519,7 @@ var _ = Describe("NewSafety", func() {
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	It("summarises the active protections for the startup log", func() {
+	It("summarizes the active protections for the startup log", func() {
 		s, _ := rules.NewSafety(&rules.ProtectConfig{Users: []string{"rds_admin"}}, num(0), nil)
 		Expect(s.Summary()).To(And(
 			ContainSubstring("superusers=true"), ContainSubstring(`"rds_admin"`),
