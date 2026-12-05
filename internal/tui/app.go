@@ -68,6 +68,9 @@ type App struct {
 
 	engine *rules.Engine
 
+	// snapshots holds the latest poller snapshot for the rule editor's live preview.
+	snapshots *views.SnapshotCache
+
 	connUser string
 
 	promptActive bool
@@ -86,6 +89,7 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		config:       cfg,
 		connUser:     connUser,
 		engine:       engine,
+		snapshots:    views.NewSnapshotCache(),
 		viewMap:      make(map[string]View),
 		registry:     NewCommandRegistry(),
 		queryHistory: db.NewQueryHistory(50),
@@ -583,18 +587,24 @@ func (a *App) startServerInfoPoller() {
 }
 
 func (a *App) evaluateRules() {
-	if a.engine == nil {
+	// With no engine the poller only fetches while the rule editor's preview
+	// is waiting for snapshots.
+	if a.engine == nil && !a.snapshots.HasSubscribers() {
 		return
 	}
 	ctx := context.Background()
 	queries, _ := a.db.GetActiveQueries(ctx)
 	txns, _ := a.db.GetTransactions(ctx)
 	locks, _ := a.db.GetLocks(ctx)
-	a.engine.Evaluate(ctx, rules.Snapshot{
+	snap := rules.Snapshot{
 		Queries:      queries,
 		Transactions: txns,
 		Locks:        locks,
-	})
+	}
+	a.snapshots.Set(snap)
+	if a.engine != nil {
+		a.engine.Evaluate(ctx, snap)
+	}
 }
 
 func (a *App) fetchServerInfo() {
@@ -870,7 +880,7 @@ func (a *App) showRuleForm(existing *rules.RuleConfig) {
 		}
 	}, func() {
 		a.popDetail("rule-form-detail")
-	})
+	}, views.WithSnapshots(a.snapshots))
 	a.showDetail("rule-form-detail", form)
 }
 

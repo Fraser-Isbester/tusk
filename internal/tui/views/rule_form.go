@@ -62,7 +62,11 @@ func lastToken(text string) string {
 // NewRuleForm creates a rule builder form. If existing is non-nil, fields are
 // pre-populated for editing; onSave receives the assembled RuleConfig once it
 // passes validation, and onCancel is called if the user cancels.
-func NewRuleForm(_ *tview.Application, readonly bool, existing *rules.RuleConfig, onSave func(rules.RuleConfig), onCancel func()) tview.Primitive {
+func NewRuleForm(app *tview.Application, readonly bool, existing *rules.RuleConfig, onSave func(rules.RuleConfig), onCancel func(), opts ...RuleFormOption) tview.Primitive {
+	var o ruleFormOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	form := tview.NewForm()
 	form.SetBackgroundColor(tcell.ColorDefault)
 	form.SetFieldBackgroundColor(tcell.NewRGBColor(0x1a, 0x1a, 0x1a))
@@ -120,12 +124,19 @@ func NewRuleForm(_ *tview.Application, readonly bool, existing *rules.RuleConfig
 		dryRunVal = true
 	}
 
+	// Live match preview (nil, and a no-op, unless WithSnapshots was given).
+	var preview *rulePreviewPane
+	if o.snaps != nil {
+		preview = newRulePreviewPane(app, o.snaps)
+	}
+
 	resources := []string{"query", "transaction", "lock"}
 	actions := []string{"log", "cancel", "terminate"}
 
 	currentResource := resources[resourceIdx]
 
 	validateCEL := func(resource, expression string) {
+		preview.Update(resource, expression)
 		if expression == "" {
 			status.SetText("  [#808080]Enter a CEL expression[-]")
 			return
@@ -273,6 +284,11 @@ func NewRuleForm(_ *tview.Application, readonly bool, existing *rules.RuleConfig
 		AddItem(form, 0, 1, true).
 		AddItem(status, 1, 0, false)
 	inner.SetBackgroundColor(tcell.ColorDefault)
+	modalHeight := 22
+	if preview != nil {
+		inner.AddItem(preview.Primitive(), previewPaneHeight, 0, false)
+		modalHeight += previewPaneHeight
+	}
 
 	// Center the modal.
 	modal := tview.NewFlex().SetDirection(tview.FlexRow).
@@ -281,7 +297,7 @@ func NewRuleForm(_ *tview.Application, readonly bool, existing *rules.RuleConfig
 			AddItem(nil, 0, 1, false).
 			AddItem(inner, 70, 0, true).
 			AddItem(nil, 0, 1, false),
-			22, 0, true).
+			modalHeight, 0, true).
 		AddItem(nil, 0, 1, false)
 	modal.SetBackgroundColor(tcell.ColorDefault)
 
