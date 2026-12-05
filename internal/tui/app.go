@@ -93,7 +93,8 @@ type App struct {
 	// Clipboard (see copy.go). clip is chosen at startup; tty writes OSC 52
 	// sequences and post runs a function on the event loop, both replaceable
 	// by specs. flash is the status-bar message shown in place of the hints.
-	explainer views.Explainer // plans statements for the e key (see explain.go)
+	explainer       views.Explainer // plans statements for the e key (see explain.go)
+	explainDisabled bool            // explain: off
 
 	clip     clipboard.Clipboard
 	clipSel  clipboard.Selection
@@ -120,6 +121,7 @@ type options struct {
 	clipMode        clipboard.Mode
 	clip            clipboard.Clipboard
 	explainer       views.Explainer
+	explainOff      bool
 }
 
 // WithClipboardMode picks the clipboard mechanism (the `clipboard:` setting).
@@ -174,6 +176,7 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		now:          time.Now,
 	}
 	a.post = func(f func()) { a.app.QueueUpdateDraw(f) }
+	a.explainDisabled = o.explainOff
 	switch {
 	case o.explainer != nil:
 		a.explainer = o.explainer
@@ -766,7 +769,7 @@ func (a *App) cycleTab(dir int) {
 // Detail pages like "query-detail" map back to "queries", "txn-detail" to "transactions", etc.
 func (a *App) parentView() string {
 	av := a.activeView
-	if av == explainPage && len(a.viewStack) > 0 {
+	if (av == explainPage || av == explainConfirmPage) && len(a.viewStack) > 0 {
 		// The explain page belongs to whatever opened it.
 		av = a.viewStack[len(a.viewStack)-1]
 	}
