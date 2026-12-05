@@ -21,6 +21,7 @@ type Locks struct {
 	data       []db.Lock
 	filterText string
 	poller     snapshot.Feed
+	status     fetchStatus
 	mu         sync.Mutex
 	done       chan struct{}
 }
@@ -104,10 +105,14 @@ func (v *Locks) SetFilter(text string) {
 // update stores the snapshot's locks. A failed fetch keeps the previous data.
 func (v *Locks) update(snap snapshot.Snapshot) {
 	if snap.LocksErr != nil {
+		v.mu.Lock()
+		v.status.failed(snap.LocksErr)
+		v.mu.Unlock()
 		return
 	}
 	v.mu.Lock()
 	v.data = snap.Locks
+	v.status.succeeded(snap.At)
 	v.mu.Unlock()
 }
 
@@ -116,6 +121,7 @@ func (v *Locks) render() {
 	defer v.mu.Unlock()
 	sel, _ := v.table.GetSelection()
 	v.table.Clear()
+	v.status.decorate(v.table)
 
 	headers := []string{"BLOCKED", "BLOCKER", "TYPE", "MODE", "WAIT", "BLOCKER APP"}
 	for col, h := range headers {
@@ -128,6 +134,8 @@ func (v *Locks) render() {
 		}
 		v.table.SetCell(0, col, cell)
 	}
+
+	v.status.placeholder(v.table)
 
 	row := 1
 	for _, l := range v.data {

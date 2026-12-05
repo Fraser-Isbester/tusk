@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
@@ -21,6 +23,8 @@ type Connections struct {
 	fetch      func(context.Context) ([]db.ConnectionGroup, error)
 	conns      []db.ConnectionGroup
 	filterText string
+	status     fetchStatus
+	health     health.Reporter
 	mu         sync.Mutex
 	ticker     *refresh.Ticker
 	clock      refresh.Clock
@@ -34,9 +38,10 @@ func NewConnectionsView(database *db.DB, clock refresh.Clock) *Connections {
 			SetSelectable(true, false).
 			SetFixed(1, 0).
 			SetSelectedStyle(theme.SelectedStyle),
-		db:    database,
-		clock: clock,
-		fetch: database.GetConnections,
+		db:     database,
+		clock:  clock,
+		fetch:  database.GetConnections,
+		health: health.Discard,
 	}
 	v.table.SetBackgroundColor(tcell.ColorDefault)
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
@@ -45,6 +50,13 @@ func NewConnectionsView(database *db.DB, clock refresh.Clock) *Connections {
 
 // Table returns the underlying tview.Table.
 func (v *Connections) Table() *tview.Table { return v.table }
+
+// SetHealth directs fetch outcomes to r. Call before Start.
+func (v *Connections) SetHealth(r health.Reporter) {
+	if r != nil {
+		v.health = r
+	}
+}
 
 // ItemCount returns the number of connection groups.
 func (v *Connections) ItemCount() int {
@@ -106,14 +118,16 @@ func (v *Connections) SetFilter(text string) {
 }
 
 func (v *Connections) refresh() {
-	ctx := context.Background()
-	conns, err := v.fetch(ctx)
+	data, err := fetchWithTimeout(v.fetch)
+	v.health.Report("sessions", err)
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	if err != nil {
+		v.status.failed(err)
 		return
 	}
-	v.mu.Lock()
-	v.conns = conns
-	v.mu.Unlock()
+	v.conns = data
+	v.status.succeeded(time.Now())
 }
 
 func (v *Connections) render() {
@@ -123,6 +137,7 @@ func (v *Connections) render() {
 	selectedRow, _ := v.table.GetSelection()
 
 	v.table.Clear()
+	v.status.decorate(v.table)
 
 	headers := []string{"USER", "APPLICATION", "STATE", "COUNT"}
 	for i, h := range headers {
@@ -135,6 +150,8 @@ func (v *Connections) render() {
 		}
 		v.table.SetCell(0, i, cell)
 	}
+
+	v.status.placeholder(v.table)
 
 	row := 1
 	for _, c := range v.conns {
