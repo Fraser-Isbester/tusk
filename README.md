@@ -120,7 +120,7 @@ including dry-run actions that were not executed:
   that closes the pipe terminates `tuskd`.
 - `sent`, `error` and `closed` events are fsynced to the audit file; `sent` and `error` are also logged
   to stderr. `log` rules write an event to the audit stream instead of a stderr line.
-- `SIGHUP` reopens the audit file, so rename-based rotation works (see [Reloading](#reloading-config-and-log-rotation)).
+- On `SIGHUP`, `tuskd` reopens the audit file. With logrotate's rename-based rotation, the `postrotate` script sends HUP and `tuskd` starts writing to the new file (see [Reloading](#reloading-config-and-log-rotation)).
 
 **systemd:** the `.deb`/`.rpm` packages install `tuskd.service` and create a `tusk`
 system user, but do not enable or start anything. The unit runs `tuskd -P production`
