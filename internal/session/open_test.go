@@ -33,6 +33,9 @@ func blackholeDSN() string {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	Expect(err).NotTo(HaveOccurred())
 	done := make(chan struct{})
+	// Both goroutines are started before this returns, so a caller that
+	// snapshots goroutines afterwards sees them as the fixture's.
+	go func() { <-done; _ = l.Close() }()
 	go func() {
 		defer GinkgoRecover()
 		var held []net.Conn
@@ -41,7 +44,6 @@ func blackholeDSN() string {
 				_ = c.Close()
 			}
 		}()
-		go func() { <-done; _ = l.Close() }()
 		for {
 			c, err := l.Accept()
 			if err != nil {
