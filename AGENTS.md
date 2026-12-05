@@ -2,7 +2,7 @@
 
 ## Project
 
-Tusk is a k9s-style terminal UI for PostgreSQL monitoring, written in Go. It connects to live Postgres instances and provides real-time views of queries, transactions, sessions, locks, tables, and indexes. It includes a CEL-based rules engine for policy enforcement with a copilot-style manual action system.
+Tusk is a k9s-style terminal UI for PostgreSQL monitoring, written in Go. It connects to live Postgres instances and provides real-time views of queries, transactions, sessions, locks, tables, indexes, slow statements (`pg_stat_statements`), databases, and roles. It includes a CEL-based rules engine for policy enforcement with a copilot-style manual action system.
 
 ## Architecture
 
@@ -46,6 +46,7 @@ scripts/                   Load testing and seed data
 - Views never build their own `time.Ticker`: polling views take a `refresh.Clock` (`clock.NewTicker(floor)`; floor 0 = every refresh interval, slow views pass their own cadence) and snapshot views read a `snapshot.Feed` (the app passes the `refresh.Display`, not the raw Poller). Pause, `r` refresh and `refresh_interval` all flow through the one `refresh.Refresher` the App owns
 - Pause freezes the display only. The rules engine and query history subscribe to the raw `snapshot.Poller` and keep running while paused; do not route enforcement through the Display
 - Fetch errors are never swallowed: every periodic fetcher reports to a `health.Reporter` (`Report(source, err)`; the `snapshot.Poller` via `WithHealth`, polling views via `SetHealth`) and bounds its fetch with `fetchWithTimeout`. A view keeps its last good rows on failure and shows them stale through its embedded `fetchStatus` (`succeeded`/`failed` after each fetch, `decorate`/`placeholder` in `render`). `health.Classify` words errors from pgconn types and SQLSTATE codes, never message text; only unknown errors show raw text (redacted, truncated). New fetchers and views must follow this
+- The `slow`, `databases` and `roles` views (`:slow`/`:statements`, `:db`, `:roles`) select by row identity, not row number (`reselect`), and their `Selected*` accessors index the rows shown after the filter, not the raw list. `db.GetSlowQueries` returns `*db.ExtensionError` when `pg_stat_statements` is missing or not preloaded; the view then renders enable instructions and reports that to the health tracker as healthy (the server answered). `Enter` on a statement opens `NewSlowQueryDetailView` (`slow-detail`); on a database or role it switches to `queries` with that name as the filter. `:` matching prefers an exact name or alias over a prefix, so `r` and `s` stay aliases of rules and sessions
 - Global single-letter keys must not fire while a text input has focus (`App.textInputFocused`)
 - Query identity: `(PID, BackendStart)` for sessions, `(PID, XactStart)` for transactions
 - SQL formatting is display-only via `formatSQL()` before `highlightSQL()`

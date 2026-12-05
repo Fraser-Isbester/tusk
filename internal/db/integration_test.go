@@ -49,6 +49,23 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 	locks := func() ([]db.Lock, error) { return database.GetLocks(ctx) }
 	transactions := func() ([]db.Transaction, error) { return database.GetTransactions(ctx) }
 
+	// asRole opens a pool whose sessions run as role (SET ROLE at startup), so
+	// privilege-dependent catalog output can be checked as an unprivileged user.
+	asRole := func(role string) *db.DB {
+		GinkgoHelper()
+		d, err := db.New(tmp.DSN + "&options=-c%20role%3D" + role)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(d.Close)
+		return d
+	}
+
+	preloadsPgss := func() bool {
+		GinkgoHelper()
+		var preload string
+		Expect(database.Pool().QueryRow(ctx, "SELECT current_setting('shared_preload_libraries')").Scan(&preload)).To(Succeed())
+		return slices.Contains(strings.Split(strings.ReplaceAll(preload, " ", ""), ","), "pg_stat_statements")
+	}
+
 	queryFor := func(pid int) db.Query {
 		GinkgoHelper()
 		qs, err := database.GetActiveQueries(ctx)
@@ -372,6 +389,28 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 		})
 	})
 
+	Describe("GetDatabases for a role that cannot connect to every database", func() {
+		It("reports an unmeasurable size as -1 instead of failing the list", func() {
+			setup, _ := client("tusk_test_setup")
+			role := pgtest.UniqueName("tusk_dbrole")
+			locked := pgtest.UniqueName("tusk_locked")
+			exec(setup, "CREATE ROLE "+role+" NOLOGIN")
+			exec(setup, "CREATE DATABASE "+locked+" TEMPLATE template0")
+			exec(setup, "REVOKE CONNECT ON DATABASE "+locked+" FROM PUBLIC")
+			DeferCleanup(func() {
+				_, _ = setup.Exec(context.Background(), "DROP DATABASE IF EXISTS "+locked+" WITH (FORCE)")
+				_, _ = setup.Exec(context.Background(), "DROP ROLE IF EXISTS "+role)
+			})
+
+			dbs, err := asRole(role).GetDatabases(ctx)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(dbs).To(ContainElement(And(HaveField("Name", locked), HaveField("Size", int64(-1)))))
+			Expect(dbs).To(ContainElement(And(HaveField("Name", tmp.Name), HaveField("Size", BeNumerically(">", 0)))))
+			Expect(dbs[len(dbs)-1].Name).To(Equal(locked), "unmeasured databases sort last")
+		})
+	})
+
 	Describe("GetRoles", func() {
 		It("maps role attributes and sorts by name", func() {
 			role := pgtest.UniqueName("tusk_role")
@@ -513,8 +552,128 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 				HaveField("Query", ContainSubstring("slow_marker")),
 				HaveField("Calls", BeNumerically(">=", 3)),
 				HaveField("QueryID", Not(BeZero())),
-				HaveField("HitRatio", And(BeNumerically(">=", 0), BeNumerically("<=", 1))),
+				HaveField("HitRatio()", And(BeNumerically(">=", 0), BeNumerically("<=", 1))),
 			)))
+		})
+	})
+
+	Describe("GetSlowQueries details", func() {
+		BeforeEach(func() {
+			if !preloadsPgss() {
+				Skip("server not started with shared_preload_libraries=pg_stat_statements")
+			}
+			setup, _ := client("tusk_test_setup")
+			exec(setup, `CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+				CREATE TABLE IF NOT EXISTS slow_detail (id int PRIMARY KEY, pad text);
+				INSERT INTO slow_detail SELECT g, repeat('x', 100) FROM generate_series(1, 200) g ON CONFLICT DO NOTHING`)
+			DeferCleanup(func() {
+				_, _ = setup.Exec(context.Background(), "DROP EXTENSION IF EXISTS pg_stat_statements; DROP TABLE IF EXISTS slow_detail")
+			})
+		})
+
+		It("returns the full normalized text, not a 200 character prefix, with block counters", func() {
+			c, _ := client(pgtest.UniqueName("slowfull"))
+			// A statement far longer than 200 characters, made slow enough to rank.
+			cols := strings.Repeat("id + 1 AS c, ", 40) // 40 aliases: ~520 characters
+			for range 3 {
+				exec(c, "SELECT "+cols+"pg_sleep(0.5) FROM slow_detail WHERE id = 1")
+			}
+
+			var got db.SlowQuery
+			Eventually(func() bool {
+				qs, err := database.GetSlowQueries(ctx)
+				Expect(err).NotTo(HaveOccurred())
+				for _, q := range qs {
+					if q.Database == tmp.Name && strings.Contains(q.Query, "FROM slow_detail WHERE id = $") && strings.HasPrefix(q.Query, "SELECT id + $") {
+						got = q
+						return true
+					}
+				}
+				return false
+			}).WithTimeout(10 * time.Second).WithPolling(250 * time.Millisecond).Should(BeTrue())
+
+			Expect(len(got.Query)).To(BeNumerically(">", 400))
+			Expect(got.Database).To(Equal(tmp.Name))
+			Expect(got.User).NotTo(BeEmpty())
+			Expect(got.Calls).To(BeNumerically(">=", 3))
+			Expect(got.TotalTime).To(BeNumerically(">=", 1400))
+			Expect(got.MeanTime).To(BeNumerically("~", got.TotalTime/float64(got.Calls), 1))
+			Expect(got.SharedBlksHit + got.SharedBlksRead).To(BeNumerically(">", 0))
+			Expect(got.Restricted()).To(BeFalse())
+		})
+
+		It("shows other users' statements as insufficient privilege without failing", func() {
+			setup, _ := client("tusk_test_setup")
+			role := pgtest.UniqueName("tusk_pgss")
+			exec(setup, "CREATE ROLE "+role+" NOLOGIN")
+			DeferCleanup(func() { _, _ = setup.Exec(context.Background(), "DROP ROLE IF EXISTS "+role) })
+
+			c, _ := client(pgtest.UniqueName("slowpriv"))
+			for range 3 {
+				exec(c, "SELECT pg_sleep(0.5) FROM slow_detail WHERE id = 2")
+			}
+
+			// Unprivileged role: the rows exist, the text and maybe the query id are hidden.
+			restricted := asRole(role)
+			Eventually(func() ([]db.SlowQuery, error) { return restricted.GetSlowQueries(ctx) }).
+				WithTimeout(10 * time.Second).WithPolling(250 * time.Millisecond).
+				Should(ContainElement(And(
+					HaveField("Query", db.InsufficientPrivilegeText),
+					HaveField("Database", tmp.Name),
+					HaveField("Calls", BeNumerically(">=", 3)),
+				)))
+			// pg_stat_statements records a statement under GetUserId(), the
+			// effective role (SET ROLE included), and shows its text only to that
+			// role, to superusers and to pg_read_all_stats members. So the role's
+			// own statements, tusk's own monitoring queries among them, are
+			// legitimately readable; whether they rank in the top 50 depends on
+			// how much else the server has run (a fresh PG14 does, a busy PG16
+			// does not). Everything recorded under another role must be hidden.
+			qs, err := restricted.GetSlowQueries(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			for _, q := range qs {
+				if q.User != role {
+					Expect(q.Restricted()).To(BeTrue(), "text of another user (%s) leaks: %q", q.User, q.Query)
+				}
+			}
+
+			// Granted pg_read_all_stats, the same role sees the text.
+			exec(setup, "GRANT pg_read_all_stats TO "+role)
+			Eventually(func() ([]db.SlowQuery, error) { return asRole(role).GetSlowQueries(ctx) }).
+				WithTimeout(10 * time.Second).WithPolling(250 * time.Millisecond).
+				Should(ContainElement(HaveField("Query", ContainSubstring("slow_detail WHERE id = $"))))
+		})
+
+		It("falls back to total_time/mean_time for an extension older than 1.8 (SQLSTATE 42703)", func() {
+			setup, _ := client("tusk_test_setup")
+			_, err := setup.Exec(ctx, "DROP EXTENSION pg_stat_statements")
+			Expect(err).NotTo(HaveOccurred())
+			if _, err := setup.Exec(ctx, "CREATE EXTENSION pg_stat_statements VERSION '1.7'"); err != nil {
+				var pgErr *pgconn.PgError
+				Expect(errors.As(err, &pgErr)).To(BeTrue())
+				Skip("this server's pg_stat_statements has no 1.7 install path (SQLSTATE " + pgErr.Code + ")")
+			}
+
+			// Newer servers may install the old SQL but no longer ship the C
+			// entry point behind it; that is not what this spec is about.
+			if _, err := setup.Exec(ctx, "SELECT 1 FROM pg_stat_statements LIMIT 1"); err != nil {
+				var pgErr *pgconn.PgError
+				if errors.As(err, &pgErr) && pgErr.Code != "42703" {
+					Skip("this server cannot run the 1.7 pg_stat_statements view (SQLSTATE " + pgErr.Code + ")")
+				}
+			}
+
+			c, _ := client(pgtest.UniqueName("slowold"))
+			for range 3 {
+				exec(c, "SELECT pg_sleep(0.5) FROM slow_detail WHERE id = 3")
+			}
+
+			Eventually(func() ([]db.SlowQuery, error) { return database.GetSlowQueries(ctx) }).
+				WithTimeout(10 * time.Second).WithPolling(250 * time.Millisecond).
+				Should(ContainElement(And(
+					HaveField("Query", ContainSubstring("slow_detail WHERE id = $")),
+					HaveField("TotalTime", BeNumerically(">=", 1400)),
+				)))
 		})
 	})
 

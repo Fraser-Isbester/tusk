@@ -1,6 +1,9 @@
 package tui
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Command represents a colon-command with a canonical name, aliases, and the
 // view it maps to.
@@ -21,11 +24,14 @@ func NewCommandRegistry() *CommandRegistry {
 		commands: []Command{
 			{Name: "queries", Aliases: []string{"query", "q"}, ViewName: "queries"},
 			{Name: "transactions", Aliases: []string{"txn", "tx"}, ViewName: "transactions"},
-			{Name: "sessions", Aliases: []string{"session", "conn", "conns"}, ViewName: "sessions"},
+			{Name: "sessions", Aliases: []string{"s", "session", "conn", "conns"}, ViewName: "sessions"},
 			{Name: "tables", Aliases: []string{"table", "tbl"}, ViewName: "tables"},
 			{Name: "locks", Aliases: []string{"lock"}, ViewName: "locks"},
 			{Name: "indexes", Aliases: []string{"idx", "index"}, ViewName: "indexes"},
-			{Name: "rules", Aliases: []string{"rule"}, ViewName: "rules"},
+			{Name: "slow", Aliases: []string{"slowqueries", "slowquery", "statements", "stmts", "pgss"}, ViewName: "slow"},
+			{Name: "databases", Aliases: []string{"database", "db", "dbs"}, ViewName: "databases"},
+			{Name: "roles", Aliases: []string{"role"}, ViewName: "roles"},
+			{Name: "rules", Aliases: []string{"r", "rule"}, ViewName: "rules"},
 			{Name: "violations", Aliases: []string{"violation", "v"}, ViewName: "violations"},
 		},
 	}
@@ -45,6 +51,15 @@ func (r *CommandRegistry) Match(input string) (string, bool) {
 	input = strings.TrimSpace(strings.ToLower(input))
 	if input == "" {
 		return "", false
+	}
+
+	// An exact name or alias always wins, so a single letter that was once a
+	// unique prefix (:r, :s) keeps meaning what it did as views are added.
+	for i := range r.commands {
+		cmd := &r.commands[i]
+		if strings.EqualFold(cmd.Name, input) || slices.ContainsFunc(cmd.Aliases, func(a string) bool { return strings.EqualFold(a, input) }) {
+			return cmd.ViewName, true
+		}
 	}
 
 	var matched *Command
