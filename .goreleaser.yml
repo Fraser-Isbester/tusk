@@ -9,6 +9,7 @@ builds:
     goos:
       - linux
       - darwin
+      - windows
     goarch:
       - amd64
       - arm64
@@ -25,6 +26,7 @@ builds:
     goos:
       - linux
       - darwin
+      - windows
     goarch:
       - amd64
       - arm64
@@ -37,7 +39,55 @@ builds:
 archives:
   - formats:
       - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+nfpms:
+  - id: packages
+    package_name: tusk
+    ids: [tusk, tuskd]
+    vendor: Fraser Isbester
+    homepage: https://github.com/Fraser-Isbester/tusk
+    maintainer: Fraser Isbester <noreply@github.com>
+    description: k9s-style terminal UI and rules daemon for PostgreSQL monitoring
+    license: MIT
+    formats:
+      - deb
+      - rpm
+    bindir: /usr/bin
+    file_name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    contents:
+      - src: packaging/tuskd.service
+        dst: /usr/lib/systemd/system/tuskd.service
+        file_info:
+          mode: 0644
+      - src: LICENSE
+        dst: /usr/share/doc/tusk/LICENSE
+      - src: README.md
+        dst: /usr/share/doc/tusk/README.md
+    scripts:
+      preinstall: packaging/preinstall.sh
+
+# Homebrew cask (GoReleaser deprecated `brews` for prebuilt binaries). Uploads
+# to the tap only when HOMEBREW_TAP_TOKEN is set and the tag is not a
+# prerelease; otherwise the cask is only written to dist/.
+homebrew_casks:
+  - name: tusk
+    ids: [default]
+    binaries: [tusk, tuskd]
+    homepage: https://github.com/Fraser-Isbester/tusk
+    description: k9s-style terminal UI for PostgreSQL monitoring
+    skip_upload: '{{ if and (index .Env "HOMEBREW_TAP_TOKEN") (not .IsPrerelease) }}false{{ else }}true{{ end }}'
+    repository:
+      owner: fraser-isbester
+      name: homebrew-tap
+      token: '{{ index .Env "HOMEBREW_TAP_TOKEN" }}'
 
 checksum:
   name_template: checksums.txt
