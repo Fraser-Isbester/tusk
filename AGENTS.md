@@ -24,7 +24,7 @@ scripts/                   Load testing and seed data
 - `db.Query` — active query with duration, wait events, SQLcommenter tags, BlockedBy, QueryID, QueryStart
 - `db.Transaction` — active transaction with XactStart, XactDuration, QueryDuration, LockCount
 - `snapshot.Snapshot` — one tick's queries, transactions and locks plus per-resource errors (a failed resource has a nil slice and a non-nil error; never treat it as empty). `rules.Snapshot` is an alias
-- `snapshot.Poller` — the single owner of activity polling: `Subscribe()` (latest-wins, buffered 1), `Latest()`, `Refresh()`, `SetPaused()`, `SetInterval()`
+- `snapshot.Poller` — the single owner of activity polling: `Subscribe()` (latest-wins, buffered 1), `Latest()`, `Refresh()`, `SetPaused()`, `SetInterval()`; `Run` closes subscriber channels on exit; each resource fetch has its own timeout (`WithFetchTimeout`, default 5s)
 - `rules.Violation` — rule violation with timestamped event log (detected → action → cooldown → closed)
 - `rules.Engine` — evaluates CEL rules against snapshots every 2s, manages violation store
 
@@ -37,6 +37,7 @@ scripts/                   Load testing and seed data
 - All table views save/restore selection across refresh cycles
 - `Stop()` methods guard against double-close with `v.done = nil` after close
 - Views and detail views never fetch queries/transactions/locks themselves: subscribe to the `snapshot.Poller` in `Start()` (unsubscribe in `Stop()`), or read `Latest()`. Snapshot slices are shared, so copy before sorting or mutating. Call `poller.Refresh()` after a cancel/terminate
+- Detail views return a `*views.DetailView`; `App.showDetail` records its `Stop`, which runs on Esc, page replacement, and when jumping to another top-level view
 - Query history recording (`App`) and rules evaluation (`App`, `tuskd`) happen once per snapshot, not in views
 - Query identity: `(PID, BackendStart)` for sessions, `(PID, XactStart)` for transactions
 - SQL formatting is display-only via `formatSQL()` before `highlightSQL()`
