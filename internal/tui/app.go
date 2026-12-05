@@ -588,14 +588,11 @@ func (a *App) evaluateRules() {
 		return
 	}
 	ctx := context.Background()
-	queries, _ := a.db.GetActiveQueries(ctx)
-	txns, _ := a.db.GetTransactions(ctx)
-	locks, _ := a.db.GetLocks(ctx)
-	a.engine.Evaluate(ctx, rules.Snapshot{
-		Queries:      queries,
-		Transactions: txns,
-		Locks:        locks,
-	})
+	var snap rules.Snapshot
+	snap.Queries, snap.QueriesErr = a.db.GetActiveQueries(ctx)
+	snap.Transactions, snap.TransactionsErr = a.db.GetTransactions(ctx)
+	snap.Locks, snap.LocksErr = a.db.GetLocks(ctx)
+	a.engine.Evaluate(ctx, snap)
 }
 
 func (a *App) fetchServerInfo() {

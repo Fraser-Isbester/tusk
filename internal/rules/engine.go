@@ -17,11 +17,15 @@ import (
 // statement_timeout.
 const actionTimeout = 5 * time.Second
 
-// Snapshot holds the data fetched in one polling tick.
+// Snapshot holds the data fetched in one polling tick. A resource whose fetch
+// failed has a non-nil error and a nil slice: that is "unknown", not "empty",
+// so its rules are not evaluated and its violations are not closed.
 type Snapshot struct {
 	Queries      []db.Query
 	Transactions []db.Transaction
 	Locks        []db.Lock
+
+	QueriesErr, TransactionsErr, LocksErr error
 }
 
 // Engine evaluates rules against snapshots and manages violation history.
@@ -124,6 +128,9 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 
 		switch rule.Resource {
 		case ResourceQuery:
+			if snap.QueriesErr != nil {
+				continue
+			}
 			for _, q := range snap.Queries {
 				activation := queryActivation(q)
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
@@ -134,6 +141,9 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 				}
 			}
 		case ResourceTransaction:
+			if snap.TransactionsErr != nil {
+				continue
+			}
 			for _, t := range snap.Transactions {
 				activation := transactionActivation(t)
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
@@ -144,6 +154,9 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 				}
 			}
 		case ResourceLock:
+			if snap.LocksErr != nil {
+				continue
+			}
 			for _, l := range snap.Locks {
 				activation := lockActivation(l)
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
@@ -158,8 +171,6 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 
 	e.flush(ctx, pending)
 
-	// Every fetch is valid here; a caller whose fetch failed would leave that
-	// resource's map nil so its violations are not closed on missing data.
 	live := liveSet(snap)
 	e.violations.MarkActive(live)
 	e.violations.Prune()
@@ -188,6 +199,12 @@ func (e *Engine) recordViolation(ctx context.Context, pending *[]pendingAction, 
 
 	if !shouldAct {
 		// In cooldown — no action events to append
+		return
+	}
+	if ctx.Err() != nil {
+		// Shutting down: don't start an action. (One already in flight is
+		// allowed to finish, see execute.)
+		e.skip(vid, "action skipped: shutting down")
 		return
 	}
 
@@ -267,6 +284,12 @@ func (e *Engine) flush(ctx context.Context, pending []pendingAction) {
 	inWindow := e.window.count(now)
 	var overTick, overMinute int
 	for _, p := range pending {
+		if ctx.Err() != nil {
+			// Shutting down: nothing further starts, and the cooldown stays free.
+			e.violations.ReleaseCooldown(p.vid)
+			e.skip(p.vid, "action skipped: shutting down")
+			continue
+		}
 		var g *block
 		switch {
 		case e.safety.MaxActionsPerTick > 0 && sent >= e.safety.MaxActionsPerTick:
@@ -352,6 +375,9 @@ func (e *Engine) ManualAction(id uint64) string {
 	if rule == nil {
 		return e.skip(id, fmt.Sprintf("manual action skipped: rule %q no longer exists", v.RuleName))
 	}
+	if !v.Active {
+		return e.skip(id, "manual action skipped: violation closed; target no longer matches")
+	}
 	if rule.Action.Name() != v.ActionName {
 		return e.skip(id, fmt.Sprintf("manual action skipped: rule %q now runs %q, but this violation recorded %q",
 			v.RuleName, rule.Action.Name(), v.ActionName))
@@ -417,19 +443,25 @@ func (e *Engine) RuleCount() int {
 
 // liveSet builds the per-resource liveness sets from a snapshot.
 func liveSet(snap Snapshot) LiveSet {
-	live := LiveSet{
-		Queries:      make(map[db.TargetKey]bool, len(snap.Queries)),
-		Transactions: make(map[db.TargetKey]bool, len(snap.Transactions)),
-		Locks:        make(map[db.TargetKey]bool, len(snap.Locks)),
+	// A resource whose fetch failed keeps a nil map: its liveness is unknown.
+	var live LiveSet
+	if snap.QueriesErr == nil {
+		live.Queries = make(map[db.TargetKey]bool, len(snap.Queries))
+		for _, q := range snap.Queries {
+			live.Queries[db.QueryTarget(q.ID(), q.QueryStart).Key()] = true
+		}
 	}
-	for _, q := range snap.Queries {
-		live.Queries[db.QueryTarget(q.ID(), q.QueryStart).Key()] = true
+	if snap.TransactionsErr == nil {
+		live.Transactions = make(map[db.TargetKey]bool, len(snap.Transactions))
+		for _, t := range snap.Transactions {
+			live.Transactions[db.TransactionTarget(t.ID(), t.XactStart).Key()] = true
+		}
 	}
-	for _, t := range snap.Transactions {
-		live.Transactions[db.TransactionTarget(t.ID(), t.XactStart).Key()] = true
-	}
-	for _, l := range snap.Locks {
-		live.Locks[db.BackendTarget(l.BlockedID()).Key()] = true
+	if snap.LocksErr == nil {
+		live.Locks = make(map[db.TargetKey]bool, len(snap.Locks))
+		for _, l := range snap.Locks {
+			live.Locks[db.BackendTarget(l.BlockedID()).Key()] = true
+		}
 	}
 	return live
 }

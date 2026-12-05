@@ -2,6 +2,7 @@ package rules_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -164,6 +165,37 @@ var _ = Describe("Engine lifecycle", func() {
 		Expect(v.LastEvent().Kind).To(Equal(rules.EventClosed))
 	})
 
+	It("neither closes violations nor re-fires actions when a resource's fetch failed for a tick", func() {
+		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
+			Name: "r", Resource: "query", When: "true", Action: "log", Cooldown: "1h",
+		}, false)})
+		good := rules.Snapshot{Queries: []db.Query{activeQuery(1)}}
+		engine.Evaluate(ctx, good)
+		// The queries fetch failed: nil slice, non-nil error.
+		engine.Evaluate(ctx, rules.Snapshot{QueriesErr: errors.New("connection reset")})
+		engine.Evaluate(ctx, good)
+
+		v := single()
+		Expect(v.Active).To(BeTrue())
+		Expect(eventKinds(v)).To(Equal([]rules.EventKind{
+			rules.EventDetected, rules.EventAction, rules.EventCooldown, rules.EventSent,
+		}))
+	})
+
+	It("does not re-fire a cooling-down action when a closed violation is re-recorded", func() {
+		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
+			Name: "r", Resource: "query", When: "true", Action: "log", Cooldown: "1h",
+		}, false)})
+		good := rules.Snapshot{Queries: []db.Query{activeQuery(1)}}
+		engine.Evaluate(ctx, good)
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{}}) // a real (successful) empty tick closes it
+		engine.Evaluate(ctx, good)
+
+		vs := engine.RecentViolations()
+		Expect(vs).To(HaveLen(2))
+		Expect(eventKinds(vs[0])).NotTo(ContainElement(rules.EventSent)) // still cooling down
+	})
+
 	It("opens a new violation when a PID re-matches after its previous one closed", func() {
 		// MarkActive used to recompute Active for every stored violation, closed
 		// ones included, so a closed violation was silently resurrected (no
@@ -296,8 +328,9 @@ var _ = Describe("Engine lifecycle", func() {
 			txn := func(x time.Time) db.Transaction {
 				return db.Transaction{ResourceBase: db.ResourceBase{PID: 4, BackendStart: t0}, XactStart: x}
 			}
-			engine.Evaluate(ctx, rules.Snapshot{Transactions: []db.Transaction{txn(t0.Add(time.Second))}})
-			engine.Evaluate(ctx, rules.Snapshot{Transactions: []db.Transaction{txn(t0.Add(time.Minute))}})
+			// Both transactions are live, so both violations are open.
+			both := []db.Transaction{txn(t0.Add(time.Second)), txn(t0.Add(time.Minute))}
+			engine.Evaluate(ctx, rules.Snapshot{Transactions: both})
 			vs := engine.RecentViolations() // newest first
 			Expect(vs).To(HaveLen(2))
 
@@ -306,6 +339,17 @@ var _ = Describe("Engine lifecycle", func() {
 			after := engine.RecentViolations()
 			Expect(eventKinds(after[1])).To(ContainElement(rules.EventSent))
 			Expect(eventKinds(after[0])).NotTo(ContainElement(rules.EventSent))
+		})
+
+		It("refuses a closed violation, and says so in the log", func() {
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(3)}})
+			id := single().ID()
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{}}) // the query is over
+
+			Expect(engine.ManualAction(id)).To(ContainSubstring("violation closed; target no longer matches"))
+			v := single()
+			Expect(v.LastEvent().Kind).To(Equal(rules.EventSkipped))
+			Expect(eventKinds(v)).NotTo(ContainElement(rules.EventSent))
 		})
 
 		It("refuses, and says so in the log, when the rule was removed", func() {

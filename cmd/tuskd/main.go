@@ -127,22 +127,19 @@ func runDaemon(ctx context.Context, engine *rules.Engine, source snapshotter, in
 // a single resource are logged and that resource is skipped for the tick — a
 // transient database blip should not crash the daemon.
 func evaluate(ctx context.Context, engine *rules.Engine, source snapshotter) {
-	queries, err := source.GetActiveQueries(ctx)
-	if err != nil {
+	var snap rules.Snapshot
+	var err error
+	if snap.Queries, err = source.GetActiveQueries(ctx); err != nil {
 		log.Printf("tuskd: fetch queries: %v", err)
+		snap.QueriesErr = err
 	}
-	txns, err := source.GetTransactions(ctx)
-	if err != nil {
+	if snap.Transactions, err = source.GetTransactions(ctx); err != nil {
 		log.Printf("tuskd: fetch transactions: %v", err)
+		snap.TransactionsErr = err
 	}
-	locks, err := source.GetLocks(ctx)
-	if err != nil {
+	if snap.Locks, err = source.GetLocks(ctx); err != nil {
 		log.Printf("tuskd: fetch locks: %v", err)
+		snap.LocksErr = err
 	}
-
-	engine.Evaluate(ctx, rules.Snapshot{
-		Queries:      queries,
-		Transactions: txns,
-		Locks:        locks,
-	})
+	engine.Evaluate(ctx, snap)
 }

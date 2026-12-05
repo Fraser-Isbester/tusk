@@ -41,6 +41,14 @@ func (a failingAction) Execute(context.Context, *db.DB, db.Target) error {
 	return a.err
 }
 
+type countingAction struct{ calls *int }
+
+func (a countingAction) Name() string { return "log" }
+func (a countingAction) Execute(context.Context, *db.DB, db.Target) error {
+	*a.calls++
+	return nil
+}
+
 var _ = Describe("Engine action outcomes", func() {
 	snap := Snapshot{Queries: []db.Query{{
 		ResourceBase: db.ResourceBase{PID: 1, State: "active"}, Duration: time.Minute,
@@ -67,6 +75,23 @@ var _ = Describe("Engine action outcomes", func() {
 		v := run(db.ErrIdentityUnknown)
 		Expect(v.LastEvent().Kind).To(Equal(EventSkipped))
 		Expect(v.LastEvent().Message).To(ContainSubstring("pg_read_all_stats"))
+	})
+
+	It("starts no action once the caller is canceled", func() {
+		calls := 0
+		built, err := BuildRules([]RuleConfig{{Name: "r", Resource: "query", When: "true", Action: "log"}}, false)
+		Expect(err).NotTo(HaveOccurred())
+		built[0].Action = countingAction{calls: &calls}
+		engine := NewEngine(built, nil, WithRetention(5*time.Minute, 100))
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		engine.Evaluate(ctx, snap)
+
+		Expect(calls).To(BeZero())
+		vs := engine.RecentViolations()
+		Expect(vs).To(HaveLen(1))
+		Expect(vs[0].LastEvent().Kind).To(Equal(EventSkipped))
 	})
 
 	It("records any other failure as an error", func() {
