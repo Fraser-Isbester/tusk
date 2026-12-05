@@ -15,6 +15,7 @@ internal/rules/            CEL rules engine, violation store, action executors
 internal/tui/              TUI application (tview), views, detail panes, navigation
 internal/tui/theme/        Color palette and styles
 internal/tui/views/        Individual view implementations (queries, transactions, etc.)
+internal/tui/refresh/      Shared pause/interval source (Refresher) and the pausable snapshot Display
 scripts/                   Load testing and seed data
 ```
 
@@ -25,6 +26,8 @@ scripts/                   Load testing and seed data
 - `db.Transaction` — active transaction with XactStart, XactDuration, QueryDuration, LockCount
 - `snapshot.Snapshot` — one tick's queries, transactions and locks plus per-resource errors (a failed resource has a nil slice and a non-nil error; never treat it as empty). `rules.Snapshot` is an alias
 - `snapshot.Poller` — the single owner of activity polling: `Subscribe()` (latest-wins, buffered 1), `Latest()`, `Refresh()`, `SetPaused()`, `SetInterval()`; `Run` closes subscriber channels on exit; each resource fetch has its own timeout (`WithFetchTimeout`, default 5s)
+- `snapshot.Feed` / `snapshot.Hub` — the `Subscribe/Latest/Refresh` interface views consume, and the latest-wins fan-out the Poller and Display share
+- `refresh.Refresher` — owns pause state, the base interval and one-shot refresh; `refresh.Display` is a `Feed` that relays the Poller but freezes while paused; `refresh/refreshtest` gives specs hand-fired timers (no sleeps)
 - `rules.Violation` — rule violation with timestamped event log (detected → action → cooldown → closed)
 - `rules.Engine` — evaluates CEL rules against snapshots every 2s, manages violation store
 
@@ -39,6 +42,9 @@ scripts/                   Load testing and seed data
 - Views and detail views never fetch queries/transactions/locks themselves: subscribe to the `snapshot.Poller` in `Start()` (unsubscribe in `Stop()`), or read `Latest()`. Snapshot slices are shared, so copy before sorting or mutating. Call `poller.Refresh()` after a cancel/terminate
 - Detail views return a `*views.DetailView`; `App.showDetail` records its `Stop`, which runs on Esc, page replacement, and when jumping to another top-level view
 - Query history recording (`App`) and rules evaluation (`App`, `tuskd`) happen once per snapshot, not in views
+- Views never build their own `time.Ticker`: polling views take a `refresh.Clock` (`clock.NewTicker(floor)`; floor 0 = every refresh interval, slow views pass their own cadence) and snapshot views read a `snapshot.Feed` (the app passes the `refresh.Display`, not the raw Poller). Pause, `r` refresh and `refresh_interval` all flow through the one `refresh.Refresher` the App owns
+- Pause freezes the display only. The rules engine and query history subscribe to the raw `snapshot.Poller` and keep running while paused; do not route enforcement through the Display
+- Global single-letter keys must not fire while a text input has focus (`App.textInputFocused`)
 - Query identity: `(PID, BackendStart)` for sessions, `(PID, XactStart)` for transactions
 - SQL formatting is display-only via `formatSQL()` before `highlightSQL()`
 
