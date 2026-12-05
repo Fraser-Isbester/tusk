@@ -90,7 +90,8 @@ type JSONSink struct {
 	lost    int       // events dropped since the last successful write
 	lastLog time.Time // last time a failure was logged
 
-	werr      error     // error of the last write or sync; nil when it succeeded
+	werr      error     // error of the last write; nil when it succeeded
+	serr      error     // error of the last fsync; cleared only by a successful fsync
 	stale     error     // set by ObserveReopen when the file could not be reopened
 	lastProbe time.Time // last time Authorize attempted a write while unhealthy
 }
@@ -215,8 +216,8 @@ func (s *JSONSink) Authorize(_ context.Context, v rules.Violation, intent rules.
 		return fmt.Errorf("%w: %w", ErrUnhealthy, s.stale)
 	}
 	now := s.now()
-	if s.werr != nil && !s.lastProbe.IsZero() && now.Sub(s.lastProbe) < s.probeEvery {
-		return fmt.Errorf("%w: %w", ErrUnhealthy, s.werr)
+	if cause := s.errLocked(); cause != nil && !s.lastProbe.IsZero() && now.Sub(s.lastProbe) < s.probeEvery {
+		return fmt.Errorf("%w: %w", ErrUnhealthy, cause)
 	}
 	if err := s.writeLocked(r, true); err != nil {
 		s.lastProbe = now // a failed attempt starts the wait for the next probe
@@ -237,7 +238,10 @@ func (s *JSONSink) errLocked() error {
 	if s.stale != nil {
 		return s.stale
 	}
-	return s.werr
+	if s.werr != nil {
+		return s.werr
+	}
+	return s.serr
 }
 
 // ObserveReopen reports the outcome of reopening the underlying file (e.g. on
@@ -251,7 +255,7 @@ func (s *JSONSink) ObserveReopen(err error) {
 	if err != nil {
 		s.stale = fmt.Errorf("reopening audit file: %w", err)
 	} else {
-		s.stale, s.werr = nil, nil
+		s.stale, s.werr, s.serr = nil, nil, nil
 		s.lastProbe = time.Time{}
 	}
 	s.transitionLocked(before)
@@ -288,15 +292,18 @@ func (s *JSONSink) writeLocked(r Record, doSync bool) error {
 		s.lost = 0
 		s.lastLog = time.Time{}
 	}
+	s.werr = nil
 	if doSync && s.syncr != nil {
 		if err := s.syncr.Sync(); err != nil {
 			s.logFailure("audit: sync failed", err)
-			s.werr = err
+			s.serr = err
 			s.transitionLocked(before)
 			return err
 		}
+		// Only a successful fsync clears a failed one: plain writes only
+		// reach the page cache, which says nothing about the disk.
+		s.serr = nil
 	}
-	s.werr = nil
 	s.transitionLocked(before)
 	return nil
 }

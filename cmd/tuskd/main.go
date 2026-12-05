@@ -29,6 +29,7 @@ func main() {
 	var profileFlag string
 	var intervalFlag time.Duration
 	var auditFlag, logFormatFlag, listenFlag string
+	var auditRequiredFlag bool
 
 	rootCmd := &cobra.Command{
 		Use:   "tuskd",
@@ -39,6 +40,9 @@ func main() {
 				return fmt.Errorf("interval must be positive, got %s", intervalFlag)
 			}
 			if err := setupLogger(os.Stderr, logFormatFlag); err != nil {
+				return err
+			}
+			if err := validateAuditFlags(auditRequiredFlag, auditFlag); err != nil {
 				return err
 			}
 
@@ -87,8 +91,8 @@ func main() {
 				return fmt.Errorf("compiling rules: %w", err)
 			}
 
-			engine := rules.NewEngine(compiled, database, 5*time.Minute, 1000)
-
+			// Without --audit-required a file that cannot be opened is already
+			// fatal here; the flag adds the gate below, not a new open check.
 			auditOut, closeAudit, reopenAudit, err := openAudit(auditFlag, os.Stdout)
 			if err != nil {
 				return fmt.Errorf("opening audit log: %w", err)
@@ -99,6 +103,12 @@ func main() {
 				}
 			}()
 			tel := newTelemetry(time.Now, intervalFlag)
+			aw := wireAudit(tel, auditOut, reopenAudit, auditRequiredFlag)
+			var engineOpts []rules.Option
+			if aw.gate != nil {
+				engineOpts = append(engineOpts, rules.WithActionGate(aw.gate))
+			}
+			engine := rules.NewEngine(compiled, database, 5*time.Minute, 1000, engineOpts...)
 			tel.SetRules(engine.Rules())
 			tel.MarkConfigLoaded()
 
@@ -116,7 +126,7 @@ func main() {
 			defer dispatcher.Shutdown()
 
 			engine.SetEventSink(multiSink{
-				logSink{next: audit.NewJSONSink(tel.countAuditErrors(auditOut))},
+				logSink{next: aw.sink},
 				tel,
 				dispatcher,
 			})
@@ -152,7 +162,7 @@ func main() {
 				load:        config.Load,
 				profileFlag: profileFlag,
 				engine:      engine,
-				reopenAudit: reopenAudit,
+				reopenAudit: aw.reopen,
 				conn:        connectionOf(profile),
 				obs:         tel,
 				notifier:    dispatcher,
@@ -168,6 +178,7 @@ func main() {
 	rootCmd.Flags().DurationVarP(&intervalFlag, "interval", "i", 2*time.Second, "polling interval")
 
 	rootCmd.Flags().StringVar(&auditFlag, "audit-file", "-", "append JSON-lines audit events to this file (created 0600); '-' writes to stdout")
+	rootCmd.Flags().BoolVar(&auditRequiredFlag, "audit-required", false, "fail closed: never send a cancel or terminate unless its intent was first written and fsynced to --audit-file (requires --audit-file)")
 	rootCmd.Flags().StringVar(&listenFlag, "listen", "", "serve /metrics, /healthz and /readyz on this address, e.g. 127.0.0.1:9187 (no TLS or auth; bind to localhost or a private interface); empty disables")
 	rootCmd.Flags().StringVar(&logFormatFlag, "log-format", "text", "operational log format on stderr: text or json")
 
@@ -203,6 +214,9 @@ func (l logSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
 		slog.Warn("action failed", attrs...)
 	case rules.EventSent:
 		slog.Info("action executed", attrs...)
+	case rules.EventSkipped:
+		// The engine records one per streak of refusals, not one per tick.
+		slog.Warn("action blocked", attrs...)
 	}
 }
 

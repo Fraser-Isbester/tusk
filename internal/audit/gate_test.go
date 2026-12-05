@@ -118,6 +118,19 @@ var _ = Describe("JSONSink as an ActionGate", func() {
 		Expect(sink.Healthy()).To(HaveOccurred())
 	})
 
+	It("keeps a failed fsync against the sink until a later fsync succeeds", func() {
+		file.syncErr = errors.New("eio")
+		Expect(sink.Authorize(ctx, tx, intent(1))).To(HaveOccurred())
+
+		// Unsynced event writes reach the page cache and prove nothing.
+		sink.ViolationEvent(tx, rules.ViolationEvent{Kind: rules.EventDetected})
+		Expect(sink.Healthy()).To(MatchError(ContainSubstring("eio")))
+
+		file.syncErr = nil
+		sink.ViolationEvent(tx, rules.ViolationEvent{Kind: rules.EventSent})
+		Expect(sink.Healthy()).To(Succeed(), "a synced event write is proof enough")
+	})
+
 	It("refuses when the writer cannot fsync at all", func() {
 		w := &noSyncWriter{}
 		s := audit.NewJSONSink(w)
