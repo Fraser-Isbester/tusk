@@ -31,6 +31,8 @@ type Queries struct {
 	sortCol      string           // column name to sort by, "" for default
 	sortAsc      bool             // true=ascending, false=descending
 	notify       func(string)     // shows a one-line message; called on the UI goroutine
+	killer       *Killer
+	app          *tview.Application
 	mu           sync.Mutex
 	ticker       *time.Ticker
 	done         chan struct{}
@@ -38,6 +40,46 @@ type Queries struct {
 
 // SetNotify sets where one-line messages (such as the read-only refusal) go.
 func (v *Queries) SetNotify(f func(string)) { v.notify = f }
+
+// SetKiller sets what handles c and t. Without one they do nothing.
+func (v *Queries) SetKiller(k *Killer) { v.killer = k }
+
+// killSelected builds the request from the row selected right now and hands it
+// to the killer. It runs on the UI goroutine; the target comes from the data
+// the table is showing, not from a later lookup by PID.
+func (v *Queries) killSelected(action KillAction) {
+	if v.killer == nil {
+		return
+	}
+	q, ok := v.SelectedQuery()
+	if !ok {
+		return
+	}
+	build := CancelQueryRequest
+	if action == KillTerminate {
+		build = TerminateQueryRequest
+	}
+	req, err := build(q)
+	if err != nil {
+		if v.notify != nil {
+			v.notify(err.Error())
+		}
+		return
+	}
+	v.killer.Request(req, func(KillOutcome) { v.refreshSoon() })
+}
+
+// refreshSoon reloads and redraws off the UI goroutine.
+func (v *Queries) refreshSoon() {
+	app := v.app
+	if app == nil {
+		return
+	}
+	go func() {
+		v.refresh()
+		app.QueueUpdateDraw(func() { v.render() })
+	}()
+}
 
 // NewQueriesView creates a new Queries view.
 func NewQueriesView(database *db.DB) *Queries {
@@ -79,28 +121,13 @@ func NewQueriesView(database *db.DB) *Queries {
 		}
 
 		// Action keys
-		row, _ := v.table.GetSelection()
-		if row >= 1 {
-			pid := v.pidAtRow(row)
-			if pid != 0 {
-				ctx := context.Background()
-				if r := event.Rune(); (r == 'c' || r == 't') && v.db.ReadOnly() {
-					if v.notify != nil {
-						v.notify(ReadOnlyMessage)
-					}
-					return nil
-				}
-				switch event.Rune() {
-				case 'c':
-					_ = v.db.CancelQuery(ctx, pid)
-					v.refresh()
-					return nil
-				case 't':
-					_ = v.db.TerminateBackend(ctx, pid)
-					v.refresh()
-					return nil
-				}
-			}
+		switch event.Rune() {
+		case 'c':
+			v.killSelected(KillCancel)
+			return nil
+		case 't':
+			v.killSelected(KillTerminate)
+			return nil
 		}
 		return event
 	})
@@ -126,6 +153,7 @@ func (v *Queries) ItemCount() int {
 
 // Start begins the background refresh loop.
 func (v *Queries) Start(app *tview.Application) {
+	v.app = app
 	v.done = make(chan struct{})
 	v.ticker = time.NewTicker(2 * time.Second)
 	go func() {
@@ -254,8 +282,6 @@ func (v *Queries) render() {
 		if v.userFilter != "" && q.User != v.userFilter {
 			continue
 		}
-		v.visibleData = append(v.visibleData, q)
-
 		pid := fmt.Sprintf("%d", q.PID)
 		wait := q.WaitEventType
 		if q.WaitEvent != "" {
@@ -279,6 +305,10 @@ func (v *Queries) render() {
 				continue
 			}
 		}
+
+		// Only rows that are drawn count, so row N of the table is
+		// visibleData[N-1] whatever the filter hides.
+		v.visibleData = append(v.visibleData, q)
 
 		qhash := ""
 		if q.QueryID != 0 {
@@ -448,16 +478,4 @@ func (v *Queries) SetQueryHistory(h *db.QueryHistory) {
 // SetEngine sets the rules engine for violation indicators.
 func (v *Queries) SetEngine(e *rules.Engine) {
 	v.engine = e
-}
-
-func (v *Queries) pidAtRow(row int) int {
-	cell := v.table.GetCell(row, 0)
-	if cell == nil {
-		return 0
-	}
-	var pid int
-	if _, err := fmt.Sscanf(cell.Text, "%d", &pid); err != nil {
-		return 0
-	}
-	return pid
 }

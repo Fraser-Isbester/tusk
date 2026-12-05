@@ -19,8 +19,11 @@ type Locks struct {
 	table      *tview.Table
 	db         *db.DB
 	data       []db.Lock
+	visible    []db.Lock // the rows drawn, in order, after filtering
 	filterText string
 	notify     func(string) // shows a one-line message; called on the UI goroutine
+	killer     *Killer
+	app        *tview.Application
 	mu         sync.Mutex
 	ticker     *time.Ticker
 	done       chan struct{}
@@ -28,6 +31,9 @@ type Locks struct {
 
 // SetNotify sets where one-line messages (such as the read-only refusal) go.
 func (v *Locks) SetNotify(f func(string)) { v.notify = f }
+
+// SetKiller sets what handles t. Without one it does nothing.
+func (v *Locks) SetKiller(k *Killer) { v.killer = k }
 
 // NewLocksView creates a new Locks view.
 func NewLocksView(database *db.DB) *Locks {
@@ -39,12 +45,6 @@ func NewLocksView(database *db.DB) *Locks {
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
 	v.table.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if event.Rune() == 't' {
-			if v.db.ReadOnly() {
-				if v.notify != nil {
-					v.notify(ReadOnlyMessage)
-				}
-				return nil
-			}
 			v.terminateBlocker()
 			return nil
 		}
@@ -61,6 +61,7 @@ func (v *Locks) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v
 
 // Start begins the periodic refresh loop.
 func (v *Locks) Start(app *tview.Application) {
+	v.app = app
 	v.done = make(chan struct{})
 	v.ticker = time.NewTicker(2 * time.Second)
 	go func() {
@@ -95,10 +96,10 @@ func (v *Locks) SelectedLock() (db.Lock, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	idx := row - 1
-	if idx < 0 || idx >= len(v.data) {
+	if idx < 0 || idx >= len(v.visible) {
 		return db.Lock{}, false
 	}
-	return v.data[idx], true
+	return v.visible[idx], true
 }
 
 // SetFilter sets the filter text for searching across all columns.
@@ -138,6 +139,7 @@ func (v *Locks) render() {
 		v.table.SetCell(0, col, cell)
 	}
 
+	v.visible = v.visible[:0]
 	row := 1
 	for _, l := range v.data {
 		blockedPid := fmt.Sprintf("%d", l.BlockedPID)
@@ -158,6 +160,7 @@ func (v *Locks) render() {
 			}
 		}
 
+		v.visible = append(v.visible, l)
 		values := []string{
 			blockedPid,
 			blockerPid,
@@ -181,21 +184,35 @@ func (v *Locks) render() {
 	}
 }
 
+// terminateBlocker terminates the blocking session of the lock row selected
+// right now. It runs on the UI goroutine and builds the target from the data
+// the table is showing.
 func (v *Locks) terminateBlocker() {
-	row, _ := v.table.GetSelection()
-	if row < 1 || row >= v.table.GetRowCount() {
+	if v.killer == nil {
 		return
 	}
-	blockerCell := v.table.GetCell(row, 1)
-	if blockerCell == nil {
+	l, ok := v.SelectedLock()
+	if !ok {
 		return
 	}
-	var pid int
-	if _, err := fmt.Sscanf(blockerCell.Text, "%d", &pid); err != nil {
+	req, err := TerminateBlockerRequest(l)
+	if err != nil {
+		if v.notify != nil {
+			v.notify(err.Error())
+		}
+		return
+	}
+	v.killer.Request(req, func(KillOutcome) { v.refreshSoon() })
+}
+
+// refreshSoon reloads and redraws off the UI goroutine.
+func (v *Locks) refreshSoon() {
+	app := v.app
+	if app == nil {
 		return
 	}
 	go func() {
-		ctx := context.Background()
-		_ = v.db.TerminateBackend(ctx, pid)
+		v.refresh()
+		app.QueueUpdateDraw(func() { v.render() })
 	}()
 }

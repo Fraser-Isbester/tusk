@@ -69,6 +69,14 @@ type App struct {
 
 	engine *rules.Engine
 
+	// Cancel and terminate. killer is nil without a database.
+	safety       rules.Safety
+	confirmKills bool
+	guards       *rules.Guards
+	killer       *views.Killer
+	modalOpen    bool            // a kill confirmation is on screen
+	modalFocus   tview.Primitive // what had focus before it opened
+
 	// statusText is the status bar without a flash message; flash is the
 	// transient message while one is shown. UI goroutine only.
 	statusText string
@@ -83,7 +91,19 @@ type App struct {
 	filterText   string
 }
 
-func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, connUser string, readonly bool, engine *rules.Engine) *App {
+// Option configures an App.
+type Option func(*App)
+
+// WithSafety sets the protect: limits that cancel and terminate must pass. It
+// should be the profile's, the same the engine runs with. The default is
+// rules.DefaultSafety.
+func WithSafety(s rules.Safety) Option { return func(a *App) { a.safety = s } }
+
+// WithConfirmKills sets whether cancel and terminate ask first. The default is
+// true; false is the profile's confirm_kills: false.
+func WithConfirmKills(confirm bool) Option { return func(a *App) { a.confirmKills = confirm } }
+
+func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, connUser string, readonly bool, engine *rules.Engine, opts ...Option) *App {
 	a := &App{
 		app:          tview.NewApplication(),
 		db:           database,
@@ -96,7 +116,13 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		viewMap:      make(map[string]View),
 		registry:     NewCommandRegistry(),
 		queryHistory: db.NewQueryHistory(50),
+		safety:       rules.DefaultSafety(),
+		confirmKills: true,
 	}
+	for _, o := range opts {
+		o(a)
+	}
+	a.setupKiller()
 
 	a.buildLayout()
 	a.registerViews()
@@ -107,6 +133,45 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 
 	return a
 }
+
+// setupKiller builds the guards and the Killer every view shares. With an
+// engine the guards are its own, so manual actions and kills from the views
+// are refused by the same code with the same cached role list.
+func (a *App) setupKiller() {
+	if a.db == nil {
+		return
+	}
+	a.guards = rules.NewGuards(a.safety, a.db)
+	if a.engine != nil {
+		a.guards = a.engine.Guards()
+	}
+	a.killer = views.NewKiller(a.db, a.guards, a, a.confirmKills)
+}
+
+// ShowModal puts p over the current view and focuses it (views.KillHost).
+func (a *App) ShowModal(p tview.Primitive) {
+	a.modalFocus = a.app.GetFocus()
+	a.modalOpen = true
+	a.pages.AddPage("kill-confirm", p, true, true)
+	a.app.SetFocus(p)
+}
+
+// CloseModal removes the dialog and gives focus back (views.KillHost).
+func (a *App) CloseModal() {
+	a.modalOpen = false
+	a.pages.RemovePage("kill-confirm")
+	if a.modalFocus != nil {
+		a.app.SetFocus(a.modalFocus)
+		a.modalFocus = nil
+	}
+}
+
+// Flash shows msg in the status area (views.KillHost).
+func (a *App) Flash(msg string) { a.flashStatus(msg) }
+
+// Post runs f on the UI goroutine (views.KillHost). Call it from another
+// goroutine only: it queues, and queueing from the UI goroutine can deadlock.
+func (a *App) Post(f func()) { a.app.QueueUpdateDraw(f) }
 
 func (a *App) buildLayout() {
 	a.header = tview.NewTextView().
@@ -165,6 +230,7 @@ func (a *App) buildLayout() {
 func (a *App) registerViews() {
 	qv := views.NewQueriesView(a.db)
 	qv.SetNotify(a.flashStatus)
+	qv.SetKiller(a.killer)
 	qv.SetQueryHistory(a.queryHistory)
 	if a.engine != nil {
 		qv.SetEngine(a.engine)
@@ -173,6 +239,7 @@ func (a *App) registerViews() {
 
 	tv := views.NewTransactionsView(a.db)
 	tv.SetNotify(a.flashStatus)
+	tv.SetKiller(a.killer)
 	tv.SetQueryHistory(a.queryHistory)
 	if a.engine != nil {
 		tv.SetEngine(a.engine)
@@ -183,6 +250,7 @@ func (a *App) registerViews() {
 	a.viewMap["tables"] = views.NewTablesView(a.db)
 	lv := views.NewLocksView(a.db)
 	lv.SetNotify(a.flashStatus)
+	lv.SetKiller(a.killer)
 	a.viewMap["locks"] = lv
 	a.viewMap["indexes"] = views.NewIndexesView(a.db)
 	a.viewMap["rules"] = views.NewRulesView(a.engine)
@@ -218,6 +286,15 @@ func (a *App) switchView(name string) {
 
 func (a *App) setupKeys() {
 	a.app.SetInputCapture(func(evt *tcell.EventKey) *tcell.EventKey {
+		// A kill confirmation owns the keyboard: y, n, Esc, Tab and Enter mean
+		// something else everywhere below. Only Ctrl-C still quits.
+		if a.modalOpen {
+			if evt.Key() == tcell.KeyCtrlC {
+				a.app.Stop()
+				return nil
+			}
+			return evt
+		}
 		// When filter input has focus, handle Esc/Enter
 		if a.filterActive {
 			switch evt.Key() {
@@ -566,8 +643,14 @@ func (a *App) updateStatus() {
 	}
 	hints := []hint{{key: ":", label: "cmd"}, {key: "/", label: "filter"}, {key: "h", label: "help"}, {key: "p", label: "pause"}}
 	switch a.activeView {
-	case "queries", "transactions":
+	case "queries":
 		hints = append(hints, hint{"c", "cancel", a.readonly}, hint{"t", "terminate", a.readonly})
+	case "transactions":
+		hints = append(hints, hint{"t", "terminate", a.readonly})
+	case "query-detail", "violation-query-detail":
+		hints = append(hints, hint{"c", "cancel", a.readonly}, hint{"t", "terminate", a.readonly})
+	case "txn-detail", "violation-txn-detail", "lock-detail", "violation-lock-detail":
+		hints = append(hints, hint{"t", "terminate", a.readonly})
 	case "locks":
 		hints = append(hints, hint{"t", "terminate", a.readonly})
 	case "rules":
@@ -612,6 +695,7 @@ func (a *App) startServerInfoPoller() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 		a.fetchServerInfo()
+		a.refreshGuards()
 		a.evaluateRules()
 		a.app.QueueUpdateDraw(func() {
 			a.updateHeader()
@@ -619,6 +703,7 @@ func (a *App) startServerInfoPoller() {
 		})
 		for range ticker.C {
 			a.fetchServerInfo()
+			a.refreshGuards()
 			a.evaluateRules()
 			a.app.QueueUpdateDraw(func() {
 				a.updateHeader()
@@ -626,6 +711,14 @@ func (a *App) startServerInfoPoller() {
 			})
 		}
 	}()
+}
+
+// refreshGuards keeps the role list the kill guards read up to date. It queries
+// the database, so it runs on the poller's goroutine.
+func (a *App) refreshGuards() {
+	if a.guards != nil {
+		a.guards.Refresh(context.Background())
+	}
 }
 
 func (a *App) evaluateRules() {
@@ -701,7 +794,7 @@ func (a *App) wireNavigation() {
 	if qv, ok := a.viewMap["queries"].(*views.Queries); ok {
 		qv.Table().SetSelectedFunc(func(row, col int) {
 			if q, ok := qv.SelectedQuery(); ok {
-				detail := views.NewQueryDetailView(q, a.db, nil, a.app, a.engine, a.showDetail)
+				detail := views.NewQueryDetailView(q, a.db, nil, a.app, a.engine, a.killer, a.showDetail)
 				a.showDetail("query-detail", detail)
 			}
 		})
@@ -721,7 +814,7 @@ func (a *App) wireNavigation() {
 	if tv, ok := a.viewMap["transactions"].(*views.Transactions); ok {
 		tv.Table().SetSelectedFunc(func(row, col int) {
 			if t, ok := tv.SelectedTransaction(); ok {
-				detail := views.NewTransactionDetailView(t, a.db, a.queryHistory, a.app, a.engine, a.showDetail)
+				detail := views.NewTransactionDetailView(t, a.db, a.queryHistory, a.app, a.engine, a.killer, a.showDetail)
 				a.showDetail("txn-detail", detail)
 			}
 		})
@@ -731,7 +824,7 @@ func (a *App) wireNavigation() {
 	if lv, ok := a.viewMap["locks"].(*views.Locks); ok {
 		lv.Table().SetSelectedFunc(func(row, col int) {
 			if l, ok := lv.SelectedLock(); ok {
-				detail := views.NewLockDetailView(l, a.db, a.app)
+				detail := views.NewLockDetailView(l, a.killer)
 				a.showDetail("lock-detail", detail)
 			}
 		})
@@ -820,9 +913,15 @@ func (a *App) showHelp() {
 		fmt.Sprintf("    %s/%s      %sFilter rows%s", k, r, d, r),
 		fmt.Sprintf("    %sq%s      %sQuit%s", k, r, d, r),
 		"",
-		h + "  Query / Transaction Views" + r,
-		fmt.Sprintf("    %sc%s      %sCancel query%s", k, r, d, r),
-		fmt.Sprintf("    %st%s      %sTerminate backend%s", k, r, d, r),
+		h + "  Cancel / Terminate (queries, transactions, locks, details)" + r,
+		fmt.Sprintf("    %sc%s      %sCancel the selected query (session stays)%s", k, r, d, r),
+		fmt.Sprintf("    %st%s      %sTerminate the selected session (rolls back)%s", k, r, d, r),
+		fmt.Sprintf("    %sEnter%s  %sOn a violation, fire its action%s", k, r, d, r),
+		fmt.Sprintf("    %sEach asks first: %sy%s%s confirms, %sn%s%s/%sEsc%s%s dismiss.%s", d, k, r, d, k, r, d, k, r, d, r),
+		fmt.Sprintf("    %sEnter presses the focused button, which is No.%s", d, r),
+		fmt.Sprintf("    %sProtected roles and apps, non-client backends and tusk's%s", d, r),
+		fmt.Sprintf("    %sown sessions are refused. Set confirm_kills: false in a%s", d, r),
+		fmt.Sprintf("    %sprofile to skip the prompt (the guards still apply).%s", d, r),
 		"",
 		h + "  Rules View" + r,
 		fmt.Sprintf("    %sn%s      %sNew rule%s", k, r, d, r),
@@ -1099,7 +1198,7 @@ func (a *App) showViolationDetail(v rules.Violation) {
 		if queries, err := a.db.GetActiveQueries(ctx); err == nil {
 			for _, q := range queries {
 				if q.ID().Equal(v.Target.Backend) && q.QueryStart.Equal(v.Target.Start) {
-					detail := views.NewQueryDetailView(q, a.db, nil, a.app, a.engine, a.showDetail)
+					detail := views.NewQueryDetailView(q, a.db, nil, a.app, a.engine, a.killer, a.showDetail)
 					a.showDetail("violation-query-detail", detail)
 					return
 				}
@@ -1108,14 +1207,14 @@ func (a *App) showViolationDetail(v rules.Violation) {
 		if v.QuerySnap != nil {
 			q := *v.QuerySnap
 			q.State = "completed"
-			detail := views.NewQueryDetailView(q, a.db, nil, a.app, a.engine, a.showDetail)
+			detail := views.NewQueryDetailView(q, a.db, nil, a.app, a.engine, a.killer, a.showDetail)
 			a.showDetail("violation-query-detail", detail)
 		}
 	case rules.ResourceTransaction:
 		if txns, err := a.db.GetTransactions(ctx); err == nil {
 			for _, t := range txns {
 				if t.ID().Equal(v.Target.Backend) && t.XactStart.Equal(v.Target.Start) {
-					detail := views.NewTransactionDetailView(t, a.db, a.queryHistory, a.app, a.engine, a.showDetail)
+					detail := views.NewTransactionDetailView(t, a.db, a.queryHistory, a.app, a.engine, a.killer, a.showDetail)
 					a.showDetail("violation-txn-detail", detail)
 					return
 				}
@@ -1124,21 +1223,21 @@ func (a *App) showViolationDetail(v rules.Violation) {
 		if v.TransactionSnap != nil {
 			t := *v.TransactionSnap
 			t.State = "completed"
-			detail := views.NewTransactionDetailView(t, a.db, a.queryHistory, a.app, a.engine, a.showDetail)
+			detail := views.NewTransactionDetailView(t, a.db, a.queryHistory, a.app, a.engine, a.killer, a.showDetail)
 			a.showDetail("violation-txn-detail", detail)
 		}
 	case rules.ResourceLock:
 		if locks, err := a.db.GetLocks(ctx); err == nil {
 			for _, l := range locks {
 				if l.BlockedID().Equal(v.Target.Backend) {
-					detail := views.NewLockDetailView(l, a.db, a.app)
+					detail := views.NewLockDetailView(l, a.killer)
 					a.showDetail("violation-lock-detail", detail)
 					return
 				}
 			}
 		}
 		if v.LockSnap != nil {
-			detail := views.NewLockDetailView(*v.LockSnap, a.db, a.app)
+			detail := views.NewLockDetailView(*v.LockSnap, a.killer)
 			a.showDetail("violation-lock-detail", detail)
 		}
 	}
