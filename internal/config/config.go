@@ -25,14 +25,17 @@ type Config struct {
 // use omitempty so profiles written back to disk (by the setup screen) stay
 // clean and don't bake in defaults.
 type Profile struct {
-	Host            string             `yaml:"host,omitempty"`
-	Port            int                `yaml:"port,omitempty"`
-	User            string             `yaml:"user,omitempty"`
-	Password        string             `yaml:"password,omitempty"`
-	Database        string             `yaml:"database,omitempty"`
-	SSLMode         string             `yaml:"sslmode,omitempty"`
-	URL             string             `yaml:"url,omitempty"`
-	Readonly        bool               `yaml:"readonly,omitempty"`
+	Host     string `yaml:"host,omitempty"`
+	Port     int    `yaml:"port,omitempty"`
+	User     string `yaml:"user,omitempty"`
+	Password string `yaml:"password,omitempty"`
+	Database string `yaml:"database,omitempty"`
+	SSLMode  string `yaml:"sslmode,omitempty"`
+	URL      string `yaml:"url,omitempty"`
+	Readonly bool   `yaml:"readonly,omitempty"`
+	// ConfirmKills asks before every cancel and terminate from the TUI. A
+	// pointer tells an absent value (default: true) from an explicit false.
+	ConfirmKills    *bool              `yaml:"confirm_kills,omitempty"`
 	Color           string             `yaml:"color,omitempty"`
 	RefreshInterval time.Duration      `yaml:"refresh_interval,omitempty"`
 	Connect         *ConnectConfig     `yaml:"connect,omitempty"`
@@ -43,6 +46,10 @@ type Profile struct {
 	MaxActionsPerTick   *int                 `yaml:"max_actions_per_tick,omitempty"`
 	MaxActionsPerMinute *int                 `yaml:"max_actions_per_minute,omitempty"`
 }
+
+// ConfirmKillsEnabled reports whether cancel and terminate ask for
+// confirmation first. It is true unless the profile sets confirm_kills: false.
+func (p Profile) ConfirmKillsEnabled() bool { return p.ConfirmKills == nil || *p.ConfirmKills }
 
 // Safety resolves the profile's protect: block and action caps, applying
 // defaults for whatever is unset.
@@ -315,7 +322,7 @@ func SaveProfile(name string, p Profile) error {
 	}
 	// The setup screen only knows connection details; never drop the rest.
 	if existing := mapValue(profiles, name); existing != nil && existing.Kind == yaml.MappingNode {
-		for _, key := range []string{"protect", "max_actions_per_tick", "max_actions_per_minute", "readonly", "color", "refresh_interval"} {
+		for _, key := range []string{"protect", "max_actions_per_tick", "max_actions_per_minute", "readonly", "confirm_kills", "color", "refresh_interval"} {
 			if mapValue(profNode, key) == nil {
 				if n := mapValue(existing, key); n != nil {
 					setMapValue(profNode, key, n)
