@@ -13,6 +13,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/snapshot"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh"
@@ -64,6 +65,7 @@ type App struct {
 	poller       *snapshot.Poller
 	refresher    *refresh.Refresher
 	display      *refresh.Display
+	health       *health.Tracker
 	viewStack    []string
 	registry     *CommandRegistry
 
@@ -118,7 +120,9 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		opt(&o)
 	}
 	refresher := refresh.New(o.refreshInterval)
-	poller := snapshot.NewPoller(database, o.refreshInterval)
+	// Slow views fetch every 30s at the least; a report must outlive that.
+	tracker := health.NewTracker(health.WithTTL(max(health.DefaultTTL, 4*o.refreshInterval)))
+	poller := snapshot.NewPoller(database, o.refreshInterval, snapshot.WithHealth(tracker))
 	a := &App{
 		app:          tview.NewApplication(),
 		db:           database,
@@ -135,6 +139,7 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		poller:       poller,
 		refresher:    refresher,
 		display:      refresh.NewDisplay(poller, refresher),
+		health:       tracker,
 	}
 
 	if c, err := theme.ParseColor(profileColor); err != nil {
@@ -221,10 +226,16 @@ func (a *App) registerViews() {
 	}
 	a.viewMap["transactions"] = tv
 
-	a.viewMap["sessions"] = views.NewConnectionsView(a.db, a.refresher)
-	a.viewMap["tables"] = views.NewTablesView(a.db, a.refresher)
+	cv := views.NewConnectionsView(a.db, a.refresher)
+	cv.SetHealth(a.health)
+	a.viewMap["sessions"] = cv
+	tbv := views.NewTablesView(a.db, a.refresher)
+	tbv.SetHealth(a.health)
+	a.viewMap["tables"] = tbv
 	a.viewMap["locks"] = views.NewLocksView(a.db, a.display)
-	a.viewMap["indexes"] = views.NewIndexesView(a.db, a.refresher)
+	iv := views.NewIndexesView(a.db, a.refresher)
+	iv.SetHealth(a.health)
+	a.viewMap["indexes"] = iv
 	a.viewMap["rules"] = views.NewRulesView(a.engine, a.refresher)
 	a.viewMap["violations"] = views.NewViolationsView(a.engine, a.refresher)
 
@@ -586,13 +597,46 @@ func (a *App) takeColorWarning() string {
 	return w
 }
 
-// headerBadges is the top header row. Status badges (PAUSED today) live here
-// and in the status bar so they cannot be missed.
+// headerBadges is the top header row. Status badges (PAUSED, connection
+// trouble) live here and in the status bar so they cannot be missed. Unlike
+// the status bar it also spells out what is wrong and what to do about it.
 func (a *App) headerBadges() string {
+	var out string
 	if b := a.pauseBadge(); b != "" {
-		return " " + b
+		out += " " + b
 	}
-	return ""
+	st := a.health.Status()
+	if st.State != health.Healthy {
+		out += " " + a.healthBadge(st, time.Now())
+		if p, ok := st.Problem(); ok {
+			out += " [#FF5F5F]" + tview.Escape(p.Message) + "[-]"
+		}
+	}
+	return out
+}
+
+// healthBadge is the connection indicator: a quiet dot while healthy, a loud
+// badge naming the failing sources and the age of the last good data
+// otherwise. Source names are fixed strings; problem text never goes here.
+func (a *App) healthBadge(st health.Status, now time.Time) string {
+	if st.State == health.Healthy {
+		return "[#00D700]●[-] [#808080]ok[-]"
+	}
+	last := "no data yet"
+	if age, ok := st.Age(now); ok {
+		last = "last good " + formatAge(age) + " ago"
+	}
+	if st.State == health.Disconnected {
+		return fmt.Sprintf("[#FFFFFF:#D70000:b] DISCONNECTED [-:-:-] [#FF5F5F]%s[-]", last)
+	}
+	names := make([]string, 0, len(st.Failures))
+	for _, f := range st.Failures {
+		names = append(names, f.Source)
+	}
+	if len(names) > 3 {
+		names = append(names[:3], fmt.Sprintf("+%d", len(names)-3))
+	}
+	return fmt.Sprintf("[#000000:#FFD700:b] DEGRADED [-:-:-] [#FFD700]%s[-] [#808080]%s[-]", strings.Join(names, ", "), last)
 }
 
 func (a *App) cycleTab(dir int) {
@@ -698,11 +742,13 @@ func (a *App) updateStatus() {
 		pillBg, pillFg = theme.Hex(a.profileColor), theme.ContrastFg(a.profileColor)
 	}
 	pill := fmt.Sprintf("[%s:%s:b] %s [-:-:-]", pillFg, pillBg, a.activeView)
-	// Badges follow the pill; leave this slot free for further indicators.
+	// Badges follow the pill: pause state, then connection health. They
+	// compose, so a paused display over a dead connection shows both.
 	badges := ""
 	if b := a.pauseBadge(); b != "" {
 		badges = " " + b
 	}
+	badges += " " + a.healthBadge(a.health.Status(), time.Now())
 	a.status.SetText(fmt.Sprintf(" %s%s          %s", pill, badges, strings.Join(parts, " ")))
 }
 
@@ -770,17 +816,13 @@ func (a *App) evaluateRules(ctx context.Context, snap snapshot.Snapshot) {
 	engine.Evaluate(ctx, snap)
 }
 
+// fetchServerInfo reads the header's server stats. On failure the header keeps
+// its last values and the failure is reported as source "server-info".
 func (a *App) fetchServerInfo() {
-	ctx := context.Background()
-	info, err := a.db.GetServerInfo(ctx)
-	if err != nil {
-		return
-	}
-	stats, err := a.db.GetDatabaseStats(ctx)
-	if err != nil {
-		return
-	}
-	conns, err := a.db.GetConnections(ctx)
+	ctx, cancel := context.WithTimeout(context.Background(), snapshot.DefaultFetchTimeout)
+	defer cancel()
+	info, stats, conns, err := a.readServerInfo(ctx)
+	a.health.Report("server-info", err)
 	if err != nil {
 		return
 	}
@@ -824,6 +866,22 @@ func (a *App) fetchServerInfo() {
 	}
 	a.prevXactTotal = xactTotal
 	a.prevTime = now
+}
+
+func (a *App) readServerInfo(ctx context.Context) (*db.ServerInfo, *db.DatabaseStats, []db.ConnectionGroup, error) {
+	info, err := a.db.GetServerInfo(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	stats, err := a.db.GetDatabaseStats(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	conns, err := a.db.GetConnections(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return info, stats, conns, nil
 }
 
 func (a *App) wireNavigation() {
@@ -1348,7 +1406,7 @@ func (a *App) Run() error {
 		<-displayDone
 	}()
 	a.startServerInfoPoller(ctx)
-	a.startPauseClock(ctx)
+	a.startStatusClock(ctx)
 
 	if w := a.takeColorWarning(); w != "" {
 		// Queued from a goroutine: QueueUpdate blocks until the loop runs.
@@ -1359,16 +1417,21 @@ func (a *App) Run() error {
 	return a.app.Run()
 }
 
-// startPauseClock repaints the badges once a second while paused so the data
-// age keeps counting. It only redraws; it never fetches.
-func (a *App) startPauseClock(ctx context.Context) {
+// startStatusClock repaints the badges once a second while the display is
+// paused or the connection is unhealthy, so the data ages keep counting and a
+// state change shows within a second. While healthy and running nothing
+// changes, so it does not redraw. It only redraws; it never fetches.
+func (a *App) startStatusClock(ctx context.Context) {
 	go func() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
+		lastBadge := ""
 		for {
 			select {
 			case <-t.C:
-				if a.refresher.Paused() {
+				badge := a.healthBadge(a.health.Status(), time.Now())
+				if a.refresher.Paused() || badge != lastBadge {
+					lastBadge = badge
 					a.app.QueueUpdateDraw(func() {
 						a.updateStatus()
 						a.updateHeader()
