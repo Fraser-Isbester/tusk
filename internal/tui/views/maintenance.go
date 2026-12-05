@@ -371,6 +371,8 @@ func tableKey(t db.TableMaintenance) string { return "table/" + t.Schema + "." +
 
 // Panes show at most this many rows each; the rest are counted in a note.
 const (
+	// maxTableRows is how many tables the server is asked for.
+	maxTableRows    = 100
 	maxJobRows      = 6
 	maxDatabaseRows = 5
 	maxHolderRows   = 5
@@ -541,7 +543,7 @@ func (v *Maintenance) renderTables(st *db.MaintenanceStatus, now time.Time) {
 			tables = append(tables, t)
 		}
 	}
-	row, key := p.reset(&v.status, fmt.Sprintf("TABLES IN %s  by XID age, then dead tuples (top %d)", st.Database, len(st.Tables)),
+	row, key := p.reset(&v.status, fmt.Sprintf("TABLES IN %s (%d)  by XID age, then dead tuples", st.Database, len(tables)),
 		"TABLE", "DEAD", "DEAD %", "LIVE", "LAST VACUUM", "LAST ANALYZE", "XID AGE", "% FREEZE", "% WRAP")
 	switch {
 	case len(tables) == 0 && f != "":
@@ -551,6 +553,9 @@ func (v *Maintenance) renderTables(st *db.MaintenanceStatus, now time.Time) {
 	}
 	for _, t := range tables {
 		p.item(tableKey(t), tableLevel(t).color(), tableCells(t, now)...)
+	}
+	if len(st.Tables) >= maxTableRows {
+		p.note(fmt.Sprintf("Only the first %d tables are read.", maxTableRows), colorMuted)
 	}
 	p.note("DEAD % is dead / (live + dead) from statistics, not a bloat estimate. % FREEZE is XID age against autovacuum_freeze_max_age", colorMuted)
 	p.note("(autovacuum is forced at 100%); % WRAP is against the 2^31 limit, where the database stops accepting writes. Enter opens the table.", colorMuted)

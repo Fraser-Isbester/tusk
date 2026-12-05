@@ -259,7 +259,8 @@ LIMIT 100
 
 // backend_xid (a transaction that has written) and backend_xmin (the oldest
 // snapshot it uses) both hold the horizon back. Walsenders report a standby's
-// feedback and autovacuum workers never hold it, so neither is a session here.
+// feedback and autovacuum workers never hold it, and neither does a VACUUM
+// (it is excluded from the horizon), so none of them is a session here.
 // Other roles' sessions read NULL without pg_read_all_stats.
 const queryXminSessions = `
 SELECT a.pid, COALESCE(a.usename, ''), COALESCE(a.application_name, ''), COALESCE(a.datname, ''),
@@ -269,6 +270,7 @@ FROM pg_stat_activity a
 WHERE (a.backend_xid IS NOT NULL OR a.backend_xmin IS NOT NULL)
   AND a.pid <> pg_backend_pid()
   AND a.backend_type NOT IN ('walsender', 'autovacuum worker')
+  AND a.pid NOT IN (SELECT pid FROM pg_stat_progress_vacuum)
 ORDER BY 8 DESC
 LIMIT 10
 `
