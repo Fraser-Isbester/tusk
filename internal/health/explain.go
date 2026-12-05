@@ -49,7 +49,7 @@ func classifyPlanCode(code string) (Problem, bool) {
 	case "25006": // read_only_sql_transaction
 		return Problem{KindReadOnly, "refused: planning is done in a read-only transaction and this tried to write"}, true
 	case "0A000": // feature_not_supported
-		return Problem{KindSyntax, "this kind of statement cannot be planned with EXPLAIN on this server"}, true
+		return Problem{KindSyntax, "the server does not support planning this statement here"}, true
 	}
 	return Problem{}, false
 }
