@@ -21,6 +21,9 @@ type Config struct {
 	// Clipboard is the default for profiles that do not set their own:
 	// auto, osc52, native or off.
 	Clipboard string `yaml:"clipboard,omitempty"`
+	// Explain is the default for profiles that do not set their own: on
+	// (the default) or off. Off removes the e key's EXPLAIN.
+	Explain string `yaml:"explain,omitempty"`
 }
 
 // Profile represents a single PostgreSQL connection profile. Optional fields
@@ -38,6 +41,7 @@ type Profile struct {
 	Color           string             `yaml:"color,omitempty"`
 	RefreshInterval time.Duration      `yaml:"refresh_interval,omitempty"`
 	Clipboard       string             `yaml:"clipboard,omitempty"` // auto | osc52 | native | off; overrides the top-level value
+	Explain         string             `yaml:"explain,omitempty"`   // on | off; overrides the top-level value
 	Connect         *ConnectConfig     `yaml:"connect,omitempty"`
 	Rules           []rules.RuleConfig `yaml:"rules,omitempty"`
 }
