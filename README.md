@@ -136,6 +136,8 @@ There is no TLS or authentication. Bind to localhost or a private interface, nev
 | `tuskd_config_reloads_total` | counter | `result` = `success`, `failure` | `SIGHUP` rule reloads. |
 | `tuskd_config_last_reload_success_timestamp_seconds` | gauge | | Last successful config load (startup counts). |
 | `tuskd_audit_write_errors_total` | counter | | Failed audit writes and fsyncs; each failed write is a lost audit event. |
+| `tuskd_notifications_total` | counter | `notifier`, `result` = `delivered`, `failed`, `dropped`, `suppressed` | Notifications by outcome (see [Notifications](#notifications)). `failed` means every attempt failed. |
+| `tuskd_notification_queue_length` | gauge | `notifier` | Notifications waiting for delivery. |
 
 Labels are limited to rule names and fixed values, never PIDs, users or SQL. After a reload that
 removes a rule, its per-rule series stay exported until `tuskd` restarts, so counters never
@@ -183,16 +185,92 @@ User=tusk
 WantedBy=multi-user.target
 ```
 
+### Notifications
+
+`tuskd` can post violation events to a generic JSON webhook or a Slack-compatible incoming webhook.
+Notifications observe enforcement: a rule keeps its single `action`, and an optional `notify` list names
+profile-level `notifiers` that are told what happened. Delivery runs on background workers and never
+blocks or alters evaluation.
+
+```yaml
+profiles:
+  production:
+    notifiers:
+      oncall:
+        type: slack                      # Slack-compatible incoming webhook payload
+        url_env: TUSK_SLACK_WEBHOOK      # read the URL from this environment variable (preferred)
+        on: [sent, error]                # default
+      events:
+        type: webhook                    # generic JSON POST
+        url: https://example.internal/tusk
+        headers: { Authorization: "Bearer ${TUSK_WEBHOOK_TOKEN}" }   # ${VAR} expanded from the environment
+        on: [dry_run, closed]
+        timeout: 5s
+    rules:
+      - name: kill-idle-in-txn
+        resource: transaction
+        when: "state == 'idle in transaction' && xact_duration > duration('5m')"
+        action: terminate
+        notify: [oncall, events]
+```
+
+| Notifier field | Meaning |
+|---|---|
+| `type` | `webhook` or `slack`. |
+| `url` / `url_env` | Exactly one. The endpoint, or the name of an environment variable holding it. Must be `https`, except for `localhost`/loopback hosts or when `allow_insecure: true`. |
+| `on` | Events to deliver; default `[sent, error]`. See below. |
+| `headers` | Extra request headers. `${VAR}` is expanded from the environment at load; an unset variable is an error. |
+| `timeout` | Per-attempt HTTP timeout; default `5s`, at most `1m`. |
+| `min_interval` | Minimum time between notifications from this notifier; default `0` (off). Excess notifications are suppressed. |
+| `dedupe` | Window in which a repeat of the same (rule, backend pid, event) is suppressed; default `60s`, `0` disables. This keeps a rule with `cooldown: 0` from posting on every tick. |
+| `allow_insecure` | Permit plain `http` to a non-loopback host. |
+
+Events: `detected` (violation opened), `sent` (action executed), `error` (action failed), `closed`
+(violation ended), and `dry_run` (what a `dry_run` rule would have done: its action event, which is
+otherwise never delivered). Manual actions run from the TUI on a dry-run rule really execute, so they are
+reported as `sent` or `error`.
+
+The generic webhook body is one JSON object: the [audit log](#daemon) fields of the event plus
+`schema` (currently `1`), `profile` and `tuskd` (the daemon version).
+
+```json
+{"schema":1,"profile":"production","tuskd":"v0.2.0","time":"2026-01-02T03:04:05.123456789Z","seq":12,"violation_id":3,"kind":"sent","message":"executed terminate on PID 4242","rule":"kill-idle-in-txn","resource":"transaction","pid":4242,"action":"terminate","dry_run":false,"user":"app","app":"billing","database":"prod","client_addr":"10.0.0.7","state":"idle in transaction","query":"SELECT 1"}
+```
+
+The Slack body is `{"text": "..."}`, a one-line summary (rule, action and result, pid, user, application,
+database, and the query truncated to 200 characters). `&`, `<` and `>` are escaped in query text and
+application names, so a query cannot inject mentions or links.
+
+**Delivery semantics.**
+- Each notifier has an in-memory queue of 256 messages and one worker. If the queue is full the oldest
+  message is dropped (counted as `dropped`).
+- A request is retried up to 3 attempts in total on network errors, `5xx` and `429` with exponential backoff
+  and jitter; `Retry-After` is honored up to 30s. Other `4xx` responses are not retried. Redirects are never
+  followed.
+- Delivery is at-most-once after retries and is not durable: a restart loses whatever is queued. On
+  shutdown `tuskd` flushes queues for up to 5s, then drops the rest and logs how many. The audit log is the
+  durable record of what happened.
+- On `SIGHUP` notifiers are re-read (including `url_env` values) and swapped together with the rules; if the
+  new definitions are invalid the previous rules and notifiers stay in place. A removed notifier flushes its
+  queue and then stops. Events of a violation whose rule was removed are no longer notified.
+
+**Secrets.** Webhook URLs are credentials. Prefer `url_env` (or `${VAR}` in `headers`) over writing them into
+the config file, and keep the file `0600`. `tuskd` never logs URLs, headers or their values, only the
+notifier's name. A notifier is validated at startup (an error stops `tuskd`) and on reload.
+
+**The TUI** (`tusk`) loads configs containing `notifiers:` and `notify:` and preserves them when its rule
+editor or setup screen saves the file, but it does not deliver notifications. Only `tuskd` does.
+
 ### Reloading config and log rotation
 
 Send `SIGHUP` (`systemctl reload tuskd`, or `kill -HUP <pid>`) to:
 
 - **Reload rules.** `tuskd` re-reads the config file, re-resolves the profile it was started with, and
-  swaps in the recompiled rules (honoring `readonly`). It logs one line with the rule counts before and
+  swaps in the recompiled rules (honoring `readonly`) and [notifiers](#notifications). It logs one line with the rule counts before and
   after and the names of rules added, removed and changed.
 - **Reopen the audit file**, so `logrotate` can rotate it by renaming. Stdout auditing is unaffected.
 
-If the config can't be loaded, the profile is missing, a rule fails to compile, or the profile now has no
+If the config can't be loaded, the profile is missing, a rule fails to compile, a notifier is invalid, or the profile now has no
 rules, `tuskd` logs the reason at error level and keeps running the previous rules. Violations already
 recorded for a removed rule stay in the history until they expire.
 
@@ -263,6 +341,7 @@ profiles:
 | `action` | `terminate`, `cancel`, or `log` |
 | `cooldown` | Minimum interval between action firings per PID |
 | `dry_run` | Record violations but don't execute the action |
+| `notify` | `tuskd` only: names of profile `notifiers` to tell about this rule's events ([Notifications](#notifications)) |
 | `readonly` | Profile-level: forces all rules to dry-run |
 
 ### CEL expression fields
