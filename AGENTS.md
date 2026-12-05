@@ -62,6 +62,16 @@ scripts/                   Load testing and seed data
 - `db.GetReplicationSlots` returns the slot list alone, sorted by retained WAL, for views that only need slots.
 - Integration specs create physical slots (`pg_create_physical_replication_slot`) and drop them afterwards; they skip, never fail, when the server forbids it. A standby spec needs `TUSK_TEST_STANDBY_DSN` and skips without it. A replication-protocol connection (`replication=true`) is a walsender from connect and stands in for a standby.
 
+## Maintenance view
+
+`:maintenance` (aliases `vacuum`, `bloat`, `maint`) is `views.Maintenance`, fed by `db.GetMaintenance` -> `*db.MaintenanceStatus` (`Jobs`, `Databases`, `Tables`, `Holders`, `FreezeMaxAge`, `SeesAll`). It polls every 10s and is read-only. It uses the shared `paneStack` (panes `jobs`, `databases`, `holders`, `tables`); `tables` is the stack's `home`, so the cursor starts there. `OnSelectTable` makes Enter open `views.NewTableDetailView` as `maintenance-table-detail`, and `parentView()` maps the `maintenance-` prefix back to the tab. Row keys are `job/<pid>`, `db/<name>`, `holder/<kind>/<id>`, `table/<schema>.<name>`. Rules that matter when changing it:
+
+- Thresholds live in pure helpers (`xidLevel`, `deadLevel`, `tableLevel`, `holderLevel`): XID age warns at 50% and goes critical at 80% of the table's own `autovacuum_freeze_max_age` or of 2^31, whichever percentage is higher; dead tuples need at least 1000 and a ratio of 0.2 / 0.5.
+- No bloat estimate is computed; Dead % comes from `pg_stat_user_tables` counters, which are NULL/0 on a fresh server.
+- Holders are `session` (`backend_xmin`, excluding walsender, autovacuum worker, tusk's own pid and VACUUM backends), `prepared xact`, `slot xmin`, `slot catalog_xmin` and `standby feedback`, merged and sorted by age, capped at 10. Slots come from the same query as the replication view (`getSlots`), which now also carries `XminAge` / `CatalogXminAge`. A role without `pg_read_all_stats` sees NULL for other sessions, so `SeesAll` is false and the pane says so.
+- Progress views report NULL `phase`/`relid` to unprivileged roles: render `hidden`, never 0. Tables are read from the connected database only; `Databases` covers all.
+- Integration specs create their own tables, a slow `VACUUM` (cancelled with `pg_cancel_backend`), an open transaction and a prepared transaction (skipped on SQLSTATE 55000/0A000). Never assert on error text.
+
 ## Blocking view
 
 `:blocking` (aliases `tree`, `blockers`) is its own registered view (`views.Blocking`), not a mode of Locks, because its rows, selection identity and drill-down differ and Locks keeps its terminate key. Locks are authoritative for edges (every blocker `pg_blocking_pids` reports); queries and transactions only enrich identity. Selection is restored by session identity (exact occurrence first, then the session, then the row position). The view has no cancel/terminate keys by design; Enter opens lock detail (waiter) or transaction/query detail (root) through `SetOnSelect`. `queryLocks` uses a LEFT JOIN on the blocker so PID 0 (prepared transaction) is kept.

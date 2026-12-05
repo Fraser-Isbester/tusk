@@ -13,7 +13,7 @@ A k9s-style terminal UI for real-time PostgreSQL monitoring and management. This
 
 ## Features
 
-- **Live views** — Queries, transactions, sessions, locks, tables, indexes, blocking tree, slow statements, databases, roles and replication with auto-refresh (2s by default, see `refresh_interval`)
+- **Live views** — Queries, transactions, sessions, locks, tables, indexes, blocking tree, slow statements, databases, roles, replication and maintenance with auto-refresh (2s by default, see `refresh_interval`)
 - **Rules engine** — Define policy rules in YAML using [CEL](https://cel.dev/) expressions that evaluate against live database state
 - **Violation tracking** — Audit log of rule violations with timestamped event lifecycle (detected → action → cooldown → closed)
 - **Auto Remediation** — Automatically take actions on rule violations based on defined policies
@@ -142,7 +142,7 @@ profiles:
 
 | Field | Description |
 |-------|-------------|
-| `refresh_interval` | How often activity views, the header and the rules engine poll. Go duration, default `2s`, minimum `500ms` (tusk refuses to start with a lower value and names the profile). Slower views (tables and indexes every 30s, slow statements and roles every 10s, databases and replication every 5s) keep their own cadence but never poll faster than this. Overridden by `--refresh`. |
+| `refresh_interval` | How often activity views, the header and the rules engine poll. Go duration, default `2s`, minimum `500ms` (tusk refuses to start with a lower value and names the profile). Slower views (tables and indexes every 30s, slow statements and roles every 10s, databases and replication every 5s, maintenance every 10s) keep their own cadence but never poll faster than this. Overridden by `--refresh`. |
 | `color` | A color name (`red`, `darkorange`, ...) or `#RRGGBB`. Draws the profile name in the header and the status-bar view pill in that color, so a production profile is visually distinct. An invalid value is reported once at startup and the default colors are used. |
 
 ### Rule fields
@@ -229,6 +229,7 @@ the tunnel. The default method is `direct`, which uses `url`/fields as-is.
 | `:databases` (`:db`) | Databases with size and owner. `Enter` opens the queries view filtered to that database |
 | `:roles` | Roles with superuser / create role / create db / login / connection limit. `Enter` opens the queries view filtered to that role |
 | `:replication` (`:repl`, `:wal`) | On a primary: each standby (`pg_stat_replication`) with sent/written/flushed/replayed WAL lag in bytes and write/flush/replay lag in time, and every replication slot sorted by retained WAL. On a standby: WAL receiver status, received vs replayed WAL, replay delay and pause state. See below |
+| `:maintenance` (`:vacuum`, `:bloat`, `:maint`) | Running VACUUM / ANALYZE / CREATE INDEX / CLUSTER with progress, database XID ages, the oldest xmin holders, and the tables that need vacuum (dead tuples, last vacuum, XID age against `autovacuum_freeze_max_age` and 2^31). `Enter` on a table opens its detail. Read-only |
 | `:rules` | Configured rules with violation counts |
 | `:violations` | Violation audit log with event timeline |
 
@@ -285,6 +286,38 @@ or `STALE` with the last good rows kept). A role that is not a superuser or a
 member of `pg_read_all_stats` (`pg_monitor`) sees only the pid of other roles'
 walsenders; those rows read `hidden` rather than zeros, with a hint to grant the
 role. The view is read-only and works on PostgreSQL 14 through 18.
+
+### Maintenance
+
+`:maintenance` answers "is vacuum keeping up, and what is stopping it?" in four
+panes (Tab / Shift-Tab move between them):
+
+- **Running maintenance**: every `pg_stat_progress_vacuum`, `_analyze`,
+  `_create_index` and `_cluster` job, joined to `pg_stat_activity` for how long
+  it has run, whether it is an autovacuum worker, and whether it is the
+  anti-wraparound kind ("to prevent wraparound"). Progress is a bar where the
+  phase has a block count. A role without `pg_read_all_stats` sees other
+  roles' jobs with the phase shown as `hidden`, not as zero.
+- **Database XID age**: `age(datfrozenxid)` of every database, as a percentage
+  of `autovacuum_freeze_max_age` and of the 2^31 wraparound limit.
+- **Oldest xmin holders**: what keeps vacuum from removing dead rows. Sessions
+  with an open transaction or snapshot (`backend_xmin`), prepared transactions,
+  replication slots (`xmin`, `catalog_xmin`) and standby feedback, oldest
+  first. Autovacuum workers, walsenders and VACUUMs themselves are not listed.
+  Each holder is measured as `age(xmin)`, so two holders from the same era may
+  tie.
+- **Tables**: from `pg_stat_user_tables`, sorted by XID age (the larger of the
+  table and its TOAST table, against that table's own `autovacuum_freeze_max_age`
+  when it is set) and then dead tuples. A table is highlighted when its XID age
+  passes 50% (yellow) or 80% (red) of the freeze limit or of 2^31, or when it
+  has at least 1000 dead tuples and they are 20% (yellow) or 50% (red) of its
+  tuples. Dead % is `n_dead_tup / (n_live_tup + n_dead_tup)` from the
+  statistics; tusk does not estimate table bloat. Only the first 100 tables are
+  read. `Enter` opens the table detail; `Esc` returns here.
+
+The view has no actions (no VACUUM, no terminate). It works on PostgreSQL 14
+through 18; statistics-based columns read `-` until the server has collected
+them.
 
 ### Slow statements
 
