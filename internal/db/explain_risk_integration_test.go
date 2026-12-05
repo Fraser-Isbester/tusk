@@ -60,7 +60,10 @@ var _ = Describe("Explain: what planning runs", Label("integration"), Ordered, C
 				PERFORM pg_sleep(1.2);               -- long enough to observe
 				RETURN true;
 			END $f$;
-			CREATE FUNCTION explain_ig() RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT explain_side()';
+			-- Schema-qualified: since Postgres 17, CREATE INDEX evaluates the
+			-- predicate under a restricted search_path, where an unqualified
+			-- name in the function body does not resolve.
+			CREATE FUNCTION explain_ig() RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT public.explain_side()';
 			CREATE INDEX orders_ig ON orders (id) WHERE explain_ig();`)
 		Expect(err).NotTo(HaveOccurred())
 		// CREATE INDEX plans the predicate too, so this very session now holds
