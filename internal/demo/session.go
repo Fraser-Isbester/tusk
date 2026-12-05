@@ -25,7 +25,7 @@ func Rules() []rules.RuleConfig {
 		{Name: "idle-in-txn-20s", DryRun: true, Resource: "transaction",
 			When: `state == "idle in transaction" && xact_duration > duration("20s")`, Action: "terminate"},
 		{Name: "slow-query-30s", DryRun: true, Resource: "query",
-			When: `state == "active" && duration > duration("30s")`, Action: "cancel"},
+			When: `state == "active" && wait_event_type != "Lock" && user != "(system)" && duration > duration("30s")`, Action: "cancel"},
 		{Name: "long-lock-wait-15s", DryRun: true, Resource: "lock",
 			When: `wait_duration > duration("15s")`, Action: "log"},
 	}
