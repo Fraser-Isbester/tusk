@@ -179,7 +179,7 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 			c, pid := client(app)
 			done := pgtest.Background(ctx, c,
 				"SELECT pg_sleep(30) /*action='charge',controller='payments',framework='rails',route='/payments/charge'*/")
-			DeferCleanup(func() { _ = database.CancelQuery(context.Background(), pid); <-done })
+			DeferCleanup(func() { cancelPID(database, pid); <-done })
 
 			Eventually(activeQueries).WithTimeout(10 * time.Second).Should(ContainElement(And(
 				HaveField("PID", pid),
@@ -330,15 +330,16 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 		})
 	})
 
-	Describe("CancelQuery and TerminateBackend", func() {
+	Describe("CancelQueryByID and TerminateBackendByID", func() {
 		It("cancels the running statement but leaves the session usable", func() {
 			c, pid := client(pgtest.UniqueName("cancel"))
 			done := pgtest.Background(ctx, c, "SELECT pg_sleep(30)")
 			Eventually(activeQueries).WithTimeout(5 * time.Second).Should(ContainElement(And(
 				HaveField("PID", pid), HaveField("WaitEvent", "PgSleep"),
 			)))
+			q := queryFor(pid)
 
-			Expect(database.CancelQuery(ctx, pid)).To(Succeed())
+			Expect(database.CancelQueryByID(ctx, db.QueryTarget(q.ID(), q.QueryStart))).To(Succeed())
 
 			var err error
 			Eventually(done).WithTimeout(5 * time.Second).Should(Receive(&err))
@@ -354,7 +355,7 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 			c, pid := client(pgtest.UniqueName("terminate"))
 			Eventually(activeQueries).Should(ContainElement(HaveField("PID", pid)))
 
-			Expect(database.TerminateBackend(ctx, pid)).To(Succeed())
+			Expect(database.TerminateBackendByID(ctx, db.BackendTarget(queryFor(pid).ID()))).To(Succeed())
 
 			Eventually(activeQueries).WithTimeout(5 * time.Second).Should(Not(ContainElement(HaveField("PID", pid))))
 			_, err := c.Exec(ctx, "SELECT 1")
@@ -392,7 +393,7 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 			It("signals nothing when the PID is live but backend_start differs", func() {
 				c, pid := client(pgtest.UniqueName("wrong_start"))
 				done := pgtest.Background(ctx, c, "SELECT pg_sleep(30)")
-				DeferCleanup(func() { _ = database.CancelQuery(context.Background(), pid); drain(done) })
+				DeferCleanup(func() { cancelPID(database, pid); drain(done) })
 				Eventually(activeQueries).WithTimeout(5 * time.Second).Should(ContainElement(And(
 					HaveField("PID", pid), HaveField("WaitEvent", "PgSleep"),
 				)))
@@ -436,7 +437,7 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 			It("pins a query-scoped target to that query", func() {
 				c, pid := client(pgtest.UniqueName("query_scope"))
 				done := pgtest.Background(ctx, c, "SELECT pg_sleep(30)")
-				DeferCleanup(func() { _ = database.CancelQuery(context.Background(), pid); drain(done) })
+				DeferCleanup(func() { cancelPID(database, pid); drain(done) })
 				Eventually(activeQueries).WithTimeout(5 * time.Second).Should(ContainElement(And(
 					HaveField("PID", pid), HaveField("WaitEvent", "PgSleep"),
 				)))
@@ -466,12 +467,6 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 				Expect(err).To(MatchError(db.ErrBackendGone))
 				Expect(err).NotTo(MatchError(ContainSubstring("returned false")))
 			})
-		})
-
-		It("reports an error for a PID that is not a backend", func() {
-			const bogus = 2147483000
-			Expect(database.CancelQuery(ctx, bogus)).To(MatchError(ContainSubstring("returned false")))
-			Expect(database.TerminateBackend(ctx, bogus)).To(MatchError(ContainSubstring("returned false")))
 		})
 	})
 

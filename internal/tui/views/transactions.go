@@ -30,6 +30,8 @@ type Transactions struct {
 	sortCol      string
 	sortAsc      bool
 	notify       func(string) // shows a one-line message; called on the UI goroutine
+	killer       *Killer
+	app          *tview.Application
 	mu           sync.Mutex
 	ticker       *time.Ticker
 	done         chan struct{}
@@ -37,6 +39,9 @@ type Transactions struct {
 
 // SetNotify sets where one-line messages (such as the read-only refusal) go.
 func (v *Transactions) SetNotify(f func(string)) { v.notify = f }
+
+// SetKiller sets what handles t. Without one it does nothing.
+func (v *Transactions) SetKiller(k *Killer) { v.killer = k }
 
 // SetQueryHistory sets the shared query history tracker.
 func (v *Transactions) SetQueryHistory(h *db.QueryHistory) {
@@ -83,12 +88,6 @@ func NewTransactionsView(database *db.DB) *Transactions {
 			}
 		}
 		if event.Rune() == 't' {
-			if v.db.ReadOnly() {
-				if v.notify != nil {
-					v.notify(ReadOnlyMessage)
-				}
-				return nil
-			}
 			v.terminateSelected()
 			return nil
 		}
@@ -105,6 +104,7 @@ func (v *Transactions) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); retur
 
 // Start begins the periodic refresh loop.
 func (v *Transactions) Start(app *tview.Application) {
+	v.app = app
 	v.done = make(chan struct{})
 	v.ticker = time.NewTicker(2 * time.Second)
 	go func() {
@@ -224,6 +224,11 @@ func (v *Transactions) render() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	sel, _ := v.table.GetSelection()
+	var want db.TargetKey
+	haveWant := sel >= 1 && sel-1 < len(v.visibleData)
+	if haveWant {
+		want = txnKey(v.visibleData[sel-1])
+	}
 	v.table.Clear()
 
 	headers := []string{"PID", "USER", "APP", "STATE", "TXN AGE", "Q AGE", "QUERIES", "LOCKS", "VIOLATIONS"}
@@ -355,10 +360,13 @@ func (v *Transactions) render() {
 		row++
 	}
 
-	if sel > 0 && sel < v.table.GetRowCount() {
-		v.table.Select(sel, 0)
+	if r := restoreRow(sel, haveWant, want, len(v.visibleData), func(i int) db.TargetKey { return txnKey(v.visibleData[i]) }); r > 0 {
+		v.table.Select(r, 0)
 	}
 }
+
+// txnKey is the identity of a row: the session and its transaction.
+func txnKey(t db.Transaction) db.TargetKey { return db.TransactionTarget(t.ID(), t.XactStart).Key() }
 
 // SelectedTransaction returns the transaction at the currently selected row.
 func (v *Transactions) SelectedTransaction() (db.Transaction, bool) {
@@ -372,21 +380,35 @@ func (v *Transactions) SelectedTransaction() (db.Transaction, bool) {
 	return v.visibleData[idx], true
 }
 
+// terminateSelected terminates the session of the transaction selected right
+// now, pinned to that transaction. It runs on the UI goroutine and builds the
+// target from the data the table is showing.
 func (v *Transactions) terminateSelected() {
-	row, _ := v.table.GetSelection()
-	if row < 1 || row >= v.table.GetRowCount() {
+	if v.killer == nil {
 		return
 	}
-	pidCell := v.table.GetCell(row, 0)
-	if pidCell == nil {
+	t, ok := v.SelectedTransaction()
+	if !ok {
 		return
 	}
-	var pid int
-	if _, err := fmt.Sscanf(pidCell.Text, "%d", &pid); err != nil {
+	req, err := TerminateTransactionRequest(t)
+	if err != nil {
+		if v.notify != nil {
+			v.notify(err.Error())
+		}
+		return
+	}
+	v.killer.Request(req, func(KillOutcome) { v.refreshSoon() })
+}
+
+// refreshSoon reloads and redraws off the UI goroutine.
+func (v *Transactions) refreshSoon() {
+	app := v.app
+	if app == nil {
 		return
 	}
 	go func() {
-		ctx := context.Background()
-		_ = v.db.TerminateBackend(ctx, pid)
+		v.refresh()
+		app.QueueUpdateDraw(func() { v.render() })
 	}()
 }
