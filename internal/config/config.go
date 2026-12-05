@@ -303,9 +303,9 @@ func SaveProfile(name string, p Profile) error {
 			setMapValue(profNode, "rules", r)
 		}
 	}
-	// The setup screen knows nothing of the safety settings; never drop them.
+	// The setup screen only knows connection details; never drop the rest.
 	if existing := mapValue(profiles, name); existing != nil && existing.Kind == yaml.MappingNode {
-		for _, key := range []string{"protect", "max_actions_per_tick", "max_actions_per_minute"} {
+		for _, key := range []string{"protect", "max_actions_per_tick", "max_actions_per_minute", "readonly", "color", "refresh_interval"} {
 			if mapValue(profNode, key) == nil {
 				if n := mapValue(existing, key); n != nil {
 					setMapValue(profNode, key, n)

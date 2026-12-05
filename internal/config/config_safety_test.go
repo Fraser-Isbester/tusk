@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -83,6 +84,7 @@ profiles:
 		},
 		Entry("protect.self: false", "profiles:\n  dev:\n    protect:\n      self: false\n", "protect.self cannot be disabled"),
 		Entry("a negative cap", "profiles:\n  dev:\n    max_actions_per_tick: -1\n", "max_actions_per_tick"),
+		Entry("a glob in protect.users", "profiles:\n  dev:\n    protect:\n      users: [\"app_*\"]\n", "protect.users"),
 		Entry("an empty app pattern", "profiles:\n  dev:\n    protect:\n      apps: [\"\"]\n", "protect.apps"),
 	)
 
@@ -107,8 +109,9 @@ profiles:
 	})
 
 	It("keeps them when the setup screen saves connection details", func() {
-		write(protectedProfile)
+		write(strings.Replace(protectedProfile, "    max_actions_per_tick", "    readonly: true\n    max_actions_per_tick", 1))
 		Expect(config.SaveProfile("prod", config.Profile{Host: "db2.example.com"})).To(Succeed())
+		Expect(mustProfile("prod").Readonly).To(BeTrue())
 		Expect(safetyOf("prod").Users).To(Equal([]string{"rds_superuser_user"}))
 		Expect(*mustProfile("prod").MaxActionsPerTick).To(Equal(2))
 	})
