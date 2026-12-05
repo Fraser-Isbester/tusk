@@ -245,7 +245,7 @@ literals) and is shown in full in the detail page. The server hides the text of
 other users' statements from roles that are neither superusers nor members of
 `pg_read_all_stats`; those rows read `<insufficient privilege> (needs
 pg_read_all_stats)`, and the fix is `GRANT pg_read_all_stats TO <role>;`.
-Entries for databases that no longer exist show an empty `DB`. The view works
+Entries for databases that no longer exist show `-` as the `DB`. The view works
 on PostgreSQL 14 through 18 (and on an older, not yet upgraded extension
 version, via the pre-1.8 `total_time` columns). Databases and roles never
 modify anything; there are no destructive actions in these three views.

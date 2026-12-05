@@ -238,7 +238,7 @@ func (v *SlowQueries) render() {
 			}
 		}
 
-		values := []string{truncate(text, 80), s.Database, calls, totalStr, meanStr, rowsStr, hitStr}
+		values := []string{truncate(text, 80), orDash(s.Database), calls, totalStr, meanStr, rowsStr, hitStr}
 		for col, val := range values {
 			cell := tview.NewTableCell(val).SetTextColor(theme.ColorFg)
 			switch col {
