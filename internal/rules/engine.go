@@ -8,14 +8,13 @@ import (
 	"time"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/snapshot"
 )
 
-// Snapshot holds the data fetched in one polling tick.
-type Snapshot struct {
-	Queries      []db.Query
-	Transactions []db.Transaction
-	Locks        []db.Lock
-}
+// Snapshot is the data fetched in one polling tick. It is an alias so the
+// engine consumes the poller's snapshots directly. A resource whose fetch
+// failed has a nil slice and is currently evaluated as empty.
+type Snapshot = snapshot.Snapshot
 
 // Engine evaluates rules against snapshots and manages violation history.
 type Engine struct {
