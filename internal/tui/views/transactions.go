@@ -29,10 +29,14 @@ type Transactions struct {
 	prevPIDs     map[int]db.Transaction
 	sortCol      string
 	sortAsc      bool
+	notify       func(string) // shows a one-line message; called on the UI goroutine
 	mu           sync.Mutex
 	ticker       *time.Ticker
 	done         chan struct{}
 }
+
+// SetNotify sets where one-line messages (such as the read-only refusal) go.
+func (v *Transactions) SetNotify(f func(string)) { v.notify = f }
 
 // SetQueryHistory sets the shared query history tracker.
 func (v *Transactions) SetQueryHistory(h *db.QueryHistory) {
@@ -79,6 +83,12 @@ func NewTransactionsView(database *db.DB) *Transactions {
 			}
 		}
 		if event.Rune() == 't' {
+			if v.db.ReadOnly() {
+				if v.notify != nil {
+					v.notify(ReadOnlyMessage)
+				}
+				return nil
+			}
 			v.terminateSelected()
 			return nil
 		}
