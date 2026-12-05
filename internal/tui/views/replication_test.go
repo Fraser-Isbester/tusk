@@ -1,0 +1,529 @@
+package views
+
+import (
+	"context"
+	"io"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/tui/refresh"
+	"github.com/fraser-isbester/tusk/internal/tui/refresh/refreshtest"
+	"github.com/fraser-isbester/tusk/internal/tui/theme"
+)
+
+func i64(n int64) *int64                 { return &n }
+func dur(d time.Duration) *time.Duration { return &d }
+
+// tableText is every row of t as one line of " | "-joined cells.
+func tableText(t *tview.Table) string {
+	var lines []string
+	for r := 0; r < t.GetRowCount(); r++ {
+		var cells []string
+		for c := 0; c < t.GetColumnCount(); c++ {
+			if txt := t.GetCell(r, c).Text; txt != "" {
+				cells = append(cells, txt)
+			}
+		}
+		lines = append(lines, strings.Join(cells, " | "))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// rowWith is the table row whose first cell is text, or -1.
+func rowWith(t *tview.Table, text string) int {
+	for r := 0; r < t.GetRowCount(); r++ {
+		if t.GetCell(r, 0).Text == text {
+			return r
+		}
+	}
+	return -1
+}
+
+func rowColor(t *tview.Table, row int) tcell.Color {
+	fg, _, _ := t.GetCell(row, 0).Style.Decompose()
+	return fg
+}
+
+func replica(app string, pid int) db.ReplicaInfo {
+	return db.ReplicaInfo{
+		PID: pid, App: app, User: "repl", ClientAddr: "10.0.0.7", State: "streaming", SyncState: "async",
+		SentLagBytes: i64(0), WriteLagBytes: i64(0), FlushLagBytes: i64(0), ReplayLagBytes: i64(2048),
+		WriteLag: dur(time.Millisecond), FlushLag: dur(2 * time.Millisecond), ReplayLag: dur(40 * time.Millisecond),
+	}
+}
+
+func slot(name string, active bool, retained int64) db.ReplicationSlot {
+	return db.ReplicationSlot{
+		Name: name, Type: "physical", Active: active, RetainedBytes: i64(retained), WALStatus: "reserved",
+	}
+}
+
+var _ = Describe("replication presentation logic", func() {
+	DescribeTable("lagBytes and lagTime keep NULL apart from zero",
+		func(got, want string) { Expect(got).To(Equal(want)) },
+		Entry("unknown bytes", lagBytes(nil), "-"),
+		Entry("zero bytes", lagBytes(i64(0)), "0 B"),
+		Entry("some bytes", lagBytes(i64(3*mib)), "3.0 MB"),
+		Entry("unknown time", lagTime(nil), "-"),
+		Entry("zero time", lagTime(dur(0)), "0ms"),
+		Entry("some time", lagTime(dur(90*time.Second)), "1m30s"),
+	)
+
+	DescribeTable("slotLevel highlights inactive slots that retain WAL",
+		func(s db.ReplicationSlot, want level) { Expect(slotLevel(s)).To(Equal(want)) },
+		Entry("active and current", slot("a", true, 1*mib), levelOK),
+		Entry("active, far behind", slot("a", true, 2*gib), levelWarn),
+		Entry("active, very far behind", slot("a", true, 11*gib), levelCrit),
+		Entry("inactive, retaining nothing", slot("a", false, 0), levelOK),
+		Entry("inactive, retaining some", slot("a", false, 1*mib), levelWarn),
+		Entry("inactive, retaining a gigabyte", slot("a", false, 1*gib), levelCrit),
+		Entry("inactive with no restart_lsn", db.ReplicationSlot{Name: "a"}, levelOK),
+		Entry("unreserved is about to lose WAL", db.ReplicationSlot{Name: "a", Active: true, WALStatus: "unreserved", RetainedBytes: i64(1)}, levelCrit),
+		Entry("lost", db.ReplicationSlot{Name: "a", WALStatus: "lost"}, levelCrit),
+		Entry("invalidated", db.ReplicationSlot{Name: "a", InvalidationReason: "wal_removed"}, levelCrit),
+	)
+
+	DescribeTable("replicaLevel rates state and lag",
+		func(mod func(*db.ReplicaInfo), want level) {
+			r := replica("r", 1)
+			mod(&r)
+			Expect(replicaLevel(r)).To(Equal(want))
+		},
+		Entry("streaming and caught up", func(*db.ReplicaInfo) {}, levelOK),
+		Entry("catching up", func(r *db.ReplicaInfo) { r.State = "catchup" }, levelWarn),
+		Entry("behind by bytes", func(r *db.ReplicaInfo) { r.ReplayLagBytes = i64(100 * mib) }, levelWarn),
+		Entry("far behind by bytes", func(r *db.ReplicaInfo) { r.SentLagBytes = i64(2 * gib) }, levelCrit),
+		Entry("slow by time", func(r *db.ReplicaInfo) { r.ReplayLag = dur(time.Minute) }, levelWarn),
+		Entry("very slow by time", func(r *db.ReplicaInfo) { r.FlushLag = dur(10 * time.Minute) }, levelCrit),
+		Entry("hidden is not rated", func(r *db.ReplicaInfo) { *r = db.ReplicaInfo{PID: 1, Hidden: true} }, levelOK),
+		Entry("lags the server did not report", func(r *db.ReplicaInfo) {
+			r.SentLagBytes, r.WriteLagBytes, r.FlushLagBytes, r.ReplayLagBytes = nil, nil, nil, nil
+			r.WriteLag, r.FlushLag, r.ReplayLag = nil, nil, nil
+		}, levelOK),
+	)
+
+	DescribeTable("standbyLevel",
+		func(sb db.StandbyStatus, want level) { Expect(standbyLevel(sb)).To(Equal(want)) },
+		Entry("streaming", db.StandbyStatus{HasReceiver: true, Pause: db.ReplayRunning, GapBytes: i64(0)}, levelOK),
+		Entry("paused", db.StandbyStatus{HasReceiver: true, Pause: db.ReplayPaused}, levelCrit),
+		Entry("pause requested", db.StandbyStatus{HasReceiver: true, Pause: db.ReplayPauseRequested}, levelWarn),
+		Entry("no receiver", db.StandbyStatus{Pause: db.ReplayRunning}, levelWarn),
+		Entry("a gap", db.StandbyStatus{HasReceiver: true, Pause: db.ReplayRunning, GapBytes: i64(100 * mib)}, levelWarn),
+		Entry("a large gap", db.StandbyStatus{HasReceiver: true, Pause: db.ReplayRunning, GapBytes: i64(2 * gib)}, levelCrit),
+	)
+
+	It("sorts slots by retained WAL, largest first, slots retaining nothing last, ties by name", func() {
+		in := []db.ReplicationSlot{
+			{Name: "none-b"}, slot("small", true, 10), slot("big", false, 5*gib), {Name: "none-a"}, slot("tie-b", true, 10), slot("tie-a", true, 10),
+		}
+		var names []string
+		for _, s := range sortSlots(in) {
+			names = append(names, s.Name)
+		}
+		Expect(names).To(Equal([]string{"big", "small", "tie-a", "tie-b", "none-a", "none-b"}))
+		Expect(in[0].Name).To(Equal("none-b"), "the input is not reordered")
+	})
+
+	DescribeTable("replayDelayText does not call an idle primary lag",
+		func(sb db.StandbyStatus, want string) { Expect(replayDelayText(sb)).To(Equal(want)) },
+		Entry("nothing replayed yet", db.StandbyStatus{}, "-"),
+		Entry("small delay, caught up", db.StandbyStatus{ReplayDelay: dur(2 * time.Second), GapBytes: i64(0)}, "2.0s"),
+		Entry("old delay, caught up: probably an idle primary", db.StandbyStatus{ReplayDelay: dur(10 * time.Minute), GapBytes: i64(0)}, "10m0s (idle?)"),
+		Entry("old delay with WAL waiting: real lag", db.StandbyStatus{ReplayDelay: dur(10 * time.Minute), GapBytes: i64(1 * mib)}, "10m0s"),
+		Entry("old delay, gap unknown", db.StandbyStatus{ReplayDelay: dur(10 * time.Minute)}, "10m0s"),
+	)
+
+	It("names a walsender by its application, else its pid", func() {
+		Expect(replicaName(db.ReplicaInfo{PID: 7, App: "node2"})).To(Equal("node2"))
+		Expect(replicaName(db.ReplicaInfo{PID: 7})).To(Equal("pid 7"))
+	})
+})
+
+var _ = Describe("replication view", func() {
+	var (
+		mu     sync.Mutex
+		status *db.ReplicationStatus
+		err    error
+		rec    *recorder
+		v      *Replication
+	)
+	set := func(f func()) { mu.Lock(); defer mu.Unlock(); f() }
+	cycle := func() { v.refresh(); v.render() }
+	text := func() string { return tableText(v.table) }
+
+	primary := func() *db.ReplicationStatus {
+		return &db.ReplicationStatus{
+			Replicas: []db.ReplicaInfo{replica("node2", 201), replica("node3", 202)},
+			Slots: []db.ReplicationSlot{
+				slot("active_slot", true, 1*mib),
+				slot("stuck_slot", false, 3*gib),
+				slot("idle_slot", false, 20*mib),
+			},
+		}
+	}
+	standby := func() *db.ReplicationStatus {
+		return &db.ReplicationStatus{
+			InRecovery: true,
+			Standby: &db.StandbyStatus{
+				HasReceiver: true, ReceiverPID: 77, Status: "streaming", SenderHost: "10.0.0.1", SenderPort: 5432, SlotName: "node2_slot",
+				ReceiveLSN: "0/5000060", ReplayLSN: "0/5000028", GapBytes: i64(56), ReplayDelay: dur(3 * time.Second), Pause: db.ReplayRunning,
+				LastMsgReceipt: ptrTime(time.Now().Add(-2 * time.Second)),
+			},
+		}
+	}
+
+	BeforeEach(func() {
+		rec = &recorder{}
+		set(func() { status, err = primary(), nil })
+		v = NewReplicationView(nil, nil)
+		v.SetHealth(rec)
+		v.SetFetch(func(context.Context) (*db.ReplicationStatus, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return status, err
+		})
+	})
+
+	Describe("on a primary", func() {
+		BeforeEach(cycle)
+
+		It("lists each standby with its state, positions and lag", func() {
+			Expect(text()).To(And(
+				ContainSubstring("REPLICAS (2)"),
+				ContainSubstring("node2 | 201 | 10.0.0.7 | streaming | async | 0 B | 0 B | 0 B | 2.0 KB | 1ms | 2ms | 40ms"),
+			))
+		})
+
+		It("lists slots with the largest retained WAL first and highlights the inactive ones", func() {
+			stuck, idle, active := rowWith(v.table, "stuck_slot"), rowWith(v.table, "idle_slot"), rowWith(v.table, "active_slot")
+			Expect(stuck).To(BeNumerically(">", 0))
+			Expect(stuck).To(BeNumerically("<", idle))
+			Expect(idle).To(BeNumerically("<", active))
+			Expect(rowColor(v.table, stuck)).To(Equal(theme.ColorRed), "an inactive slot holding gigabytes")
+			Expect(rowColor(v.table, idle)).To(Equal(theme.ColorYellow))
+			Expect(rowColor(v.table, active)).To(Equal(theme.ColorFg))
+			Expect(text()).To(ContainSubstring("stuck_slot | physical | - | no | 3.0 GB | reserved"))
+		})
+
+		It("counts standbys and slots", func() {
+			Expect(v.ItemCount()).To(Equal(5))
+			Expect(v.table.GetTitle()).To(BeEmpty())
+		})
+
+		It("reports a refresh to the health reporter", func() {
+			n, got := rec.latest("replication")
+			Expect(n).To(Equal(1))
+			Expect(got).NotTo(HaveOccurred())
+		})
+
+		It("renders no standby section on a primary", func() {
+			Expect(text()).NotTo(ContainSubstring("STANDBY"))
+		})
+
+		It("shows slots under an empty replica list", func() {
+			set(func() { status.Replicas = nil })
+			cycle()
+			Expect(text()).To(And(ContainSubstring("No standbys connected"), ContainSubstring("stuck_slot")))
+			Expect(text()).NotTo(ContainSubstring("No replication configured"))
+		})
+
+		It("shows hidden walsenders as hidden with the privilege hint, never as zeros", func() {
+			set(func() { status.Replicas = []db.ReplicaInfo{{PID: 300, App: "walreceiver", Hidden: true}} })
+			cycle()
+			row := rowWith(v.table, "walreceiver")
+			Expect(row).To(BeNumerically(">", 0))
+			var cells []string
+			for c := 0; c < v.table.GetColumnCount(); c++ {
+				cells = append(cells, v.table.GetCell(row, c).Text)
+			}
+			Expect(cells).To(ContainElement("hidden"))
+			Expect(cells).NotTo(ContainElement("0 B"))
+			Expect(text()).To(ContainSubstring("pg_monitor"))
+			Expect(rowColor(v.table, row)).To(Equal(colorMuted))
+		})
+
+		It("shows an unreported lag as a dash", func() {
+			set(func() {
+				r := replica("fresh", 401)
+				r.State = "startup"
+				r.SentLagBytes, r.WriteLagBytes, r.FlushLagBytes, r.ReplayLagBytes = nil, nil, nil, nil
+				r.WriteLag, r.FlushLag, r.ReplayLag = nil, nil, nil
+				status.Replicas = []db.ReplicaInfo{r}
+			})
+			cycle()
+			Expect(text()).To(ContainSubstring("fresh | 401 | 10.0.0.7 | startup | async | - | - | - | - | - | - | -"))
+		})
+
+		It("shows an invalidated slot's reason, and when a 17+ slot went inactive", func() {
+			since := time.Now().Add(-3 * time.Hour)
+			set(func() {
+				status.Slots = []db.ReplicationSlot{{Name: "dead", Type: "logical", Plugin: "pgoutput", Database: "app", InvalidationReason: "wal_removed", InactiveSince: &since}}
+			})
+			cycle()
+			Expect(text()).To(And(ContainSubstring("invalidated: wal_removed"), ContainSubstring("3h ago"), ContainSubstring("logical")))
+			Expect(rowColor(v.table, rowWith(v.table, "dead"))).To(Equal(theme.ColorRed))
+		})
+	})
+
+	Describe("on a standby", func() {
+		BeforeEach(func() { set(func() { status = standby() }); cycle() })
+
+		It("shows the receiver, the received vs replayed gap and the replay delay", func() {
+			Expect(text()).To(And(
+				ContainSubstring("STANDBY"),
+				ContainSubstring("WAL receiver (pid 77) | streaming | 10.0.0.1:5432 | node2_slot | 0/5000060 | 0/5000028 | 56 B | 3.0s | running | 2s ago"),
+			))
+			Expect(rowColor(v.table, rowWith(v.table, "WAL receiver (pid 77)"))).To(Equal(theme.ColorFg))
+		})
+
+		It("explains that replay delay is meaningless against an idle primary", func() {
+			Expect(text()).To(And(ContainSubstring("REPLAY DELAY"), ContainSubstring("idle")))
+		})
+
+		It("is not an empty state, and has no replica section when nothing is cascaded", func() {
+			Expect(text()).NotTo(ContainSubstring("No replication configured"))
+			Expect(text()).NotTo(ContainSubstring("REPLICAS"))
+			Expect(v.ItemCount()).To(Equal(1))
+		})
+
+		It("flags paused replay", func() {
+			set(func() { status.Standby.Pause = db.ReplayPaused })
+			cycle()
+			Expect(text()).To(ContainSubstring("PAUSED"))
+			Expect(rowColor(v.table, rowWith(v.table, "WAL receiver (pid 77)"))).To(Equal(theme.ColorRed))
+		})
+
+		It("says so when no WAL receiver runs", func() {
+			set(func() { status.Standby = &db.StandbyStatus{Pause: db.ReplayRunning, ReplayLSN: "0/1000000"} })
+			cycle()
+			Expect(text()).To(And(ContainSubstring("no WAL receiver"), ContainSubstring("No WAL receiver is running")))
+		})
+
+		It("marks a replay delay on a caught-up standby as probably idle", func() {
+			set(func() { status.Standby.GapBytes, status.Standby.ReplayDelay = i64(0), dur(20*time.Minute) })
+			cycle()
+			Expect(text()).To(ContainSubstring("20m0s (idle?)"))
+		})
+
+		It("shows a hidden receiver as hidden with the privilege hint", func() {
+			set(func() {
+				status.Standby = &db.StandbyStatus{HasReceiver: true, ReceiverHidden: true, ReceiverPID: 9, ReplayLSN: "0/1", Pause: db.ReplayRunning}
+			})
+			cycle()
+			Expect(text()).To(And(ContainSubstring("hidden"), ContainSubstring("pg_monitor")))
+			Expect(text()).NotTo(ContainSubstring("No WAL receiver is running"))
+		})
+
+		It("lists cascaded downstream replicas, measured against this standby", func() {
+			set(func() { status.Replicas = []db.ReplicaInfo{replica("cascade", 500)} })
+			cycle()
+			Expect(text()).To(And(ContainSubstring("DOWNSTREAM REPLICAS (1)"), ContainSubstring("cascade")))
+		})
+	})
+
+	Describe("with nothing to show", func() {
+		It("says no replication is configured, apart from a failure", func() {
+			set(func() { status = &db.ReplicationStatus{} })
+			cycle()
+			Expect(text()).To(ContainSubstring("No replication configured"))
+			Expect(text()).NotTo(ContainSubstring("Cannot load"))
+			Expect(v.table.GetTitle()).To(BeEmpty())
+			Expect(v.ItemCount()).To(BeZero())
+			Expect(v.selectedKey()).To(BeEmpty(), "the explanation is not a row")
+			n, got := rec.latest("replication")
+			Expect(n).To(Equal(1))
+			Expect(got).NotTo(HaveOccurred())
+		})
+
+		It("shows the error, not the empty state, when the first load fails", func() {
+			set(func() { err = io.ErrUnexpectedEOF })
+			cycle()
+			Expect(text()).To(ContainSubstring("Cannot load"))
+			Expect(text()).NotTo(ContainSubstring("No replication configured"))
+			Expect(v.ItemCount()).To(BeZero())
+			_, got := rec.latest("replication")
+			Expect(got).To(MatchError(io.ErrUnexpectedEOF))
+		})
+
+		It("shows nothing, not the empty state, before the first fetch", func() {
+			v.render()
+			Expect(text()).NotTo(ContainSubstring("No replication configured"))
+		})
+	})
+
+	Describe("when a fetch fails after rows loaded", func() {
+		It("keeps the last good rows, marks them stale and recovers", func() {
+			cycle()
+			set(func() { err = io.ErrUnexpectedEOF })
+			cycle()
+			Expect(text()).To(ContainSubstring("stuck_slot"))
+			Expect(v.table.GetTitle()).To(And(ContainSubstring("STALE"), ContainSubstring("connection lost")))
+			Expect(v.table.GetBorderColor()).To(Equal(theme.ColorRed))
+			Expect(v.ItemCount()).To(Equal(5))
+
+			set(func() { err, status = nil, &db.ReplicationStatus{Replicas: []db.ReplicaInfo{replica("node2", 201)}} })
+			cycle()
+			Expect(text()).NotTo(ContainSubstring("stuck_slot"))
+			Expect(v.table.GetTitle()).To(BeEmpty())
+			Expect(v.table.GetBorderColor()).To(Equal(theme.ColorBorder))
+		})
+
+		It("does not turn an outage into the empty state", func() {
+			set(func() { status = &db.ReplicationStatus{} })
+			cycle()
+			set(func() { err = io.ErrUnexpectedEOF })
+			cycle()
+			Expect(v.table.GetTitle()).To(ContainSubstring("STALE"))
+		})
+	})
+
+	Describe("selection", func() {
+		BeforeEach(cycle)
+
+		It("follows the slot, not the row number, when the sort order changes", func() {
+			v.table.Select(rowWith(v.table, "idle_slot"), 0)
+			Expect(v.selectedKey()).To(Equal("slot/idle_slot"))
+
+			// idle_slot now retains the most WAL, and moves up the list.
+			set(func() {
+				status.Slots = []db.ReplicationSlot{slot("active_slot", true, 1*mib), slot("stuck_slot", false, 3*gib), slot("idle_slot", false, 9*gib)}
+			})
+			cycle()
+			Expect(v.selectedKey()).To(Equal("slot/idle_slot"))
+			Expect(rowWith(v.table, "idle_slot")).To(BeNumerically("<", rowWith(v.table, "stuck_slot")))
+		})
+
+		It("follows a standby when another connects above it", func() {
+			v.table.Select(rowWith(v.table, "node3"), 0)
+			Expect(v.selectedKey()).To(Equal("replica/202"))
+			set(func() { status.Replicas = append([]db.ReplicaInfo{replica("aaa", 100)}, status.Replicas...) })
+			cycle()
+			Expect(v.selectedKey()).To(Equal("replica/202"))
+		})
+
+		It("keeps the row through failure and recovery", func() {
+			v.table.Select(rowWith(v.table, "stuck_slot"), 0)
+			set(func() { err = io.ErrUnexpectedEOF })
+			cycle()
+			Expect(v.selectedKey()).To(Equal("slot/stuck_slot"))
+			set(func() { err = nil })
+			cycle()
+			Expect(v.selectedKey()).To(Equal("slot/stuck_slot"))
+		})
+
+		It("lands on a real row, never a header, when the selected row disappears", func() {
+			v.table.Select(rowWith(v.table, "idle_slot"), 0)
+			set(func() { status.Slots = []db.ReplicationSlot{slot("active_slot", true, 1*mib)} })
+			cycle()
+			Expect(v.selectedKey()).NotTo(BeEmpty())
+		})
+
+		It("starts on an item, not on a section title", func() {
+			Expect(v.selectedKey()).NotTo(BeEmpty())
+		})
+	})
+
+	Describe("filtering", func() {
+		BeforeEach(cycle)
+
+		It("keeps matching rows across sections and drops empty sections", func() {
+			v.SetFilter("stuck")
+			Expect(text()).To(ContainSubstring("stuck_slot"))
+			Expect(text()).NotTo(ContainSubstring("idle_slot"))
+			Expect(text()).NotTo(ContainSubstring("node2"))
+			Expect(text()).NotTo(ContainSubstring("REPLICAS"))
+			Expect(v.selectedKey()).To(Equal("slot/stuck_slot"))
+		})
+
+		It("matches a standby by client address", func() {
+			v.SetFilter("10.0.0.7")
+			Expect(text()).To(And(ContainSubstring("node2"), ContainSubstring("node3")))
+			Expect(text()).NotTo(ContainSubstring("stuck_slot"))
+		})
+
+		It("says so when nothing matches", func() {
+			v.SetFilter("zzz")
+			Expect(text()).To(ContainSubstring("No rows match the filter"))
+			Expect(text()).NotTo(ContainSubstring("No replication configured"))
+			Expect(v.selectedKey()).To(BeEmpty())
+		})
+
+		It("does not hide the standby row behind an unrelated filter on a primary", func() {
+			set(func() { status = standby() })
+			cycle()
+			v.SetFilter("node2_slot")
+			Expect(text()).To(ContainSubstring("WAL receiver"))
+			v.SetFilter("zzz")
+			Expect(text()).To(ContainSubstring("No rows match the filter"))
+		})
+	})
+
+	It("escapes brackets in names so they render verbatim", func() {
+		set(func() { status.Slots = []db.ReplicationSlot{slot("[red]x", false, 1)} })
+		cycle()
+		cell := v.table.GetCell(rowWith(v.table, escapeTags("[red]x")), 0)
+		Expect(cell.Text).To(Equal(escapeTags("[red]x")))
+		Expect(cell.Text).NotTo(Equal("[red]x"), "a raw bracket would be read as a color tag")
+	})
+
+	Describe("refresh loop", func() {
+		var (
+			r       *refresh.Refresher
+			timers  *refreshtest.Timers
+			app     *tview.Application
+			fetched chan struct{}
+		)
+		const wait = 2 * time.Second
+
+		BeforeEach(func() {
+			r, timers = refreshtest.New(2 * time.Second)
+			v = NewReplicationView(nil, r)
+			fetched = make(chan struct{}, 16)
+			v.SetFetch(func(context.Context) (*db.ReplicationStatus, error) {
+				fetched <- struct{}{}
+				return &db.ReplicationStatus{}, nil
+			})
+			app = tview.NewApplication().SetScreen(tcell.NewSimulationScreen("UTF-8"))
+			app.SetRoot(v.Table(), true)
+			appDone := make(chan struct{})
+			go func() { defer close(appDone); _ = app.Run() }()
+			DeferCleanup(func() { v.Stop(); app.Stop(); <-appDone })
+
+			v.Start(app)
+			Eventually(fetched).WithTimeout(wait).Should(Receive(), "initial load")
+		})
+
+		It("polls every 5s, never faster than the shared interval", func() {
+			Expect(timers.Count()).To(Equal(1))
+			Expect(timers.Period(0)).To(Equal(5 * time.Second))
+		})
+
+		It("does not refetch while paused, and refetches on resume", func() {
+			r.SetPaused(true)
+			timers.FirePaused(0)
+			Expect(fetched).NotTo(Receive())
+			r.SetPaused(false)
+			Eventually(fetched).WithTimeout(wait).Should(Receive())
+		})
+
+		It("a second Start replaces the first loop and Stop is idempotent", func() {
+			v.Start(app)
+			Eventually(fetched).WithTimeout(wait).Should(Receive())
+			r.Refresh()
+			Eventually(fetched).WithTimeout(wait).Should(Receive())
+			Expect(fetched).NotTo(Receive())
+			v.Stop()
+			v.Stop()
+		})
+	})
+})
+
+func ptrTime(t time.Time) *time.Time { return &t }
