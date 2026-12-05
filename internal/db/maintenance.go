@@ -47,7 +47,7 @@ type MaintenanceJob struct {
 	// Autovacuum is set for a job run by an autovacuum worker.
 	Autovacuum bool
 	// Wraparound is set for an autovacuum that runs "to prevent wraparound":
-	// it cannot be cancelled by a conflicting lock and means the table is
+	// it cannot be canceled by a conflicting lock and means the table is
 	// close to the XID limit.
 	Wraparound bool
 	// Hidden is set when the server withheld the job's details (the role may

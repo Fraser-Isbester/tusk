@@ -225,7 +225,7 @@ var _ = Describe("GetMaintenance against PostgreSQL", Label("integration"), Orde
 					hidden = &st.Jobs[i]
 				}
 			}
-			if hidden != nil { // the vacuum may have been cancelled already on a slow server
+			if hidden != nil { // the vacuum may have been canceled already on a slow server
 				Expect(hidden.Hidden).To(BeTrue())
 				Expect(hidden.Phase).To(BeEmpty())
 				Expect(hidden.BlocksTotal).To(BeNil(), "hidden counters are unknown, not zero")
@@ -236,7 +236,7 @@ var _ = Describe("GetMaintenance against PostgreSQL", Label("integration"), Orde
 			var vacErr error
 			Eventually(done).WithTimeout(10 * time.Second).Should(Receive(&vacErr))
 			var pgErr *pgconn.PgError
-			Expect(errors.As(vacErr, &pgErr)).To(BeTrue(), "the vacuum was cancelled: %v", vacErr)
+			Expect(errors.As(vacErr, &pgErr)).To(BeTrue(), "the vacuum was canceled: %v", vacErr)
 			Expect(pgErr.Code).To(Equal("57014")) // query_canceled
 		})
 	})

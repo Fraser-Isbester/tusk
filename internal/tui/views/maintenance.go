@@ -262,7 +262,7 @@ func holderLevel(h db.XminHolder, freezeMaxAge int64, now time.Time) level {
 }
 
 // jobLevel flags a vacuum that runs to prevent wraparound: the table is close
-// to the limit and the job cannot be cancelled by a lock request.
+// to the limit and the job cannot be canceled by a lock request.
 func jobLevel(j db.MaintenanceJob) level {
 	switch {
 	case j.Hidden:
