@@ -180,17 +180,24 @@ var _ = Describe("GetMaintenance against PostgreSQL", Label("integration"), Orde
 				SET vacuum_cost_limit = 1;
 			`)
 			done := pgtest.Background(ctx, c, "VACUUM vac_big")
+			// Registered right after the goroutine starts so it runs before the
+			// connection is closed, even when an assertion below fails.
+			DeferCleanup(func() { _ = database.CancelQuery(context.Background(), pid); <-done })
 
+			// The first sample can be the initializing phase, where the heap size
+			// is not known yet (total 0): wait for a row that has a block count
+			// rather than depending on catching a particular phase.
 			var job db.MaintenanceJob
 			Eventually(func() bool {
 				for _, j := range status(database).Jobs {
 					if j.PID == pid {
 						job = j
-						return true
+						_, ok := j.Percent()
+						return ok
 					}
 				}
 				return false
-			}).WithTimeout(10*time.Second).WithPolling(100*time.Millisecond).Should(BeTrue(), "the vacuum shows up in progress")
+			}).WithTimeout(15*time.Second).WithPolling(100*time.Millisecond).Should(BeTrue(), "the vacuum shows up in progress with a block count")
 
 			pct, ok := job.Percent()
 			Expect(job).To(And(
