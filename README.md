@@ -90,7 +90,7 @@ WantedBy=multi-user.target
 
 ## Configuration
 
-`~/.config/tusk/config.yaml`
+`~/.config/tusk/config.yaml`. The file is read strictly: an unknown key is a load error that names the key, its line and the profile (with a "did you mean" hint), so a typo such as `read_only: true` cannot silently leave a profile writable. Older configs with keys tusk never read now need those keys removed.
 
 ```yaml
 default_profile: dev
@@ -191,7 +191,7 @@ Still allowed: everything that reads (all views, violations, the dry-run annotat
 
 What it does not do: it is a check inside tusk, not a database privilege restriction. It does not
 stop another client using the same credentials, and it does not rely on `default_transaction_read_only`
-or session settings, which do not block `pg_cancel_backend` / `pg_terminate_backend`. For a hard guarantee,
+or session settings, which do not block `pg_cancel_backend` / `pg_terminate_backend`. Inside tusk the check is structural (every signal goes through one guarded function, and a test enforces that on the source), but it covers tusk's own code only. For a hard guarantee,
 also connect as a role that is not a superuser and has not been granted `pg_signal_backend`, so the server refuses the
 signal whatever tusk does. (Seeing other users' session details still needs `pg_read_all_stats` or `pg_monitor`, which do not allow signaling.)
 

@@ -150,8 +150,8 @@ func Load() (*Config, error) {
 	if err == nil {
 		data, readErr := os.ReadFile(cfgPath) //nolint:gosec // path from configPath(), not user input
 		if readErr == nil {
-			cfg := &Config{}
-			if parseErr := yaml.Unmarshal(data, cfg); parseErr != nil {
+			cfg, parseErr := decodeConfig(data)
+			if parseErr != nil {
 				return nil, fmt.Errorf("parsing config %s: %w", cfgPath, parseErr)
 			}
 			applyProfileDefaults(cfg)
