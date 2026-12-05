@@ -1097,6 +1097,7 @@ func (a *App) showViolationDetail(v rules.Violation) {
 
 func (a *App) Run() error {
 	a.startServerInfoPoller()
+	a.startCapabilityCheck()
 	a.app.SetRoot(a.layout, true)
 	return a.app.Run()
 }
