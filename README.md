@@ -263,6 +263,31 @@ frozen, so you can read a busy screen without disabling enforcement. Violations
 recorded meanwhile appear when you resume or refresh. Keys typed into the
 `:` prompt, the `/` filter and the rule form are never treated as shortcuts.
 
+### Connection health and errors
+
+The status bar always says whether the data on screen can be trusted. A quiet
+green `● ok` means every fetch is succeeding. `DEGRADED` (yellow) names the
+resources whose fetches are failing (`locks`, `tables`, ...); `DISCONNECTED`
+(red) means every fetch is failing. Both show `last good Ns ago`, and the
+header adds the cause. It sits next to the `PAUSED` badge, so a paused screen
+over a dead connection shows both. It recovers on its own as soon as fetches
+succeed again; there is nothing to restart.
+
+A view whose fetch fails never goes blank. It keeps the last good rows, turns
+its border red and puts a one-line `STALE` title on it with the time the rows
+were last good and the cause. If the very first load fails it shows `ERROR`
+and a `Cannot load` row instead of an empty table, so a failure is never
+mistaken for an idle server. Causes are worded from the error type or SQLSTATE,
+for example:
+
+| Cause | Shown |
+| --- | --- |
+| Permission denied (`42501`) | grant `pg_monitor` or `pg_read_all_stats` to the role |
+| Connection refused, lost or server restarting | `connection refused` / `connection lost`, retrying |
+| Timeout or `statement_timeout` | `timed out`, retrying |
+| `pg_stat_statements` missing or not preloaded | add it to `shared_preload_libraries` and `CREATE EXTENSION` |
+| Anything else | the raw error, one line, truncated, with passwords masked |
+
 ## Development
 
 ```bash

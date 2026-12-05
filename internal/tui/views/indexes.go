@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
@@ -19,8 +20,11 @@ import (
 type Indexes struct {
 	table      *tview.Table
 	db         *db.DB
+	fetch      func(context.Context) ([]db.IndexInfo, error)
 	data       []db.IndexInfo
 	filterText string
+	status     fetchStatus
+	health     health.Reporter
 	mu         sync.Mutex
 	ticker     *refresh.Ticker
 	clock      refresh.Clock
@@ -30,9 +34,11 @@ type Indexes struct {
 // NewIndexesView creates a new Indexes view.
 func NewIndexesView(database *db.DB, clock refresh.Clock) *Indexes {
 	v := &Indexes{
-		table: tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
-		db:    database,
-		clock: clock,
+		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
+		db:     database,
+		clock:  clock,
+		fetch:  database.GetIndexes,
+		health: health.Discard,
 	}
 	v.table.SetBackgroundColor(tcell.ColorDefault)
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
@@ -41,6 +47,13 @@ func NewIndexesView(database *db.DB, clock refresh.Clock) *Indexes {
 
 // Table returns the underlying tview.Table.
 func (v *Indexes) Table() *tview.Table { return v.table }
+
+// SetHealth directs fetch outcomes to r. Call before Start.
+func (v *Indexes) SetHealth(r health.Reporter) {
+	if r != nil {
+		v.health = r
+	}
+}
 
 // ItemCount returns the number of indexes.
 func (v *Indexes) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v.data) }
@@ -86,14 +99,16 @@ func (v *Indexes) SetFilter(text string) {
 }
 
 func (v *Indexes) refresh() {
-	ctx := context.Background()
-	data, err := v.db.GetIndexes(ctx)
+	data, err := fetchWithTimeout(v.fetch)
+	v.health.Report("indexes", err)
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	if err != nil {
+		v.status.failed(err)
 		return
 	}
-	v.mu.Lock()
 	v.data = data
-	v.mu.Unlock()
+	v.status.succeeded(time.Now())
 }
 
 func (v *Indexes) render() {
@@ -101,6 +116,7 @@ func (v *Indexes) render() {
 	defer v.mu.Unlock()
 	sel, _ := v.table.GetSelection()
 	v.table.Clear()
+	v.status.decorate(v.table)
 
 	headers := []string{"TABLE", "INDEX", "SCANS", "SIZE"}
 	for col, h := range headers {
@@ -113,6 +129,8 @@ func (v *Indexes) render() {
 		}
 		v.table.SetCell(0, col, cell)
 	}
+
+	v.status.placeholder(v.table)
 
 	row := 1
 	for _, idx := range v.data {

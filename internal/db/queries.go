@@ -3,8 +3,11 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // ---------------------------------------------------------------------------
@@ -396,17 +399,21 @@ func (d *DB) GetRoles(ctx context.Context) ([]RoleInfo, error) {
 }
 
 // GetSlowQueries returns the top 50 queries by total execution time from
-// pg_stat_statements. Returns an empty slice if the extension is not installed.
+// pg_stat_statements. It returns an *ExtensionError when the extension is not
+// installed or not loaded, so callers can tell that apart from "no slow
+// queries" and from a failed connection.
 func (d *DB) GetSlowQueries(ctx context.Context) ([]SlowQuery, error) {
 	var exists int
-	err := d.pool.QueryRow(ctx, queryCheckPgStatStatements).Scan(&exists)
-	if err != nil {
-		return []SlowQuery{}, nil
+	if err := d.pool.QueryRow(ctx, queryCheckPgStatStatements).Scan(&exists); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, &ExtensionError{Name: "pg_stat_statements", Err: err}
+		}
+		return nil, fmt.Errorf("checking pg_stat_statements: %w", err)
 	}
 
 	rows, err := d.pool.Query(ctx, querySlowQueries)
 	if err != nil {
-		return nil, fmt.Errorf("querying slow queries: %w", err)
+		return nil, fmt.Errorf("querying slow queries: %w", wrapMissingExtension("pg_stat_statements", err))
 	}
 	defer rows.Close()
 
@@ -427,7 +434,7 @@ func (d *DB) GetSlowQueries(ctx context.Context) ([]SlowQuery, error) {
 		queries = append(queries, q)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterating slow query rows: %w", err)
+		return nil, fmt.Errorf("iterating slow query rows: %w", wrapMissingExtension("pg_stat_statements", err))
 	}
 	return queries, nil
 }
