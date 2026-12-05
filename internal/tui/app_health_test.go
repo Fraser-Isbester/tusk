@@ -16,7 +16,7 @@ var _ = Describe("connection health indicator", func() {
 	var a *App
 
 	BeforeEach(func() {
-		a = NewApp(testSession("test", "", "tester", false), nil)
+		a = NewApp(testSession("test", ""), nil)
 		DeferCleanup(func() {
 			for _, v := range a.viewMap {
 				v.Stop()

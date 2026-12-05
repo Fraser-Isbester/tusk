@@ -43,7 +43,7 @@ var _ = Describe("blocking view in the app", func() {
 	)
 
 	BeforeEach(func() {
-		a = NewApp(testSession("test", "", "tester", false), nil)
+		a = NewApp(testSession("test", ""), nil)
 		bv = a.viewMap["blocking"].(*views.Blocking)
 		DeferCleanup(func() {
 			for _, v := range a.viewMap {

@@ -96,7 +96,7 @@ func (r *sessionRuntime) stopAndWait() {
 
 // startRuntime starts the UI-side goroutines for the bound session.
 func (a *App) startRuntime() {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background()) //nolint:gosec // cancel is stored on the runtime and called by stop
 	rt := &sessionRuntime{cancel: cancel}
 	a.rt = rt
 
@@ -260,7 +260,7 @@ func (a *App) beginSwitch(spec session.Spec, what string) {
 		a.flashStatus("already connecting: Esc cancels", flashWarn)
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background()) //nolint:gosec // cancel is stored on the attempt and called by cancelSwitch or shutdown
 	sw := &switchAttempt{cancel: cancel}
 	a.switching = sw
 	a.showConnecting(what)

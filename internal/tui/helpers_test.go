@@ -7,18 +7,18 @@ import (
 )
 
 // testSession is a session over an empty fake source, never started.
-func testSession(name, color, user string, readonly bool) *session.Session {
+func testSession(name, color string) *session.Session {
 	return session.New(session.Parts{
 		Name:     name,
-		Profile:  config.Profile{Color: color, Readonly: readonly},
-		ConnUser: user,
+		Profile:  config.Profile{Color: color},
+		ConnUser: "tester",
 		Source:   &dbtest.Fake{},
 	})
 }
 
 // testSessionWith is testSession with the parts adjusted.
-func testSessionWith(name string, adjust func(*session.Parts)) *session.Session {
-	p := session.Parts{Name: name, ConnUser: "tester", Source: &dbtest.Fake{}}
+func testSessionWith(adjust func(*session.Parts)) *session.Session {
+	p := session.Parts{Name: "test", ConnUser: "tester", Source: &dbtest.Fake{}}
 	adjust(&p)
 	return session.New(p)
 }

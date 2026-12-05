@@ -131,7 +131,7 @@ var _ = Describe("Session", func() {
 		It("leaves no goroutine behind", func() {
 			ids := gleak.Goroutines()
 			p := parts()
-			p.Rules = compile(`state == "active"`)
+			p.Rules = compile()
 			s := session.New(p)
 			s.Start()
 			Eventually(l.snapshot).Should(ContainElement("poll"))
@@ -143,7 +143,7 @@ var _ = Describe("Session", func() {
 	Describe("the engine", func() {
 		It("belongs to the session and is bound to its source", func() {
 			p := parts()
-			p.Rules = compile(`state == "active"`)
+			p.Rules = compile()
 			s := session.New(p)
 			Expect(s.Engine()).NotTo(BeNil())
 			Expect(s.Engine().Rules()).To(HaveLen(1))
@@ -152,7 +152,7 @@ var _ = Describe("Session", func() {
 		It("does not exist for a profile without rules until one is added", func() {
 			s := session.New(parts())
 			Expect(s.Engine()).To(BeNil())
-			e := s.EnsureEngine(compile(`state == "active"`))
+			e := s.EnsureEngine(compile())
 			Expect(e).NotTo(BeNil())
 			Expect(s.EnsureEngine(nil)).To(BeIdenticalTo(e))
 		})
@@ -160,7 +160,7 @@ var _ = Describe("Session", func() {
 		It("evaluates snapshots of its own session only", func() {
 			src.Queries = []db.Query{{ResourceBase: db.ResourceBase{PID: 7, State: "active"}, QueryText: "select 1"}}
 			p := parts()
-			p.Rules = compile(`state == "active"`)
+			p.Rules = compile()
 			s := session.New(p)
 			s.Start()
 			DeferCleanup(s.Close)
@@ -186,8 +186,8 @@ func countOf(ss []string, s string) int {
 	return n
 }
 
-func compile(when string) []rules.Rule {
-	r, err := rules.BuildRules([]rules.RuleConfig{{Name: "r", Resource: "query", When: when, Action: "log"}}, true)
+func compile() []rules.Rule {
+	r, err := rules.BuildRules([]rules.RuleConfig{{Name: "r", Resource: "query", When: `state == "active"`, Action: "log"}}, true)
 	Expect(err).NotTo(HaveOccurred())
 	return r
 }

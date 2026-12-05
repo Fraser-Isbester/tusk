@@ -25,7 +25,7 @@ type Fake struct {
 	Err error
 
 	mu         sync.Mutex
-	cancelled  []int
+	canceled   []int
 	terminated []int
 	closed     bool
 }
@@ -71,7 +71,7 @@ func (f *Fake) ListDatabases(context.Context) ([]string, error) { return f.Datab
 func (f *Fake) CancelQuery(_ context.Context, pid int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.cancelled = append(f.cancelled, pid)
+	f.canceled = append(f.canceled, pid)
 	return f.Err
 }
 
@@ -82,11 +82,11 @@ func (f *Fake) TerminateBackend(_ context.Context, pid int) error {
 	return f.Err
 }
 
-// Cancelled returns the pids passed to CancelQuery.
-func (f *Fake) Cancelled() []int {
+// Canceled returns the pids passed to CancelQuery.
+func (f *Fake) Canceled() []int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]int(nil), f.cancelled...)
+	return append([]int(nil), f.canceled...)
 }
 
 // Terminated returns the pids passed to TerminateBackend.

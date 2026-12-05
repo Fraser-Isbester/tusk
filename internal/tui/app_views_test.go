@@ -32,7 +32,7 @@ var _ = Describe("slow queries, databases and roles views", func() {
 	var a *App
 
 	BeforeEach(func() {
-		a = NewApp(testSession("test", "", "tester", false), nil)
+		a = NewApp(testSession("test", ""), nil)
 		// No database: give the three views something to fetch from.
 		a.viewMap["slow"].(*views.SlowQueries).SetFetch(func(context.Context) ([]db.SlowQuery, error) { return nil, nil })
 		a.viewMap["databases"].(*views.Databases).SetFetch(func(context.Context) ([]db.DatabaseInfo, error) { return nil, nil })

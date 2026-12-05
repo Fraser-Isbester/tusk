@@ -77,11 +77,10 @@ type world struct {
 
 func newWorld() *world {
 	w := &world{ev: &events{}, srcs: map[string]*dbtest.Fake{}, opened: make(chan context.Context, 8), done: make(chan error, 1)}
-	mkSrc := func(name string, pid int) *dbtest.Fake {
+	mkSrc := func(name string, pid int) {
 		f := &dbtest.Fake{Name: name, Databases: []string{"orders", "postgres"}}
 		f.Queries = []db.Query{{ResourceBase: db.ResourceBase{PID: pid, State: "active", App: name}, QueryText: "select " + name}}
 		w.srcs[name] = f
-		return f
 	}
 	mkSrc("alpha", 101)
 	mkSrc("beta", 202)
@@ -314,7 +313,7 @@ var _ = Describe("command bar completion", func() {
 	var a *App
 	BeforeEach(func() {
 		cfg := &config.Config{Profiles: map[string]config.Profile{"dev": {}, "prod": {}, "Prod-East": {}}}
-		a = NewApp(testSession("dev", "", "tester", false), cfg)
+		a = NewApp(testSession("dev", ""), cfg)
 	})
 
 	It("offers profile names after :profile and :ctx", func() {

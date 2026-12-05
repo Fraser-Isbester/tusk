@@ -32,7 +32,7 @@ var _ = Describe("pause and refresh keys", func() {
 	var a *App
 
 	BeforeEach(func() {
-		a = NewApp(testSession("test", "", "tester", false), nil)
+		a = NewApp(testSession("test", ""), nil)
 		DeferCleanup(func() {
 			for _, v := range a.viewMap {
 				v.Stop()
@@ -111,7 +111,7 @@ var _ = Describe("pause and refresh keys", func() {
 
 		It("is inert in the rule form", func() {
 			cfg := &config.Config{Profiles: map[string]config.Profile{"dev": {}}}
-			a = NewApp(testSession("dev", "", "tester", false), cfg)
+			a = NewApp(testSession("dev", ""), cfg)
 			DeferCleanup(func() {
 				for _, v := range a.viewMap {
 					v.Stop()
@@ -168,7 +168,7 @@ var _ = Describe("rules evaluation while paused", func() {
 		}, false)
 		Expect(err).NotTo(HaveOccurred())
 		src := &stubSource{}
-		sess := testSessionWith("test", func(p *session.Parts) {
+		sess := testSessionWith(func(p *session.Parts) {
 			p.Source = src
 			p.Rules = built
 			p.Refresh = time.Hour

@@ -151,7 +151,7 @@ func (s *Session) EnsureEngine(compiled []rules.Rule) *rules.Engine {
 // returns at once and runs once; later calls do nothing.
 func (s *Session) Start() {
 	s.startOnce.Do(func() {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(context.Background()) //nolint:gosec // cancel is stored and called by Close
 		s.mu.Lock()
 		s.cancel = cancel
 		s.mu.Unlock()
