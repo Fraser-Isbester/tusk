@@ -161,8 +161,9 @@ func (ev *evaluator) eval(e ast.Expr, depth int) []string {
 // the matching argument. Taking one value per argument keeps this cheap; a
 // format with literal text around an unknown argument still shows that text.
 func (ev *evaluator) sprintf(call *ast.CallExpr, depth int) []string {
-	var out []string
-	for _, format := range ev.eval(call.Args[0], depth+1) {
+	formats := ev.eval(call.Args[0], depth+1)
+	out := make([]string, 0, len(formats))
+	for _, format := range formats {
 		var b strings.Builder
 		arg := 1
 		for i := 0; i < len(format); i++ {
