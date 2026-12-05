@@ -81,14 +81,27 @@ cleanly on `SIGINT`/`SIGTERM`.
 | `--log-format text\|json` | `text` | Format of operational logs, which go to stderr. |
 
 Every violation event (`detected`, `action`, `cooldown`, `sent`, `error`, `closed`) is audited,
-including dry-run actions (`"dry_run": true`) that were not executed:
+including dry-run actions that were not executed:
 
 ```json
-{"time":"2026-01-02T03:04:05.123456789Z","kind":"sent","message":"executed terminate on PID 4242","rule":"kill-idle-in-txn","resource":"transaction","pid":4242,"action":"terminate","dry_run":false,"user":"app","app":"billing","database":"prod","client_addr":"10.0.0.7","state":"idle in transaction","query":"SELECT 1"}
+{"time":"2026-01-02T03:04:05.123456789Z","seq":12,"violation_id":3,"kind":"sent","message":"executed terminate on PID 4242","rule":"kill-idle-in-txn","resource":"transaction","pid":4242,"action":"terminate","dry_run":false,"user":"app","app":"billing","database":"prod","client_addr":"10.0.0.7","state":"idle in transaction","query":"SELECT 1"}
 ```
 
-Resource context fields (`user`, `app`, `database`, `client_addr`, `state`, `query`) are omitted when
-empty; lock violations carry `blocking_pid`. `query` is truncated to 1024 characters.
+- `seq` increases across all events of a run and is the authoritative order (lines can be written out
+  of order when a manual action races the evaluation loop); `violation_id` correlates the events of
+  one violation. Both restart from 1 when `tuskd` restarts.
+- `dry_run` is true when the rule is dry-run and this event's action was therefore suppressed. Actions
+  triggered manually from the TUI run even for dry-run rules; those events carry `"manual":true` and
+  `"dry_run":false`.
+- Resource context fields (`user`, `app`, `database`, `client_addr`, `state`, `query`) are omitted when
+  empty; lock violations carry `blocking_pid`. `query` is truncated to 1024 characters.
+- Auditing is best-effort: if the sink fails (disk full, closed pipe) the daemon keeps enforcing, logs
+  the failure to stderr at most once a minute, and logs `audit recovered` with the number of lost events
+  when writes succeed again. A fail-closed option is tracked separately. With stdout auditing, a reader
+  that closes the pipe terminates `tuskd`.
+- `sent`, `error` and `closed` events are fsynced to the audit file; `sent` and `error` are also logged
+  to stderr. `log` rules write an event to the audit stream instead of a stderr line.
+- Until SIGHUP reopen lands, rotate the audit file with `copytruncate`.
 
 **systemd unit** (`/etc/systemd/system/tuskd.service`):
 ```ini

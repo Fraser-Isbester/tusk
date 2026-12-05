@@ -89,7 +89,7 @@ func main() {
 					slog.Error("closing audit log", "err", err)
 				}
 			}()
-			engine.SetEventSink(audit.NewJSONSink(auditOut))
+			engine.SetEventSink(logSink{next: audit.NewJSONSink(auditOut)})
 
 			slog.Info("tuskd started", "profile", profileName, "rules", engine.RuleCount(), "interval", intervalFlag.String())
 
@@ -125,11 +125,27 @@ func setupLogger(w io.Writer, format string) error {
 	return nil
 }
 
+// logSink forwards to the audit sink and mirrors enforcement activity to the
+// operational log, so it stays visible in journald when --audit-file is set.
+type logSink struct{ next rules.EventSink }
+
+func (l logSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
+	l.next.ViolationEvent(v, e)
+	attrs := []any{"rule", v.RuleName, "pid", v.PID, "action", v.ActionName, "manual", e.Manual, "message", e.Message}
+	switch e.Kind {
+	case rules.EventError:
+		slog.Warn("action failed", attrs...)
+	case rules.EventSent:
+		slog.Info("action executed", attrs...)
+	}
+}
+
 // openAudit returns the audit destination and a function that flushes and
 // closes it. "-" selects stdout, which is never closed.
 func openAudit(path string, stdout io.Writer) (io.Writer, func() error, error) {
 	if path == "-" {
-		return stdout, func() error { return nil }, nil
+		// Hide any Sync method: fsync on a pipe or tty fails and means nothing.
+		return struct{ io.Writer }{stdout}, func() error { return nil }, nil
 	}
 	f, err := audit.OpenFile(path)
 	if err != nil {

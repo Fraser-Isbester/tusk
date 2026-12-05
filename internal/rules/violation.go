@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -25,13 +26,23 @@ type ViolationEvent struct {
 	Time    time.Time
 	Kind    EventKind
 	Message string
+	// Seq is assigned by the store under its lock when the event is appended;
+	// it increases monotonically across all violations of one store.
+	Seq uint64
+	// Manual marks events produced by ManualAction rather than the engine.
+	Manual bool
 }
 
 // EventSink receives every violation event as it is appended. Implementations
 // must not block the evaluation loop for long and must be safe for concurrent
-// use. v is a snapshot that is safe to read without any store lock. Events of
-// one violation are emitted in append order when appended from one goroutine;
-// concurrent appenders (the daemon loop and ManualAction) may interleave.
+// use. v is a copy that is safe to read without any store lock; its Events
+// field is nil (the emitted event is e), which keeps emission O(1) for
+// long-lived violations.
+//
+// Delivery happens after the store lock is released, so events appended from
+// different goroutines (the daemon loop and ManualAction) may reach the sink
+// out of order. e.Seq is the authoritative order; v.ID() correlates the events
+// of one violation.
 type EventSink interface {
 	ViolationEvent(v Violation, e ViolationEvent)
 }
@@ -65,6 +76,9 @@ type Violation struct {
 	id uint64
 }
 
+// ID identifies the violation within its store (unique per process run).
+func (v *Violation) ID() uint64 { return v.id }
+
 // LastEvent returns the most recent event, or a zero event if empty.
 func (v *Violation) LastEvent() ViolationEvent {
 	if len(v.Events) == 0 {
@@ -94,11 +108,15 @@ type ViolationStore struct {
 	ttl        time.Duration
 	maxSize    int
 	nextID     uint64
+	seq        uint64
 	sink       EventSink
+	lastWarn   time.Time // last cap-eviction warning, rate-limits slog
 }
 
 // SetEventSink installs the sink that receives every appended event. nil
-// disables emission.
+// disables emission. A swap is not a barrier: emissions already queued by
+// concurrent appenders go to the sink that was installed when they were
+// appended, and a sink installed late receives no backfill of earlier events.
 func (s *ViolationStore) SetEventSink(sink EventSink) {
 	s.mu.Lock()
 	s.sink = sink
@@ -113,6 +131,48 @@ func (s *ViolationStore) emitAll(sink EventSink, pending []emission) {
 	for _, p := range pending {
 		sink.ViolationEvent(p.v, p.e)
 	}
+}
+
+// stamp assigns the next sequence number; s.mu must be held.
+func (s *ViolationStore) stamp(e ViolationEvent) ViolationEvent {
+	s.seq++
+	e.Seq = s.seq
+	return e
+}
+
+// forSink returns v without its event log; see EventSink.
+func forSink(v Violation) Violation {
+	v.Events = nil
+	return v
+}
+
+// trimLocked enforces maxSize. Inactive violations go first, oldest first.
+// If only active ones remain over the cap, the oldest active one is evicted
+// with a closed event so its audit trail ends; its cooldown state is lost, so
+// the same backend may be acted on again. The just-added violation (last) is
+// never evicted. s.mu must be held.
+func (s *ViolationStore) trimLocked() []emission {
+	var pending []emission
+	for len(s.violations) > s.maxSize {
+		idx := slices.IndexFunc(s.violations[:len(s.violations)-1], func(v Violation) bool { return !v.Active })
+		if idx < 0 {
+			idx = 0
+			v := &s.violations[0]
+			v.Active = false
+			e := s.stamp(ViolationEvent{Time: time.Now(), Kind: EventClosed, Message: "evicted: violation cap reached"})
+			v.Events = append(v.Events, e)
+			if s.sink != nil {
+				pending = append(pending, emission{forSink(*v), e})
+			}
+			if time.Since(s.lastWarn) > time.Minute {
+				s.lastWarn = time.Now()
+				slog.Warn("violation cap reached: evicted an active violation; its cooldown state is lost",
+					"rule", v.RuleName, "pid", v.PID, "max_violations", s.maxSize)
+			}
+		}
+		s.violations = slices.Delete(s.violations, idx, idx+1)
+	}
+	return pending
 }
 
 // NewViolationStore creates a new violation store.
@@ -162,18 +222,19 @@ func (s *ViolationStore) recordOrUpdateLocked(v Violation, cooldown time.Duratio
 	// New violation
 	s.nextID++
 	v.id = s.nextID
-	s.violations = append(s.violations, v)
-	if len(s.violations) > s.maxSize {
-		s.violations = s.violations[len(s.violations)-s.maxSize:]
-	}
-	s.lastAction[key] = time.Now()
 	// The initial events (detected) were never appended through AppendEvents.
+	for i := range v.Events {
+		v.Events[i] = s.stamp(v.Events[i])
+	}
+	s.violations = append(s.violations, v)
+	s.lastAction[key] = time.Now()
 	var pending []emission
 	if s.sink != nil {
 		for _, e := range v.Events {
-			pending = append(pending, emission{snapshot(v), e})
+			pending = append(pending, emission{forSink(v), e})
 		}
 	}
+	pending = append(pending, s.trimLocked()...)
 	return v.id, true, pending
 }
 
@@ -185,14 +246,12 @@ func (s *ViolationStore) AppendEvents(id uint64, events ...ViolationEvent) bool 
 	found := false
 	for i := len(s.violations) - 1; i >= 0; i-- {
 		if s.violations[i].id == id {
-			s.violations[i].Events = append(s.violations[i].Events, events...)
 			found = true
-			if s.sink != nil {
-				// One snapshot per event, holding the events up to and including it.
-				for j := range events {
-					snap := snapshot(s.violations[i])
-					snap.Events = snap.Events[:len(snap.Events)-len(events)+j+1]
-					pending = append(pending, emission{snap, events[j]})
+			for _, e := range events {
+				e = s.stamp(e)
+				s.violations[i].Events = append(s.violations[i].Events, e)
+				if s.sink != nil {
+					pending = append(pending, emission{forSink(s.violations[i]), e})
 				}
 			}
 			break
@@ -275,14 +334,14 @@ func (s *ViolationStore) MarkActive(activePIDs map[int]bool) {
 		v := &s.violations[i]
 		if v.Active && !activePIDs[v.PID] {
 			v.Active = false
-			e := ViolationEvent{
+			e := s.stamp(ViolationEvent{
 				Time:    time.Now(),
 				Kind:    EventClosed,
 				Message: "target PID gone",
-			}
+			})
 			v.Events = append(v.Events, e)
 			if s.sink != nil {
-				pending = append(pending, emission{snapshot(*v), e})
+				pending = append(pending, emission{forSink(*v), e})
 			}
 		}
 	}

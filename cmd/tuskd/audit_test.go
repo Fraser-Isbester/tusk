@@ -50,7 +50,12 @@ var _ = Describe("audit output", func() {
 		var buf bytes.Buffer
 		out, closeAudit, err := openAudit("-", &buf)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(out).To(BeIdenticalTo(&buf))
+		_, err = out.Write([]byte("x"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(buf.String()).To(Equal("x"))
+		Expect(out).NotTo(BeAssignableToTypeOf(&os.File{})) // no Sync exposed
+		_, hasSync := out.(interface{ Sync() error })
+		Expect(hasSync).To(BeFalse())
 		Expect(closeAudit()).To(Succeed())
 	})
 
