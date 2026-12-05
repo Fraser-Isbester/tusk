@@ -23,6 +23,9 @@ import (
 // pollInterval is how often activity snapshots and server info are fetched.
 const pollInterval = 2 * time.Second
 
+// helpPage is the page name of the help screen.
+const helpPage = "help-detail"
+
 // View is the interface all resource views implement.
 type View interface {
 	Table() *tview.Table
@@ -278,8 +281,8 @@ func (a *App) setupKeys() {
 			case '/':
 				a.showFilter()
 				return nil
-			case 'h':
-				a.showHelp()
+			case '?', 'h':
+				a.toggleHelp()
 				return nil
 			case 'p':
 				a.togglePause()
@@ -629,7 +632,7 @@ func (a *App) updateStatus() {
 	if a.refresher.Paused() {
 		pauseLabel = "resume"
 	}
-	hints := []hint{{":", "cmd"}, {"/", "filter"}, {"h", "help"}, {"p", pauseLabel}, {"r", "refresh"}}
+	hints := []hint{{":", "cmd"}, {"/", "filter"}, {"?", "help"}, {"p", pauseLabel}, {"r", "refresh"}}
 	switch a.activeView {
 	case "queries", "transactions":
 		hints = append(hints, hint{"c", "cancel"}, hint{"t", "terminate"})
@@ -866,16 +869,8 @@ func (a *App) wireNavigation() {
 	}
 }
 
-func (a *App) showHelp() {
-	help := tview.NewTextView().
-		SetDynamicColors(true).
-		SetTextAlign(tview.AlignLeft)
-	help.SetBackgroundColor(tcell.ColorDefault)
-	help.SetBorder(true).
-		SetBorderColor(theme.ColorBorder).
-		SetTitle(" Help ").
-		SetTitleColor(theme.ColorLogo)
-
+// helpLines is the help screen content, one entry per row.
+func helpLines() []string {
 	k := "[#00D7FF]"
 	d := "[#D0D0D0]"
 	h := "[#D78700]"
@@ -895,7 +890,12 @@ func (a *App) showHelp() {
 		h + "  Commands" + r,
 		fmt.Sprintf("    %s:%s      %sCommand prompt (type a view name)%s", k, r, d, r),
 		fmt.Sprintf("    %s/%s      %sFilter rows%s", k, r, d, r),
+		fmt.Sprintf("    %s?%s      %sThis help (h also works)%s", k, r, d, r),
 		fmt.Sprintf("    %sq%s      %sQuit%s", k, r, d, r),
+		"",
+		h + "  Refresh" + r,
+		fmt.Sprintf("    %sp%s      %sPause / resume the display (rules keep running)%s", k, r, d, r),
+		fmt.Sprintf("    %sr%s      %sRefresh once, even while paused%s", k, r, d, r),
 		"",
 		h + "  Query / Transaction Views" + r,
 		fmt.Sprintf("    %sc%s      %sCancel query (pg_cancel_backend)%s", k, r, d, r),
@@ -910,9 +910,32 @@ func (a *App) showHelp() {
 		h + "  Sorting (in table views)" + r,
 		fmt.Sprintf("    %sShift+Column Key%s  %sSort by column (see column headers)%s", k, r, d, r),
 		"",
-		fmt.Sprintf("    %sPress Esc or h to close%s", "[#808080]", r),
+		fmt.Sprintf("    %sPress Esc, ? or h to close%s", "[#808080]", r),
 		"",
 	}
+	return lines
+}
+
+// toggleHelp opens the help page, or closes it if it is already showing.
+func (a *App) toggleHelp() {
+	if a.activeView == helpPage {
+		a.popDetail(helpPage)
+		return
+	}
+	a.showHelp()
+}
+
+func (a *App) showHelp() {
+	help := tview.NewTextView().
+		SetDynamicColors(true).
+		SetTextAlign(tview.AlignLeft)
+	help.SetBackgroundColor(tcell.ColorDefault)
+	help.SetBorder(true).
+		SetBorderColor(theme.ColorBorder).
+		SetTitle(" Help ").
+		SetTitleColor(theme.ColorLogo)
+
+	lines := helpLines()
 	help.SetText(strings.Join(lines, "\n"))
 
 	// Center the help panel
@@ -926,7 +949,7 @@ func (a *App) showHelp() {
 		AddItem(nil, 0, 1, false)
 	modal.SetBackgroundColor(tcell.ColorDefault)
 
-	a.showDetail("help-detail", modal)
+	a.showDetail(helpPage, modal)
 }
 
 // rulesEditable reports whether the current session can edit rules — it needs
