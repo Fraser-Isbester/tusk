@@ -55,13 +55,13 @@ func main() {
 
 			// Establish any tunnel (e.g. kube-port-forward into a VPC) before
 			// connecting; the daemon needs the same reachability as the TUI.
-			dsn, closeTunnel, err := connect.Open(context.Background(), profile)
+			target, closeTunnel, err := connect.Open(context.Background(), profile)
 			if err != nil {
 				return fmt.Errorf("establishing connection: %w", err)
 			}
 			defer func() { _ = closeTunnel() }()
 
-			database, err := db.New(dsn)
+			database, err := db.New(target.DSN, target.Options()...)
 			if err != nil {
 				return fmt.Errorf("connecting to database: %w", err)
 			}
