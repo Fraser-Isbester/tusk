@@ -13,7 +13,7 @@ A k9s-style terminal UI for real-time PostgreSQL monitoring and management. This
 
 ## Features
 
-- **Live views** — Queries, transactions, sessions, locks, tables, indexes with auto-refresh (2s by default, see `refresh_interval`)
+- **Live views** — Queries, transactions, sessions, locks, tables, indexes, slow statements, databases and roles with auto-refresh (2s by default, see `refresh_interval`)
 - **Rules engine** — Define policy rules in YAML using [CEL](https://cel.dev/) expressions that evaluate against live database state
 - **Violation tracking** — Audit log of rule violations with timestamped event lifecycle (detected → action → cooldown → closed)
 - **Auto Remediation** — Automatically take actions on rule violations based on defined policies
@@ -142,7 +142,7 @@ profiles:
 
 | Field | Description |
 |-------|-------------|
-| `refresh_interval` | How often activity views, the header and the rules engine poll. Go duration, default `2s`, minimum `500ms` (tusk refuses to start with a lower value and names the profile). Slower views (tables and indexes every 30s) keep their own cadence but never poll faster than this. Overridden by `--refresh`. |
+| `refresh_interval` | How often activity views, the header and the rules engine poll. Go duration, default `2s`, minimum `500ms` (tusk refuses to start with a lower value and names the profile). Slower views (tables and indexes every 30s, slow statements and roles every 10s, databases every 5s) keep their own cadence but never poll faster than this. Overridden by `--refresh`. |
 | `color` | A color name (`red`, `darkorange`, ...) or `#RRGGBB`. Draws the profile name in the header and the status-bar view pill in that color, so a production profile is visually distinct. An invalid value is reported once at startup and the default colors are used. |
 
 ### Rule fields
@@ -224,8 +224,31 @@ the tunnel. The default method is `direct`, which uses `url`/fields as-is.
 | `:tables` | Table sizes, row counts, dead tuple %, vacuum stats |
 | `:locks` | Blocked/blocking lock pairs |
 | `:indexes` | Index scan counts and sizes |
+| `:slow` (`:slowqueries`, `:statements`) | Top 50 statements by total time from `pg_stat_statements`, cluster-wide. `Enter` opens the full formatted query with calls, total/mean time, rows and shared-block stats |
+| `:databases` (`:db`) | Databases with size and owner. `Enter` opens the queries view filtered to that database |
+| `:roles` | Roles with superuser / create role / create db / login / connection limit. `Enter` opens the queries view filtered to that role |
 | `:rules` | Configured rules with violation counts |
 | `:violations` | Violation audit log with event timeline |
+
+### Slow statements
+
+`:slow` needs the `pg_stat_statements` extension. Without it the view says how
+to enable it instead of showing an empty table: add
+`shared_preload_libraries = 'pg_stat_statements'` to `postgresql.conf`, **restart**
+PostgreSQL (a reload is not enough), then run `CREATE EXTENSION pg_stat_statements;`
+in the database tusk connects to. Managed services expose the preload through
+their parameter groups or database flags. A server that merely lacks the
+extension is not reported as a connection problem in the header.
+
+Query text is the normalized text the server keeps (`$1` placeholders instead of
+literals) and is shown in full in the detail page. The server hides the text of
+other users' statements from roles that are neither superusers nor members of
+`pg_read_all_stats`; those rows read `<insufficient privilege> (needs
+pg_read_all_stats)`, and the fix is `GRANT pg_read_all_stats TO <role>;`.
+Entries for databases that no longer exist show an empty `DB`. The view works
+on PostgreSQL 14 through 18 (and on an older, not yet upgraded extension
+version, via the pre-1.8 `total_time` columns). Databases and roles never
+modify anything; there are no destructive actions in these three views.
 
 ## Key bindings
 
