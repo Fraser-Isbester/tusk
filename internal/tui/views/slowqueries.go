@@ -92,6 +92,21 @@ func (v *SlowQueries) Stop() {
 	}
 }
 
+// SetFetch replaces the row source, for specs that run the view without a
+// database. Call it before Start.
+func (v *SlowQueries) SetFetch(f func(context.Context) ([]db.SlowQuery, error)) { v.fetch = f }
+
+// Load replaces the rows as a successful fetch would and redraws. It lets a
+// caller that already holds the rows (and the specs) fill the view without a
+// database; call it on the UI goroutine.
+func (v *SlowQueries) Load(rows []db.SlowQuery) {
+	v.mu.Lock()
+	v.data = rows
+	v.status.succeeded(time.Now())
+	v.mu.Unlock()
+	v.render()
+}
+
 // SetFilter sets the filter text for searching across all columns.
 func (v *SlowQueries) SetFilter(text string) {
 	v.mu.Lock()

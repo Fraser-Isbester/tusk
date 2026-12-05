@@ -108,6 +108,21 @@ func (v *Databases) SelectedDatabase() (string, bool) {
 	return v.shown[row-1].Name, true
 }
 
+// SetFetch replaces the row source, for specs that run the view without a
+// database. Call it before Start.
+func (v *Databases) SetFetch(f func(context.Context) ([]db.DatabaseInfo, error)) { v.fetch = f }
+
+// Load replaces the rows as a successful fetch would and redraws. It lets a
+// caller that already holds the rows (and the specs) fill the view without a
+// database; call it on the UI goroutine.
+func (v *Databases) Load(rows []db.DatabaseInfo) {
+	v.mu.Lock()
+	v.databases = rows
+	v.status.succeeded(time.Now())
+	v.mu.Unlock()
+	v.render()
+}
+
 // SetFilter sets the filter text for searching across all columns.
 func (v *Databases) SetFilter(text string) {
 	v.mu.Lock()

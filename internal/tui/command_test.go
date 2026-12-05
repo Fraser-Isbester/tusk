@@ -27,6 +27,15 @@ var _ = Describe("CommandRegistry.Match", func() {
 		Entry("sessions alias", "conn", "sessions"),
 		Entry("rules vs roles", "ru", "rules"),
 		Entry("violations", "v", "violations"),
+		Entry("slow", "slow", "slow"),
+		Entry("slow aliases", "statements", "slow"),
+		Entry("slow prefix", "sl", "slow"),
+		Entry("databases", "db", "databases"),
+		Entry("databases prefix", "d", "databases"),
+		Entry("roles", "roles", "roles"),
+		Entry("roles prefix", "ro", "roles"),
+		Entry("r stays rules though roles now exists", "r", "rules"),
+		Entry("s stays sessions though slow now exists", "s", "sessions"),
 	)
 
 	DescribeTable("rejects ambiguous, empty, and unknown input",
@@ -36,6 +45,7 @@ var _ = Describe("CommandRegistry.Match", func() {
 			Expect(got).To(BeEmpty())
 		},
 		Entry("t: tables or transactions", "t"),
+		Entry("st: statements is slow, but stmts too: unique", "stx"),
 		Entry("empty", ""),
 		Entry("whitespace", "   "),
 		Entry("unknown", "dashboard"),
