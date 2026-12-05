@@ -38,6 +38,11 @@ type ReplicaInfo struct {
 	WriteLag  *time.Duration
 	FlushLag  *time.Duration
 	ReplayLag *time.Duration
+
+	// XminAge is how many transactions old the xmin this standby reports back
+	// with hot_standby_feedback is; nil without feedback. It holds back vacuum
+	// on this server like an old transaction would.
+	XminAge *int64
 }
 
 // ReplicationSlot is a row of pg_replication_slots.
@@ -66,6 +71,12 @@ type ReplicationSlot struct {
 	// nil/empty on older servers.
 	InactiveSince      *time.Time
 	InvalidationReason string
+
+	// XminAge and CatalogXminAge are how many transactions old the xmin and
+	// catalog_xmin the slot holds back are; nil when it holds none. They keep
+	// vacuum from removing rows (or catalog rows, for logical slots) newer than them.
+	XminAge        *int64
+	CatalogXminAge *int64
 }
 
 // ReplayPause is a standby's recovery pause state
@@ -155,7 +166,8 @@ SELECT r.pid,
        pg_wal_lsn_diff(%[1]s, r.replay_lsn)::bigint,
        EXTRACT(EPOCH FROM r.write_lag)::float8,
        EXTRACT(EPOCH FROM r.flush_lag)::float8,
-       EXTRACT(EPOCH FROM r.replay_lag)::float8
+       EXTRACT(EPOCH FROM r.replay_lag)::float8,
+       age(r.backend_xmin)::bigint
 FROM pg_stat_replication r
 ORDER BY COALESCE(r.application_name, ''), r.pid
 `
@@ -164,12 +176,13 @@ ORDER BY COALESCE(r.application_name, ''), r.pid
 // version (13+); inactive_since and invalidation_reason from 17.
 const slotsSQL = `
 SELECT slot_name, slot_type, plugin, database, temporary, active, active_pid,
-       retained, wal_status, safe_wal_size, inactive_since, invalidation_reason
+       retained, wal_status, safe_wal_size, xmin_age, catalog_xmin_age, inactive_since, invalidation_reason
 FROM (
     SELECT s.slot_name, s.slot_type, COALESCE(s.plugin, '') AS plugin, COALESCE(s.database, '') AS database,
            s.temporary, s.active, COALESCE(s.active_pid, 0) AS active_pid,
            pg_wal_lsn_diff(%[1]s, s.restart_lsn)::bigint AS retained,
            COALESCE(s.wal_status, '') AS wal_status, s.safe_wal_size::bigint AS safe_wal_size,
+           age(s.xmin)::bigint AS xmin_age, age(s.catalog_xmin)::bigint AS catalog_xmin_age,
            %[2]s
     FROM pg_replication_slots s
 ) slots
@@ -198,17 +211,13 @@ LEFT JOIN pg_stat_wal_receiver r ON true
 // its walsenders and slots; on a standby the receiver, replay position and
 // pause state, plus any cascaded walsenders and slots.
 func (d *DB) GetReplication(ctx context.Context) (*ReplicationStatus, error) {
-	var (
-		st      ReplicationStatus
-		version int
-	)
-	if err := d.pool.QueryRow(ctx, queryReplicationRole).Scan(&st.InRecovery, &version); err != nil {
-		return nil, fmt.Errorf("querying replication role: %w", err)
+	var st ReplicationStatus
+	inRecovery, version, err := d.replicationRole(ctx)
+	if err != nil {
+		return nil, err
 	}
-	ref := primaryWALRef
-	if st.InRecovery {
-		ref = standbyWALRef
-	}
+	st.InRecovery = inRecovery
+	ref := walRef(inRecovery)
 
 	replicas, err := d.getReplicas(ctx, ref)
 	if err != nil {
@@ -234,18 +243,28 @@ func (d *DB) GetReplication(ctx context.Context) (*ReplicationStatus, error) {
 // GetReplicationSlots returns every replication slot, the one retaining the
 // most WAL first.
 func (d *DB) GetReplicationSlots(ctx context.Context) ([]ReplicationSlot, error) {
-	var (
-		inRecovery bool
-		version    int
-	)
+	inRecovery, version, err := d.replicationRole(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return d.getSlots(ctx, walRef(inRecovery), version)
+}
+
+// replicationRole reports whether the server is in recovery and its
+// server_version_num.
+func (d *DB) replicationRole(ctx context.Context) (inRecovery bool, version int, err error) {
 	if err := d.pool.QueryRow(ctx, queryReplicationRole).Scan(&inRecovery, &version); err != nil {
-		return nil, fmt.Errorf("querying replication role: %w", err)
+		return false, 0, fmt.Errorf("querying replication role: %w", err)
 	}
-	ref := primaryWALRef
+	return inRecovery, version, nil
+}
+
+// walRef is the WAL position lag is measured against.
+func walRef(inRecovery bool) string {
 	if inRecovery {
-		ref = standbyWALRef
+		return standbyWALRef
 	}
-	return d.getSlots(ctx, ref, version)
+	return primaryWALRef
 }
 
 func (d *DB) getReplicas(ctx context.Context, ref string) ([]ReplicaInfo, error) {
@@ -264,7 +283,7 @@ func (d *DB) getReplicas(ctx context.Context, ref string) ([]ReplicaInfo, error)
 			sent, wr, fs, rpl *int64
 		)
 		if err := rows.Scan(&pid, &r.User, &r.App, &r.ClientAddr, &r.State, &r.SyncState, &r.Start,
-			&r.Hidden, &sent, &wr, &fs, &rpl, &wl, &fl, &rl); err != nil {
+			&r.Hidden, &sent, &wr, &fs, &rpl, &wl, &fl, &rl, &r.XminAge); err != nil {
 			return nil, fmt.Errorf("scanning replica row: %w", err)
 		}
 		if pid != nil {
@@ -301,7 +320,7 @@ func (d *DB) getSlots(ctx context.Context, ref string, version int) ([]Replicati
 			inactAt *time.Time
 		)
 		if err := rows.Scan(&s.Name, &s.Type, &s.Plugin, &s.Database, &s.Temporary, &s.Active, &pid,
-			&retain, &s.WALStatus, &safe, &inactAt, &s.InvalidationReason); err != nil {
+			&retain, &s.WALStatus, &safe, &s.XminAge, &s.CatalogXminAge, &inactAt, &s.InvalidationReason); err != nil {
 			return nil, fmt.Errorf("scanning replication slot row: %w", err)
 		}
 		s.ActivePID = int(pid)
