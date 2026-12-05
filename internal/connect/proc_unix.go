@@ -8,7 +8,7 @@ import (
 )
 
 // setProcessGroup puts the tunnel process in its own process group so the
-// whole tree can be signalled on teardown.
+// whole tree can be signaled on teardown.
 func setProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
