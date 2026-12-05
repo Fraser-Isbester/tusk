@@ -11,6 +11,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
+	"github.com/fraser-isbester/tusk/internal/blocking"
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/health"
@@ -164,7 +165,7 @@ func (a *App) buildLayout() {
 		SetTextAlign(tview.AlignLeft)
 	a.header.SetBackgroundColor(tcell.ColorDefault)
 
-	a.viewOrder = []string{"queries", "transactions", "sessions", "tables", "locks", "indexes", "slow", "databases", "roles", "rules", "violations"}
+	a.viewOrder = []string{"queries", "transactions", "sessions", "tables", "locks", "blocking", "indexes", "slow", "databases", "roles", "rules", "violations"}
 
 	a.tabBar = tview.NewTextView().
 		SetDynamicColors(true).
@@ -233,6 +234,7 @@ func (a *App) registerViews() {
 	tbv.SetHealth(a.health)
 	a.viewMap["tables"] = tbv
 	a.viewMap["locks"] = views.NewLocksView(a.db, a.display)
+	a.viewMap["blocking"] = views.NewBlockingView(a.display)
 	iv := views.NewIndexesView(a.db, a.refresher)
 	iv.SetHealth(a.health)
 	a.viewMap["indexes"] = iv
@@ -494,6 +496,16 @@ func (a *App) applyFilter(text string) {
 	a.updateTabBar()
 }
 
+// blockedSessions is the number of sessions waiting on a lock in the latest
+// displayed snapshot; 0 when there is none or its locks fetch failed.
+func (a *App) blockedSessions() int {
+	snap, ok := a.display.Latest()
+	if !ok || snap.LocksErr != nil {
+		return 0
+	}
+	return blocking.WaitingSessions(snap.Locks)
+}
+
 func (a *App) updateHeader() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -523,6 +535,9 @@ func (a *App) updateHeader() {
 	}
 
 	connParts := fmt.Sprintf("%s%d active[-]", g, a.activeConns)
+	if n := a.blockedSessions(); n > 0 {
+		connParts += fmt.Sprintf(" / %s%d blocked[-]", r, n)
+	}
 	if a.idleConns > 0 {
 		connParts += fmt.Sprintf(" / %s%d idle[-]", y, a.idleConns)
 	}
@@ -937,6 +952,22 @@ func (a *App) wireNavigation() {
 		})
 	}
 
+	// Blocking tree: Enter -> the session's own detail. A waiter opens the lock
+	// that holds it up (it shows both statements); a root opens its
+	// transaction, or its query when it has none. No kill keys here.
+	if bv, ok := a.viewMap["blocking"].(*views.Blocking); ok {
+		bv.SetOnSelect(func(t views.BlockingTarget) {
+			switch {
+			case t.Node.Link != nil:
+				a.showDetail("lock-detail", views.NewLockDetailView(*t.Node.Link, a.db, a.display))
+			case t.Txn != nil:
+				a.showDetail("txn-detail", views.NewTransactionDetailView(*t.Txn, a.db, a.display, a.queryHistory, a.app, a.engine, a.showDetail))
+			case t.Query != nil:
+				a.showDetail("query-detail", views.NewQueryDetailView(*t.Query, a.db, a.display, nil, a.app, a.engine, a.showDetail))
+			}
+		})
+	}
+
 	// Rules: Enter -> violations filtered by rule; n/e/d/space -> manage rules.
 	if rv, ok := a.viewMap["rules"].(*views.Rules); ok {
 		rv.Table().SetSelectedFunc(func(_, _ int) {
@@ -1039,6 +1070,7 @@ func helpLines() []string {
 		fmt.Sprintf("    %s:%s      %sCommand prompt (type a view name)%s", k, r, d, r),
 		fmt.Sprintf("    %s:slow%s  %sStatements from pg_stat_statements (also :statements)%s", k, r, d, r),
 		fmt.Sprintf("    %s:db%s    %sDatabases, with sizes (also :databases)%s", k, r, d, r),
+		fmt.Sprintf("    %s:blocking%s %sTree of root blockers and who waits behind them (also :tree, :blockers)%s", k, r, d, r),
 		fmt.Sprintf("    %s:roles%s %sRoles and their privileges%s", k, r, d, r),
 		fmt.Sprintf("    %s/%s      %sFilter rows%s", k, r, d, r),
 		fmt.Sprintf("    %s?%s      %sThis help (h also works)%s", k, r, d, r),
@@ -1054,6 +1086,10 @@ func helpLines() []string {
 		"",
 		h + "  Slow / Databases / Roles Views" + r,
 		fmt.Sprintf("    %sEnter%s  %sSlow: full statement. Databases, Roles: that database's or role's queries%s", k, r, d, r),
+		"",
+		h + "  Blocking View" + r,
+		fmt.Sprintf("    %sEnter%s  %sRoot: its transaction or query. Waiter: the lock holding it up%s", k, r, d, r),
+		fmt.Sprintf("    %s/%s      %sFilter keeps matching sessions and the blockers above them%s", k, r, d, r),
 		"",
 		h + "  Rules View" + r,
 		fmt.Sprintf("    %sn%s      %sNew rule%s", k, r, d, r),
