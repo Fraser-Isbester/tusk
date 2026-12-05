@@ -109,7 +109,7 @@ func newRulesTestCmd(deps rulesTestDeps) *cobra.Command {
 		Use:   "test [connection-string]",
 		Short: "Show what a profile's rules would match right now, without acting",
 		Long: `Evaluate rules once against the live database and print the resources each
-would act on, and with which action. Nothing is ever cancelled or terminated:
+would act on, and with which action. Nothing is ever canceled or terminated:
 the command only reads pg_stat_activity and pg_locks, and has no code path to
 an action. Rules are evaluated even if disabled, so you can test before
 enabling.
@@ -312,7 +312,7 @@ func buildTrackers(profile config.Profile, selected []int) ([]*ruleTracker, int)
 		prefixLen[i+1] = len(findings)
 	}
 
-	var trackers []*ruleTracker
+	trackers := make([]*ruleTracker, 0, len(selected))
 	runnable := 0
 	for _, i := range selected {
 		cfg := all[i]
@@ -426,7 +426,7 @@ func writeTestHuman(w io.Writer, r testReport) {
 		if !rr.Enabled {
 			_, _ = fmt.Fprintln(w, "  disabled: the engine skips this rule until it is enabled; evaluated here anyway")
 		}
-		_, _ = fmt.Fprintf(w, "  %d of %d %s would match%s\n", rr.MatchCount, rr.Evaluated, resourcePlural(rr.Resource), watchSuffix(r, rr))
+		_, _ = fmt.Fprintf(w, "  %d of %d %s would match%s\n", rr.MatchCount, rr.Evaluated, resourcePlural(rr.Resource), watchSuffix(r))
 		if rr.MatchCount > 0 {
 			writeMatchTable(w, r, rr)
 		}
@@ -451,7 +451,7 @@ func writeTestHuman(w io.Writer, r testReport) {
 		r.Summary.Matches, plural(r.Summary.Matches, "match", "matches"), r.Summary.Invalid, r.Summary.WithErrors)
 }
 
-func watchSuffix(r testReport, rr testRuleReport) string {
+func watchSuffix(r testReport) string {
 	if r.WatchMS > 0 {
 		return fmt.Sprintf(" (distinct, over %d %s)", r.Ticks, plural(r.Ticks, "sample", "samples"))
 	}
@@ -475,7 +475,7 @@ func writeMatchTable(w io.Writer, r testReport, rr testRuleReport) {
 			state = fmt.Sprintf("blocked by %d", m.BlockingPID)
 		}
 		row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t", pid, dash(m.User), dash(m.App), dash(m.Database), dash(state),
-			(time.Duration(m.DurationMS) * time.Millisecond).Round(time.Millisecond))
+			(time.Duration(m.DurationMS) * time.Millisecond).Round(100*time.Millisecond))
 		if r.WatchMS > 0 {
 			row += fmt.Sprintf("%d/%d\t", m.TicksMatched, r.Ticks)
 		}
