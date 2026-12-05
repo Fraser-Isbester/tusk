@@ -125,6 +125,47 @@ var _ = Describe("EXPLAIN layers in isolation", Label("integration"), Ordered, f
 		})
 	})
 
+	Describe("explainOn ends the planning transaction itself", func() {
+		// The public Explain destroys the connection, which would hide a
+		// missing ROLLBACK: these specs run explainOn on a connection that
+		// outlives it.
+		run := func(sql string) (tainted bool, err error) {
+			GinkgoHelper()
+			_, tainted, err = explainOn(ctx, conn, ExplainRequest{SQL: sql, Database: tmp.Name, ConfirmedRisk: true})
+			return tainted, err
+		}
+		clean := func() {
+			GinkgoHelper()
+			Expect(conn.IsClosed()).To(BeFalse())
+			Expect(conn.PgConn().TxStatus()).To(Equal(byte('I')), "no transaction left open")
+			var ro, lock string
+			Expect(conn.QueryRow(ctx, "SELECT current_setting('transaction_read_only'), current_setting('lock_timeout')").Scan(&ro, &lock)).To(Succeed())
+			Expect(ro).To(Equal("off"))
+			Expect(lock).To(Equal("0"))
+		}
+
+		It("after a plan", func() {
+			tainted, err := run("SELECT 1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(tainted).To(BeTrue(), "planning ran, so the connection must be destroyed by the caller")
+			clean()
+		})
+
+		It("after a server error", func() {
+			tainted, err := run("SELECT * FROM explain_layer_nope")
+			Expect(IsPgError(err, "42P01")).To(BeTrue(), "%v", err)
+			Expect(tainted).To(BeTrue())
+			clean()
+		})
+
+		It("after a refusal, which never planned and so does not taint the connection", func() {
+			tainted, err := run("SELECT 1; SELECT 2")
+			Expect(err).To(HaveOccurred())
+			Expect(tainted).To(BeFalse())
+			clean()
+		})
+	})
+
 	Describe("cleanup", func() {
 		It("closes a connection whose transaction cannot be ended", func() {
 			Expect(beginPlanning(ctx, conn, time.Second, time.Second)).To(Succeed())

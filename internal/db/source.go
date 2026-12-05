@@ -27,6 +27,9 @@ type Source interface {
 	GetReplicationSlots(ctx context.Context) ([]ReplicationSlot, error)
 	GetMaintenance(ctx context.Context) (*MaintenanceStatus, error)
 	Explain(ctx context.Context, req ExplainRequest) (*ExplainResult, error)
+	// ExplainPrivileged reports whether the role could run programs on the
+	// server, in which case planning needs the person's confirmation.
+	ExplainPrivileged(ctx context.Context) (bool, error)
 
 	// Actions on backends.
 	CancelQuery(ctx context.Context, pid int) error

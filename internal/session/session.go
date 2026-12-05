@@ -54,6 +54,8 @@ type Parts struct {
 	Refresh time.Duration
 	// Clipboard is the resolved clipboard mode for this profile.
 	Clipboard clipboard.Mode
+	// ExplainOff is set when the profile (or the top level) says `explain: off`.
+	ExplainOff bool
 	// Demo marks a simulated session (--demo): no real server behind it.
 	Demo bool
 
@@ -75,7 +77,9 @@ type Session struct {
 	Readonly  bool
 	Refresh   time.Duration
 	Clipboard clipboard.Mode
-	Demo      bool
+	// ExplainOff removes the EXPLAIN key for this session.
+	ExplainOff bool
+	Demo       bool
 
 	Source  db.Source
 	Poller  *snapshot.Poller
@@ -113,6 +117,7 @@ func New(parts Parts) *Session {
 		Readonly:    parts.Profile.Readonly,
 		Refresh:     refresh,
 		Clipboard:   parts.Clipboard,
+		ExplainOff:  parts.ExplainOff,
 		Demo:        parts.Demo,
 		Source:      parts.Source,
 		Health:      tracker,

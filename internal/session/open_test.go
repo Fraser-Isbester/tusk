@@ -83,6 +83,9 @@ var _ = Describe("Opener.Open", func() {
 		_, err = o.Open(context.Background(), session.Spec{Name: "p", Profile: config.Profile{Clipboard: "wat"}})
 		Expect(err).To(HaveOccurred())
 
+		_, err = o.Open(context.Background(), session.Spec{Name: "p", Profile: config.Profile{Explain: "maybe"}})
+		Expect(err).To(HaveOccurred())
+
 		_, err = o.Open(context.Background(), session.Spec{Name: "p", Profile: config.Profile{
 			Rules: []rules.RuleConfig{{Name: "bad", Resource: "query", When: "nope(", Action: "log"}},
 		}})

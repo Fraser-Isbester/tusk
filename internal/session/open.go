@@ -62,13 +62,17 @@ type Opener struct {
 // attempt, including a tunnel that is still coming up.
 //
 // Everything that can be rejected without touching the network (the refresh
-// interval, the clipboard mode, the profile's rules) is checked first.
+// interval, the clipboard and explain modes, the profile's rules) is checked first.
 func (o Opener) Open(ctx context.Context, spec Spec) (*Session, error) {
 	refresh, err := config.ResolveRefreshInterval(o.Refresh, spec.Profile.RefreshInterval)
 	if err != nil {
 		return nil, &InvalidProfileError{Name: spec.Name, Err: err}
 	}
 	clip, err := config.ResolveClipboard(o.Config, spec.Profile.Clipboard)
+	if err != nil {
+		return nil, &InvalidProfileError{Name: spec.Name, Err: err}
+	}
+	explainOn, err := config.ResolveExplain(o.Config, spec.Profile.Explain)
 	if err != nil {
 		return nil, &InvalidProfileError{Name: spec.Name, Err: err}
 	}
@@ -128,6 +132,7 @@ func (o Opener) Open(ctx context.Context, spec Spec) (*Session, error) {
 		Rules:       compiled,
 		Refresh:     refresh,
 		Clipboard:   clip,
+		ExplainOff:  !explainOn,
 		CloseDB:     database.Close,
 		CloseTunnel: closeTunnel,
 	}), nil

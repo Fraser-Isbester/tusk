@@ -43,6 +43,11 @@ var _ = Describe("ClassifyPlan", func() {
 		Expect(health.ClassifyPlan(err).Kind).To(Equal(health.KindSyntax))
 	})
 
+	It("words 0A000 for every way it arises, not only for the kind of statement", func() {
+		p := health.ClassifyPlan(&pgconn.PgError{Code: "0A000", Message: "x"})
+		Expect(p.Message).To(Equal("the server does not support planning this statement here"))
+	})
+
 	It("sees through wrapping", func() {
 		err := fmt.Errorf("explain: %w", &pgconn.PgError{Code: "42501"})
 		Expect(health.ClassifyPlan(err).Kind).To(Equal(health.KindPermission))

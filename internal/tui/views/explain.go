@@ -19,6 +19,10 @@ import (
 // Explainer plans a statement. *db.DB implements it; specs substitute a fake.
 type Explainer interface {
 	Explain(ctx context.Context, req db.ExplainRequest) (*db.ExplainResult, error)
+	// ExplainPrivileged reports whether tusk's role could run programs on the
+	// server, in which case planning needs the person's confirmation. On
+	// error the answer is true.
+	ExplainPrivileged(ctx context.Context) (bool, error)
 }
 
 // ExplainTarget is what the e key hands to the explain page: the request and
@@ -119,25 +123,44 @@ func (d *DetailView) ExplainTarget() (ExplainTarget, error) {
 
 // explainFooter is shown under every plan. It states what was and was not
 // done, and the risk that remains. The README says the same.
-const explainFooter = "[#808080]Plain EXPLAIN: planned, not run (no ANALYZE), in a read-only transaction that is rolled back, with short timeouts.\n" +
-	"Planning still takes locks on the tables involved and evaluates immutable functions. Read-only profiles allow it.[-]"
+const explainFooter = "[#808080]Plain EXPLAIN: the statement is planned, not run (no ANALYZE), in a read-only transaction that is rolled back, with short timeouts. " +
+	"But planning evaluates functions, including ones not visible in the statement (index predicates, defaults, generated columns, constraints, views, RLS), and they can call volatile code. " +
+	"A read-only transaction does not stop COPY ... TO PROGRAM or other effects outside the transaction, so EXPLAIN can run arbitrary code with tusk's privileges. " +
+	"It also takes locks. Read-only profiles allow it.[-]"
+
+// ExplainConfirmText is what the confirmation asks a privileged role. probeErr
+// is the failure to check the role, if that is why the question is asked.
+func ExplainConfirmText(probeErr error) string {
+	if probeErr != nil {
+		return "Tusk could not check this role's privileges, so it assumes the worst.\n\n" + explainConfirmRisk
+	}
+	return explainConfirmRisk
+}
+
+const explainConfirmRisk = "Planning can run functions that are not in the statement, with this role's privileges, " +
+	"and this role is a superuser or can run server programs. EXPLAIN may execute arbitrary code on the database server.\n\n" +
+	"Explain anyway?"
 
 // NewExplainView builds the explain page for target: the statement above, the
 // plan below, and a footer with what the plan is and is not. The plan is
 // fetched in the background; the page shows "Planning..." until it arrives and
 // shows a refusal or an error inline, never a popup. Stop cancels a fetch in
 // flight. y copies the plan, Y the statement, plan and context.
-func NewExplainView(target ExplainTarget, ex Explainer, app *tview.Application) *DetailView {
+//
+// confirmed says the person has just been asked about the risk and agreed;
+// it applies to this page only and is never remembered.
+func NewExplainView(target ExplainTarget, ex Explainer, app *tview.Application, confirmed bool) *DetailView {
+	target.Req.ConfirmedRisk = confirmed
 	stmt := newTextPane("Statement")
 	plan := newTextPane("Plan")
 	plan.SetWordWrap(false)
-	footer := tview.NewTextView().SetDynamicColors(true)
+	footer := tview.NewTextView().SetDynamicColors(true).SetWordWrap(true)
 	footer.SetBackgroundColor(tcell.ColorDefault)
 
 	layout := tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(stmt, 0, 1, false).
 		AddItem(plan, 0, 2, true).
-		AddItem(footer, 4, 0, false)
+		AddItem(footer, 8, 0, false)
 	layout.SetBackgroundColor(tcell.ColorDefault)
 
 	// state is read by the copy hooks and written by render, both on the UI
