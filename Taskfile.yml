@@ -27,6 +27,20 @@ tasks:
     cmds:
       - task: run
 
+  demo:
+    desc: Build and run tusk against the simulated server (no database needed)
+    deps: [build]
+    cmds:
+      - ./tusk --demo
+
+  demo:gif:
+    desc: Render assets/tusk-demo.gif from scripts/demo.tape (needs vhs)
+    deps: [build]
+    cmds:
+      - |
+        command -v vhs >/dev/null || { echo "vhs is not installed: https://github.com/charmbracelet/vhs" >&2; exit 1; }
+        PATH="$PWD:$PATH" vhs scripts/demo.tape
+
   db:up:
     desc: Start postgres in docker
     cmds:
