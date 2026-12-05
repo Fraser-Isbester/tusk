@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
@@ -21,15 +22,17 @@ type SlowQueries struct {
 	data       []db.SlowQuery
 	filterText string
 	mu         sync.Mutex
-	ticker     *time.Ticker
+	ticker     *refresh.Ticker
+	clock      refresh.Clock
 	done       chan struct{}
 }
 
 // NewSlowQueriesView creates a new SlowQueries view.
-func NewSlowQueriesView(database *db.DB) *SlowQueries {
+func NewSlowQueriesView(database *db.DB, clock refresh.Clock) *SlowQueries {
 	v := &SlowQueries{
 		table: tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:    database,
+		clock: clock,
 	}
 	v.table.SetBackgroundColor(tcell.ColorDefault)
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
@@ -44,17 +47,19 @@ func (v *SlowQueries) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return
 
 // Start begins the periodic refresh loop.
 func (v *SlowQueries) Start(app *tview.Application) {
-	v.done = make(chan struct{})
-	v.ticker = time.NewTicker(10 * time.Second)
+	v.Stop() // a second Start must not orphan the first loop
+	done := make(chan struct{})
+	ticker := v.clock.NewTicker(10 * time.Second)
+	v.done, v.ticker = done, ticker
 	go func() {
 		v.refresh()
 		app.QueueUpdateDraw(func() { v.render() })
 		for {
 			select {
-			case <-v.ticker.C:
+			case <-ticker.C:
 				v.refresh()
 				app.QueueUpdateDraw(func() { v.render() })
-			case <-v.done:
+			case <-done:
 				return
 			}
 		}

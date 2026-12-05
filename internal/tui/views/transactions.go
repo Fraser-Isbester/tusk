@@ -30,7 +30,7 @@ type Transactions struct {
 	prevPIDs     map[int]db.Transaction
 	sortCol      string
 	sortAsc      bool
-	poller       *snapshot.Poller
+	poller       snapshot.Feed
 	mu           sync.Mutex
 	done         chan struct{}
 }
@@ -47,7 +47,7 @@ func (v *Transactions) SetEngine(e *rules.Engine) {
 }
 
 // NewTransactionsView creates a new Transactions view.
-func NewTransactionsView(database *db.DB, poller *snapshot.Poller) *Transactions {
+func NewTransactionsView(database *db.DB, poller snapshot.Feed) *Transactions {
 	v := &Transactions{
 		table:   tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:      database,

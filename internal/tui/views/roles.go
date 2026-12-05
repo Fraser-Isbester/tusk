@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
@@ -21,18 +22,20 @@ type Roles struct {
 	roles      []db.RoleInfo
 	filterText string
 	mu         sync.Mutex
-	ticker     *time.Ticker
+	ticker     *refresh.Ticker
+	clock      refresh.Clock
 	done       chan struct{}
 }
 
 // NewRolesView creates a new Roles view.
-func NewRolesView(database *db.DB) *Roles {
+func NewRolesView(database *db.DB, clock refresh.Clock) *Roles {
 	v := &Roles{
 		table: tview.NewTable().
 			SetSelectable(true, false).
 			SetFixed(1, 0).
 			SetSelectedStyle(theme.SelectedStyle),
-		db: database,
+		db:    database,
+		clock: clock,
 	}
 	v.table.SetBackgroundColor(tcell.ColorDefault)
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
@@ -51,17 +54,19 @@ func (v *Roles) ItemCount() int {
 
 // Start begins the background refresh loop.
 func (v *Roles) Start(app *tview.Application) {
-	v.done = make(chan struct{})
-	v.ticker = time.NewTicker(10 * time.Second)
+	v.Stop() // a second Start must not orphan the first loop
+	done := make(chan struct{})
+	ticker := v.clock.NewTicker(10 * time.Second)
+	v.done, v.ticker = done, ticker
 	go func() {
 		v.refresh()
 		app.QueueUpdateDraw(func() { v.render() })
 		for {
 			select {
-			case <-v.ticker.C:
+			case <-ticker.C:
 				v.refresh()
 				app.QueueUpdateDraw(func() { v.render() })
-			case <-v.done:
+			case <-done:
 				return
 			}
 		}

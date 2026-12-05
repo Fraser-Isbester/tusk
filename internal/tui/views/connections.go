@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
@@ -18,21 +18,25 @@ import (
 type Connections struct {
 	table      *tview.Table
 	db         *db.DB
+	fetch      func(context.Context) ([]db.ConnectionGroup, error)
 	conns      []db.ConnectionGroup
 	filterText string
 	mu         sync.Mutex
-	ticker     *time.Ticker
+	ticker     *refresh.Ticker
+	clock      refresh.Clock
 	done       chan struct{}
 }
 
 // NewConnectionsView creates a new Connections view.
-func NewConnectionsView(database *db.DB) *Connections {
+func NewConnectionsView(database *db.DB, clock refresh.Clock) *Connections {
 	v := &Connections{
 		table: tview.NewTable().
 			SetSelectable(true, false).
 			SetFixed(1, 0).
 			SetSelectedStyle(theme.SelectedStyle),
-		db: database,
+		db:    database,
+		clock: clock,
+		fetch: database.GetConnections,
 	}
 	v.table.SetBackgroundColor(tcell.ColorDefault)
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
@@ -53,7 +57,7 @@ func (v *Connections) ItemCount() int {
 func (v *Connections) Start(app *tview.Application) {
 	v.Stop() // a second Start must not orphan the first loop
 	done := make(chan struct{})
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := v.clock.NewTicker(0)
 	v.done, v.ticker = done, ticker
 	go func() {
 		v.refresh()
@@ -103,7 +107,7 @@ func (v *Connections) SetFilter(text string) {
 
 func (v *Connections) refresh() {
 	ctx := context.Background()
-	conns, err := v.db.GetConnections(ctx)
+	conns, err := v.fetch(ctx)
 	if err != nil {
 		return
 	}

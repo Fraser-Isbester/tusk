@@ -127,6 +127,9 @@ func Load() (*Config, error) {
 				return nil, fmt.Errorf("parsing config %s: %w", cfgPath, parseErr)
 			}
 			applyProfileDefaults(cfg)
+			if err := validateProfiles(cfg); err != nil {
+				return nil, fmt.Errorf("config %s: %w", cfgPath, err)
+			}
 			return cfg, nil
 		}
 	}
@@ -150,7 +153,7 @@ func profileFromEnv() Profile {
 		Database:        envOrDefault("PGDATABASE", "postgres"),
 		SSLMode:         envOrDefault("PGSSLMODE", "disable"),
 		Port:            5432,
-		RefreshInterval: 2 * time.Second,
+		RefreshInterval: DefaultRefreshInterval,
 	}
 
 	if url := os.Getenv("DATABASE_URL"); url != "" {
@@ -194,7 +197,7 @@ func applyProfileDefaults(cfg *Config) {
 			p.Port = 5432
 		}
 		if p.RefreshInterval == 0 {
-			p.RefreshInterval = 2 * time.Second
+			p.RefreshInterval = DefaultRefreshInterval
 		}
 		cfg.Profiles[name] = p
 	}
