@@ -13,16 +13,31 @@ import (
 type DB struct {
 	pool *pgxpool.Pool
 
+	// readOnly makes every method that would signal a backend return
+	// ErrReadOnly. See allowSignal.
+	readOnly bool
+
 	// own holds the backend PIDs of this pool's connections, so rules can
 	// recognize tusk's own sessions without trusting application_name alone.
 	own sync.Map
 }
 
+// Option configures a DB.
+type Option func(*DB)
+
+// WithReadOnly makes the DB refuse to cancel queries or terminate backends:
+// CancelQuery, TerminateBackend, CancelQueryByID and TerminateBackendByID return
+// ErrReadOnly without contacting the server. Use it for readonly profiles.
+func WithReadOnly() Option { return func(d *DB) { d.readOnly = true } }
+
 // New creates a new connection pool to the PostgreSQL instance identified by
 // connString. The pool is limited to 3 connections and each connection sets a
 // 2-second statement_timeout on creation.
-func New(connString string) (*DB, error) {
+func New(connString string, opts ...Option) (*DB, error) {
 	d := &DB{}
+	for _, o := range opts {
+		o(d)
+	}
 	cfg, err := pgxpool.ParseConfig(connString)
 	if err != nil {
 		return nil, fmt.Errorf("parsing connection string: %w", err)
@@ -55,6 +70,9 @@ func (d *DB) Close() {
 func (d *DB) Pool() *pgxpool.Pool {
 	return d.pool
 }
+
+// ReadOnly reports whether the DB refuses to signal backends.
+func (d *DB) ReadOnly() bool { return d.readOnly }
 
 // OwnBackend reports whether pid is one of this pool's own connections.
 func (d *DB) OwnBackend(pid int) bool {
