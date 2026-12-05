@@ -1049,7 +1049,7 @@ func (a *App) showViolationDetail(v rules.Violation) {
 	case rules.ResourceQuery:
 		if queries, err := a.db.GetActiveQueries(ctx); err == nil {
 			for _, q := range queries {
-				if q.PID == v.PID {
+				if q.ID().Equal(v.Backend) {
 					detail := views.NewQueryDetailView(q, a.db, nil, a.app, a.engine, a.showDetail)
 					a.showDetail("violation-query-detail", detail)
 					return
@@ -1065,7 +1065,7 @@ func (a *App) showViolationDetail(v rules.Violation) {
 	case rules.ResourceTransaction:
 		if txns, err := a.db.GetTransactions(ctx); err == nil {
 			for _, t := range txns {
-				if t.PID == v.PID {
+				if t.ID().Equal(v.Backend) && t.XactStart.Equal(v.XactStart) {
 					detail := views.NewTransactionDetailView(t, a.db, a.queryHistory, a.app, a.engine, a.showDetail)
 					a.showDetail("violation-txn-detail", detail)
 					return
@@ -1081,7 +1081,7 @@ func (a *App) showViolationDetail(v rules.Violation) {
 	case rules.ResourceLock:
 		if locks, err := a.db.GetLocks(ctx); err == nil {
 			for _, l := range locks {
-				if l.BlockedPID == v.PID {
+				if l.BlockedID().Equal(v.Backend) {
 					detail := views.NewLockDetailView(l, a.db)
 					a.showDetail("violation-lock-detail", detail)
 					return

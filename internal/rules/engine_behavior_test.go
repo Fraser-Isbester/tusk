@@ -130,7 +130,7 @@ var _ = Describe("Engine lifecycle", func() {
 		miss.BlockedBy = 99
 
 		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{hit, miss}})
-		Expect(single().PID).To(Equal(1))
+		Expect(single().Backend.PID).To(Equal(1))
 	})
 
 	It("refreshes the resource snapshot on each re-match", func() {
@@ -189,16 +189,16 @@ var _ = Describe("Engine lifecycle", func() {
 		})
 
 		It("reports an unknown rule", func() {
-			Expect(engine.ManualAction("nope", 1)).To(Equal(`rule "nope" not found`))
+			Expect(engine.ManualAction("nope", db.BackendID{PID: 1})).To(Equal(`rule "nope" not found`))
 		})
 
 		It("reports a PID with no violation for that rule", func() {
-			Expect(engine.ManualAction("copilot", 1)).To(Equal("violation not found"))
+			Expect(engine.ManualAction("copilot", db.BackendID{PID: 1})).To(Equal("violation not found"))
 		})
 
 		It("executes a dry-run rule's action on demand and appends to its log", func() {
 			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(3)}})
-			Expect(engine.ManualAction("copilot", 3)).To(Equal("executed log on PID 3"))
+			Expect(engine.ManualAction("copilot", db.BackendID{PID: 3})).To(Equal("executed log on PID 3"))
 
 			v := single()
 			Expect(eventKinds(v)).To(Equal([]rules.EventKind{

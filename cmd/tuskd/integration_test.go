@@ -85,7 +85,7 @@ var _ = Describe("tuskd against PostgreSQL", Label("integration"), func() {
 
 		vs := engine.RecentViolations()
 		Expect(vs).NotTo(BeEmpty())
-		Expect(vs[0].PID).To(Equal(pid))
+		Expect(vs[0].Backend.PID).To(Equal(pid))
 		Expect(vs[0].Events).To(ContainElement(HaveField("Kind", rules.EventSent)))
 	})
 })

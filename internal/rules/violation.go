@@ -16,6 +16,7 @@ const (
 	EventAction   EventKind = "action triggered"
 	EventSent     EventKind = "action sent"
 	EventCooldown EventKind = "cooldown set"
+	EventSkipped  EventKind = "action skipped"
 	EventClosed   EventKind = "violation closed"
 	EventError    EventKind = "error"
 )
@@ -32,12 +33,17 @@ type ViolationEvent struct {
 type Violation struct {
 	RuleName     string
 	ResourceType ResourceType
-	PID          int
-	Expression   string
-	ActionName   string
-	Active       bool
-	DryRun       bool
-	Events       []ViolationEvent
+	// Backend is the session the violation is about (the blocked session for
+	// lock rules). PIDs are reused by Postgres, so identity includes the start.
+	Backend db.BackendID
+	// XactStart is set for transaction rules: a new transaction on the same
+	// backend is a new violation.
+	XactStart  time.Time
+	Expression string
+	ActionName string
+	Active     bool
+	DryRun     bool
+	Events     []ViolationEvent
 
 	QuerySnap       *db.Query
 	TransactionSnap *db.Transaction
@@ -66,8 +72,17 @@ func (v *Violation) CreatedAt() time.Time {
 }
 
 type violationKey struct {
-	RuleName string
-	PID      int
+	RuleName  string
+	Backend   db.BackendKey
+	XactMicro int64
+}
+
+func (v *Violation) key() violationKey {
+	k := violationKey{RuleName: v.RuleName, Backend: v.Backend.Key()}
+	if !v.XactStart.IsZero() {
+		k.XactMicro = v.XactStart.UnixMicro()
+	}
+	return k
 }
 
 // ViolationStore retains violations with TTL eviction and cooldown dedup.
@@ -89,19 +104,19 @@ func NewViolationStore(ttl time.Duration, maxSize int) *ViolationStore {
 	}
 }
 
-// RecordOrUpdate finds an existing active violation for the same rule+PID,
+// RecordOrUpdate finds an existing active violation for the same rule and
+// resource identity (backend, plus transaction for transaction rules),
 // or records v as a new one. It returns the violation's id, for AppendEvents,
 // and whether the action should fire (not in cooldown).
 func (s *ViolationStore) RecordOrUpdate(v Violation, cooldown time.Duration) (uint64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	key := violationKey{RuleName: v.RuleName, PID: v.PID}
+	key := v.key()
 
-	// Find existing active violation for this rule+PID
 	for i := len(s.violations) - 1; i >= 0; i-- {
 		existing := &s.violations[i]
-		if existing.RuleName == v.RuleName && existing.PID == v.PID && existing.Active {
+		if existing.Active && existing.key() == key {
 			// Update snapshot
 			existing.QuerySnap = v.QuerySnap
 			existing.TransactionSnap = v.TransactionSnap
@@ -143,17 +158,19 @@ func (s *ViolationStore) AppendEvents(id uint64, events ...ViolationEvent) bool 
 	return false
 }
 
-// latestID returns the id of the newest violation for rule+PID, active or not.
-func (s *ViolationStore) latestID(ruleName string, pid int) (uint64, bool) {
+// latest returns the newest violation for rule+backend, active or not. A
+// backend can have several for a transaction rule, one per transaction.
+func (s *ViolationStore) latest(ruleName string, id db.BackendID) (uint64, Violation, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	key := id.Key()
 	for i := len(s.violations) - 1; i >= 0; i-- {
-		if v := &s.violations[i]; v.RuleName == ruleName && v.PID == pid {
-			return v.id, true
+		if v := &s.violations[i]; v.RuleName == ruleName && v.Backend.Key() == key {
+			return v.id, snapshot(*v), true
 		}
 	}
-	return 0, false
+	return 0, Violation{}, false
 }
 
 // snapshot copies v with its own Events, so a caller reading it never shares
@@ -202,28 +219,29 @@ func (s *ViolationStore) Recent() []Violation {
 	return result
 }
 
-// MarkActive closes active violations whose PID is no longer present and
-// appends a closed event. Closing is final: a closed violation is never
-// reactivated, since a PID that reappears may be a different backend, and a
-// fresh match records a new violation instead.
-func (s *ViolationStore) MarkActive(activePIDs map[int]bool) {
+// MarkActive closes active violations whose backend identity is not in live
+// and appends a closed event. Closing is final: a closed violation is never
+// reactivated, and a fresh match records a new violation instead. A reused PID
+// has a different BackendStart, so it does not keep the old violation open.
+func (s *ViolationStore) MarkActive(live map[db.BackendKey]bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	for i := range s.violations {
 		v := &s.violations[i]
-		if v.Active && !activePIDs[v.PID] {
+		if v.Active && !live[v.Backend.Key()] {
 			v.Active = false
 			v.Events = append(v.Events, ViolationEvent{
 				Time:    time.Now(),
 				Kind:    EventClosed,
-				Message: "target PID gone",
+				Message: "target backend gone",
 			})
 		}
 	}
 }
 
-// ViolatedPIDs returns a map of PIDs currently in active violation.
+// ViolatedPIDs returns a map of PIDs currently in active violation. It is for
+// row highlighting only: code that acts on a violation must use its Backend.
 func (s *ViolationStore) ViolatedPIDs() map[int]Violation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -234,8 +252,8 @@ func (s *ViolationStore) ViolatedPIDs() map[int]Violation {
 		if !v.Active {
 			continue
 		}
-		if _, exists := result[v.PID]; !exists {
-			result[v.PID] = snapshot(v)
+		if _, exists := result[v.Backend.PID]; !exists {
+			result[v.Backend.PID] = snapshot(v)
 		}
 	}
 	return result

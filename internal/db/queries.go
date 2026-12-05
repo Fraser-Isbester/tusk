@@ -3,8 +3,11 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // ---------------------------------------------------------------------------
@@ -133,6 +136,7 @@ ORDER BY a.xact_start ASC
 
 const queryLocks = `
 SELECT blocked.pid, blocking.pid,
+       COALESCE(ba.backend_start, 'epoch'::timestamptz), COALESCE(bka.backend_start, 'epoch'::timestamptz),
        COALESCE(ba.usename, ''), COALESCE(bka.usename, ''),
        COALESCE(ba.application_name, ''), COALESCE(bka.application_name, ''),
        blocked.locktype, blocked.mode,
@@ -191,6 +195,15 @@ WHERE schemaname = $1 AND relname = $2
 
 const queryCancelBackend = `SELECT pg_cancel_backend($1)`
 const queryTerminateBackend = `SELECT pg_terminate_backend($1)`
+
+// The identity check and the signal are one statement, so a reused PID is
+// never signaled: no row matches unless the backend_start is the same.
+const queryCancelBackendByID = `SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = $1 AND backend_start = $2`
+const queryTerminateBackendByID = `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid = $1 AND backend_start = $2`
+
+// ErrBackendGone means no backend currently matches the (PID, backend_start)
+// identity: it exited, or its PID was reused by a different backend.
+var ErrBackendGone = errors.New("backend gone")
 
 // ---------------------------------------------------------------------------
 // Query methods
@@ -489,6 +502,8 @@ func (d *DB) GetLocks(ctx context.Context) ([]Lock, error) {
 		if err := rows.Scan(
 			&l.BlockedPID,
 			&l.BlockingPID,
+			&l.BlockedStart,
+			&l.BlockingStart,
 			&l.BlockedUser,
 			&l.BlockingUser,
 			&l.BlockedApp,
@@ -560,6 +575,34 @@ func (d *DB) TerminateBackend(ctx context.Context, pid int) error {
 	}
 	if !ok {
 		return fmt.Errorf("pg_terminate_backend(%d) returned false", pid)
+	}
+	return nil
+}
+
+// CancelQueryByID cancels the current query of the identified backend. It
+// returns ErrBackendGone, without signaling anything, if no live backend has
+// that PID and backend_start.
+func (d *DB) CancelQueryByID(ctx context.Context, id BackendID) error {
+	return d.signalByID(ctx, queryCancelBackendByID, "pg_cancel_backend", id)
+}
+
+// TerminateBackendByID terminates the identified backend, with the same
+// identity guarantee as CancelQueryByID.
+func (d *DB) TerminateBackendByID(ctx context.Context, id BackendID) error {
+	return d.signalByID(ctx, queryTerminateBackendByID, "pg_terminate_backend", id)
+}
+
+func (d *DB) signalByID(ctx context.Context, query, fn string, id BackendID) error {
+	var ok bool
+	err := d.pool.QueryRow(ctx, query, id.PID, id.BackendStart).Scan(&ok)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("pid %d (started %s): %w", id.PID, id.BackendStart.Format(time.RFC3339Nano), ErrBackendGone)
+	}
+	if err != nil {
+		return fmt.Errorf("%s for pid %d: %w", fn, id.PID, err)
+	}
+	if !ok {
+		return fmt.Errorf("%s(%d) returned false", fn, id.PID)
 	}
 	return nil
 }
