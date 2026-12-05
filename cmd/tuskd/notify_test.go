@@ -15,14 +15,18 @@ import (
 )
 
 type planRecorder struct {
-	mu    sync.Mutex
-	plans []notify.Plan
+	mu      sync.Mutex
+	plans   []notify.Plan
+	onApply func() // runs inside Apply, to observe the engine at that moment
 }
 
 func (p *planRecorder) Apply(plan notify.Plan) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.plans = append(p.plans, plan)
+	if p.onApply != nil {
+		p.onApply()
+	}
 }
 
 func (p *planRecorder) last() (notify.Plan, bool) {
@@ -58,6 +62,13 @@ var _ = Describe("reloader and notifiers", func() {
         type: slack
         url_env: HOOK
 `
+	ruleNames := func() []string {
+		var names []string //nolint:prealloc // test helper
+		for _, r := range engine.Rules() {
+			names = append(names, r.Name)
+		}
+		return names
+	}
 	write := func(s string) { Expect(os.WriteFile(cfgPath, []byte(s), 0o600)).To(Succeed()) }
 
 	BeforeEach(func() {
@@ -106,6 +117,27 @@ var _ = Describe("reloader and notifiers", func() {
 		Expect(plan.Specs).To(HaveLen(1))
 		Expect(plan.Specs[0].Name).To(Equal("pager"))
 		Expect(plan.Routes).To(Equal(map[string][]string{"slow-query": {"pager"}}))
+	})
+
+	It("installs the new routes before the new rules, so a new rule's first events are routed", func() {
+		var rulesAtApply []string
+		applied.onApply = func() {
+			for _, r := range engine.Rules() {
+				rulesAtApply = append(rulesAtApply, r.Name)
+			}
+		}
+		write(cfgYAML(goodNotifiers, "        notify: [oncall]\n") + `      - name: brand-new
+        resource: query
+        when: "duration > duration('9s')"
+        action: log
+        notify: [oncall]
+`)
+		Expect(rl.Reload()).To(Succeed())
+
+		Expect(rulesAtApply).To(Equal([]string{"slow-query"}), "routes must already be in place while the old rules still run")
+		Expect(ruleNames()).To(Equal([]string{"slow-query", "brand-new"}))
+		plan, _ := applied.last()
+		Expect(plan.Routes).To(HaveKey("brand-new"))
 	})
 
 	It("re-reads url_env on reload", func() {

@@ -112,6 +112,7 @@ func main() {
 			dispatcher.Apply(plan)
 			// Registered after the audit close, so it runs first: queued
 			// notifications get their flush window before the process exits.
+			// Shutdown is idempotent; with --listen it runs earlier, below.
 			defer dispatcher.Shutdown()
 
 			engine.SetEventSink(multiSink{
@@ -128,14 +129,19 @@ func main() {
 			if opsLn != nil {
 				slog.Info("serving metrics and health", "addr", opsLn.Addr().String())
 				srv := newOpsServer(opsHandler(tel.reg.Handler(), tel.health.Ready))
+				// The ops server outlives the signal context so the final
+				// notification drop counts can still be scraped while the
+				// dispatcher flushes. The sequence is unchanged in length: the
+				// flush used to follow the ops shutdown, now it precedes it.
+				opsCtx, stopOps := context.WithCancel(context.Background())
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					if err := serveOps(ctx, srv, opsLn, shutdownTimeout); err != nil {
+					if err := serveOps(opsCtx, srv, opsLn, shutdownTimeout); err != nil {
 						slog.Error("ops server", "err", err)
 					}
 				}()
-				defer func() { cancel(); <-done }()
+				defer func() { dispatcher.Shutdown(); stopOps(); <-done }()
 			}
 
 			// SIGHUP exists on Windows but is never delivered, so this is inert there.

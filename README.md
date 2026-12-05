@@ -221,8 +221,8 @@ profiles:
 | `on` | Events to deliver; default `[sent, error]`. See below. |
 | `headers` | Extra request headers. `${VAR}` is expanded from the environment at load; an unset variable is an error. |
 | `timeout` | Per-attempt HTTP timeout; default `5s`, at most `1m`. |
-| `min_interval` | Minimum time between notifications from this notifier; default `0` (off). Excess notifications are suppressed. |
-| `dedupe` | Window in which a repeat of the same (rule, backend pid, event) is suppressed; default `60s`, `0` disables. This keeps a rule with `cooldown: 0` from posting on every tick. |
+| `min_interval` | Minimum time between `detected`, `closed` and `dry_run` notifications from this notifier; default `0` (off). Excess ones are suppressed. It never applies to `sent` and `error`, so the outcome of an action is always reported (those are already bounded by rule cooldowns). |
+| `dedupe` | Window in which a repeat of the same (rule, violation, event) is suppressed; a new violation on the same backend is not a repeat; default `60s`, `0` disables. This keeps a rule with `cooldown: 0` from posting on every tick. |
 | `allow_insecure` | Permit plain `http` to a non-loopback host. |
 
 Events: `detected` (violation opened), `sent` (action executed), `error` (action failed), `closed`
@@ -252,7 +252,12 @@ application names, so a query cannot inject mentions or links.
   durable record of what happened.
 - On `SIGHUP` notifiers are re-read (including `url_env` values) and swapped together with the rules; if the
   new definitions are invalid the previous rules and notifiers stay in place. A removed notifier flushes its
-  queue and then stops. Events of a violation whose rule was removed are no longer notified.
+  queue (up to the same 5s) and then stops; messages already queued for an event that is no longer in a kept
+  notifier's `on:` list are not delivered. Events of a violation whose rule was removed are no longer notified.
+
+**Destinations.** URLs are operator-configured, so `https` to any host is allowed: there is no filtering of
+private, link-local or metadata addresses. Plain `http` is limited to loopback unless `allow_insecure` is set.
+Redirects are never followed.
 
 **Secrets.** Webhook URLs are credentials. Prefer `url_env` (or `${VAR}` in `headers`) over writing them into
 the config file, and keep the file `0600`. `tuskd` never logs URLs, headers or their values, only the

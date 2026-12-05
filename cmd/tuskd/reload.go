@@ -127,10 +127,17 @@ func (r *reloader) reloadRules() error {
 	}
 
 	before := r.engine.Rules()
-	r.engine.UpdateRules(compiled)
+	// Routes first, then rules. Between the two calls the old rules still
+	// run against the new routes: a rule that only exists in the new set has
+	// no events yet, so its extra routes are never consulted, and a rule that
+	// was removed or lost its notify list merely stops notifying a tick early.
+	// The reverse order would let a new or renamed rule emit its first events
+	// (detected, and a dry run or sent) before its routes exist, and those
+	// notifications would be lost for good.
 	if r.notifier != nil {
 		r.notifier.Apply(plan)
 	}
+	r.engine.UpdateRules(compiled)
 
 	if now := connectionOf(profile); !reflect.DeepEqual(now, r.conn) {
 		slog.Warn("reload: connection settings changed; restart tuskd to apply them (rule changes were applied)")
