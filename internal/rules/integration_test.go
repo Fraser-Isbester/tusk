@@ -322,7 +322,8 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 			vs := engine.RecentViolations()
 			Expect(vs).To(HaveLen(1))
 			Expect(vs[0].LastEvent().Kind).To(Equal(rules.EventError))
-			Expect(vs[0].LastEvent().Message).To(ContainSubstring("permission denied"))
+			// Message text differs across Postgres versions; the SQLSTATE does not.
+			Expect(vs[0].LastEvent().Message).To(ContainSubstring("SQLSTATE 42501"))
 			var one int
 			Expect(c.QueryRow(ctx, "SELECT 1").Scan(&one)).To(Succeed())
 		})
