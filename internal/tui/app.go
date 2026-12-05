@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +59,10 @@ type App struct {
 	viewStack    []string
 	registry     *CommandRegistry
 
+	// detailStops tracks every page opened through showDetail. The value stops
+	// the page's background refresh (nil for pages that have none).
+	detailStops map[string]func()
+
 	mu            sync.Mutex
 	serverVersion string
 	serverUptime  time.Duration
@@ -92,6 +97,7 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		connUser:     connUser,
 		engine:       engine,
 		viewMap:      make(map[string]View),
+		detailStops:  make(map[string]func()),
 		registry:     NewCommandRegistry(),
 		queryHistory: db.NewQueryHistory(50),
 		poller:       snapshot.NewPoller(database, pollInterval),
@@ -195,10 +201,20 @@ func (a *App) switchView(name string) {
 	if a.filterText != "" {
 		a.hideFilter()
 	}
-	if old, ok := a.viewMap[a.activeView]; ok {
-		old.Stop()
+	_, onList := a.viewMap[a.activeView]
+	leavingDetail := !onList
+	if leavingDetail {
+		// Jumping from a detail page to another top-level view: tear down every
+		// open detail page and the list view underneath, which is still
+		// subscribed. Stop is idempotent, so stopping them all is safe.
+		a.closeDetails()
+		for _, v := range a.viewMap {
+			v.Stop()
+		}
+	} else {
+		a.viewMap[a.activeView].Stop()
 	}
-	if a.activeView != name {
+	if a.activeView != name && !leavingDetail {
 		a.viewStack = append(a.viewStack, a.activeView)
 	}
 	a.activeView = name
@@ -240,7 +256,7 @@ func (a *App) setupKeys() {
 				prev := a.viewStack[len(a.viewStack)-1]
 				a.viewStack = a.viewStack[:len(a.viewStack)-1]
 				if strings.HasSuffix(oldView, "-detail") || strings.HasPrefix(oldView, "queries-") {
-					a.pages.RemovePage(oldView)
+					a.removeDetail(oldView)
 				}
 				// Set activeView to prev so switchView doesn't re-push
 				a.activeView = prev
@@ -721,7 +737,7 @@ func (a *App) wireNavigation() {
 	if lv, ok := a.viewMap["locks"].(*views.Locks); ok {
 		lv.Table().SetSelectedFunc(func(row, col int) {
 			if l, ok := lv.SelectedLock(); ok {
-				detail := views.NewLockDetailView(l, a.db)
+				detail := views.NewLockDetailView(l, a.db, a.poller)
 				a.showDetail("lock-detail", detail)
 			}
 		})
@@ -881,7 +897,7 @@ func (a *App) showMessage(title, msg string) {
 // popDetail removes a detail/modal page and returns to the previous view,
 // mirroring the Esc handler's stack management.
 func (a *App) popDetail(name string) {
-	a.pages.RemovePage(name)
+	a.removeDetail(name)
 	if len(a.viewStack) > 0 {
 		prev := a.viewStack[len(a.viewStack)-1]
 		a.viewStack = a.viewStack[:len(a.viewStack)-1]
@@ -1070,7 +1086,40 @@ func (a *App) showDeleteConfirm(name string) {
 	a.showDetail("delete-confirm-detail", modal)
 }
 
+// stopDetail stops the named detail page's background refresh, if it has one.
+func (a *App) stopDetail(name string) {
+	if stop := a.detailStops[name]; stop != nil {
+		stop()
+	}
+}
+
+// removeDetail stops and removes a detail page.
+func (a *App) removeDetail(name string) {
+	a.stopDetail(name)
+	delete(a.detailStops, name)
+	a.pages.RemovePage(name)
+}
+
+// closeDetails removes every open detail page and drops them from the
+// navigation stack, leaving only top-level views.
+func (a *App) closeDetails() {
+	for name := range a.detailStops {
+		a.removeDetail(name)
+	}
+	a.viewStack = slices.DeleteFunc(a.viewStack, func(n string) bool {
+		_, ok := a.viewMap[n]
+		return !ok
+	})
+}
+
 func (a *App) showDetail(name string, detail tview.Primitive) {
+	// A page of the same name is replaced; stop the old one's refresh first.
+	a.stopDetail(name)
+	var stop func()
+	if d, ok := detail.(interface{ Stop() }); ok {
+		stop = d.Stop
+	}
+	a.detailStops[name] = stop
 	a.pages.AddPage(name, detail, true, true)
 	a.viewStack = append(a.viewStack, a.activeView)
 	a.activeView = name
@@ -1118,14 +1167,14 @@ func (a *App) showViolationDetail(v rules.Violation) {
 		if snap.LocksErr == nil {
 			for _, l := range snap.Locks {
 				if l.BlockedPID == v.PID {
-					detail := views.NewLockDetailView(l, a.db)
+					detail := views.NewLockDetailView(l, a.db, a.poller)
 					a.showDetail("violation-lock-detail", detail)
 					return
 				}
 			}
 		}
 		if v.LockSnap != nil {
-			detail := views.NewLockDetailView(*v.LockSnap, a.db)
+			detail := views.NewLockDetailView(*v.LockSnap, a.db, a.poller)
 			a.showDetail("violation-lock-detail", detail)
 		}
 	}
