@@ -105,8 +105,8 @@ func main() {
 			tel.SetRules(engine.Rules())
 			tel.MarkConfigLoaded()
 
-			version, _ := buildInfo()
-			notifyEnv := notify.Env{LookupEnv: os.LookupEnv, Version: version}
+			buildVersion, _ := buildInfo()
+			notifyEnv := notify.Env{LookupEnv: os.LookupEnv, Version: buildVersion}
 			plan, err := notify.NewPlan(profileName, profile.Notifiers, profile.Rules, notifyEnv)
 			if err != nil {
 				return fmt.Errorf("notifiers: %w", err)
