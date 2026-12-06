@@ -21,16 +21,51 @@ type Engine struct {
 	rules      []Rule
 	database   *db.DB
 	violations *ViolationStore
+	gate       ActionGate // immutable after NewEngine
 	mu         sync.RWMutex
 }
 
 // NewEngine creates a new rules engine.
-func NewEngine(rules []Rule, database *db.DB, violationTTL time.Duration, maxViolations int) *Engine {
-	return &Engine{
+func NewEngine(rules []Rule, database *db.DB, violationTTL time.Duration, maxViolations int, opts ...Option) *Engine {
+	e := &Engine{
 		rules:      rules,
 		database:   database,
 		violations: NewViolationStore(violationTTL, maxViolations),
 	}
+	for _, o := range opts {
+		o(e)
+	}
+	return e
+}
+
+// authorize asks the gate to permit the action of violation id. A nil error
+// means go ahead. Otherwise the returned error is what to report, and a
+// skipped event has been recorded (once per streak when automatic).
+func (e *Engine) authorize(ctx context.Context, rule *Rule, id uint64, manual bool) error {
+	if e.gate == nil || !gated(rule.Action) {
+		return nil
+	}
+	v, ok := e.violations.get(id)
+	if !ok {
+		return fmt.Errorf("violation %d no longer tracked", id)
+	}
+	intent := e.violations.newIntent(manual, fmt.Sprintf("intent to %s", rule.Action.Name()))
+	err := e.gate.Authorize(ctx, v, intent)
+	if err == nil {
+		return nil
+	}
+	skipped := ViolationEvent{
+		Time:    time.Now(),
+		Kind:    EventSkipped,
+		Manual:  manual,
+		Message: fmt.Sprintf("blocked by action gate: %s", err.Error()),
+	}
+	if manual {
+		e.violations.AppendEvents(id, skipped)
+	} else {
+		e.violations.appendSkipped(id, skipped)
+	}
+	return err
 }
 
 // SetEventSink installs the sink that receives every violation event as it is
@@ -128,6 +163,17 @@ func (e *Engine) recordViolation(ctx context.Context, rule *Rule, pid int, qSnap
 		return
 	}
 
+	// A dry run sends nothing, so only a real action needs authorization. On
+	// refusal the cooldown RecordOrUpdate just consumed is given back, so the
+	// next tick asks again instead of waiting out a cooldown for an action
+	// that never happened.
+	if !rule.DryRun {
+		if err := e.authorize(ctx, rule, id, false); err != nil {
+			e.violations.releaseCooldown(rule.Name, pid)
+			return
+		}
+	}
+
 	dryRunStr := ""
 	if rule.DryRun {
 		dryRunStr = " dry-run=true"
@@ -186,6 +232,10 @@ func (e *Engine) ManualAction(ruleName string, pid int) string {
 	id, ok := e.violations.latestID(ruleName, pid)
 	if !ok {
 		return "violation not found"
+	}
+
+	if err := e.authorize(context.Background(), rule, id, true); err != nil {
+		return fmt.Sprintf("action blocked: %s", err.Error())
 	}
 
 	e.violations.AppendEvents(id, ViolationEvent{

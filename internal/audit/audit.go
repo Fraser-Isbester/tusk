@@ -3,7 +3,10 @@
 package audit
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -38,6 +41,10 @@ type Record struct {
 	State       string `json:"state,omitempty"`
 	Query       string `json:"query,omitempty"`
 	BlockingPID int    `json:"blocking_pid,omitempty"`
+	// BackendStart and XactStart pin the target on "intent" records, so a
+	// recycled PID is distinguishable; they are empty on every other kind.
+	BackendStart string `json:"backend_start,omitempty"`
+	XactStart    string `json:"xact_start,omitempty"`
 }
 
 // kindName maps event kinds to stable snake_case identifiers, decoupled from
@@ -56,33 +63,80 @@ func kindName(k rules.EventKind) string {
 		return "error"
 	case rules.EventClosed:
 		return "closed"
+	case rules.EventSkipped:
+		return "skipped"
+	case rules.EventIntent:
+		return KindIntent
 	}
 	return string(k)
 }
 
-// JSONSink writes one JSON object per violation event to an io.Writer.
+// KindIntent is the kind of the record written before a gated action is sent
+// (see JSONSink.Authorize).
+const KindIntent = "intent"
+
+// JSONSink writes one JSON object per violation event to an io.Writer. It
+// tracks whether its last write succeeded and doubles as a rules.ActionGate
+// that refuses actions it cannot durably record first.
 type JSONSink struct {
-	mu    sync.Mutex
-	w     io.Writer
-	syncr interface{ Sync() error }
-	now   func() time.Time
+	mu         sync.Mutex
+	w          io.Writer
+	syncr      interface{ Sync() error }
+	now        func() time.Time
+	probeEvery time.Duration
+	onHealth   func(healthy bool, err error)
 
 	dirty   bool      // the last write may have left a partial line
 	lost    int       // events dropped since the last successful write
 	lastLog time.Time // last time a failure was logged
+
+	werr      error     // error of the last write; nil when it succeeded
+	serr      error     // error of the last fsync; cleared only by a successful fsync
+	stale     error     // set by ObserveReopen when the file could not be reopened
+	lastProbe time.Time // last time Authorize attempted a write while unhealthy
 }
 
-var _ rules.EventSink = (*JSONSink)(nil)
+var (
+	_ rules.EventSink  = (*JSONSink)(nil)
+	_ rules.ActionGate = (*JSONSink)(nil)
+)
+
+// ErrUnhealthy is wrapped by the errors Authorize returns while the audit log
+// is failing.
+var ErrUnhealthy = errors.New("audit log unhealthy")
 
 // errLogInterval rate-limits repeated failure logs.
 const errLogInterval = time.Minute
 
+// DefaultProbeInterval is how often Authorize retries a write while the sink
+// is unhealthy; between probes it refuses without touching the writer.
+const DefaultProbeInterval = 5 * time.Second
+
+// Option configures a JSONSink.
+type Option func(*JSONSink)
+
+// WithClock injects the clock used for probe and log rate limits.
+func WithClock(now func() time.Time) Option { return func(s *JSONSink) { s.now = now } }
+
+// WithProbeInterval sets how often Authorize probes a failing writer.
+func WithProbeInterval(d time.Duration) Option { return func(s *JSONSink) { s.probeEvery = d } }
+
+// WithHealthObserver registers f to be told each time the sink becomes healthy
+// or unhealthy; err is the cause when unhealthy. f runs with the sink's lock
+// held, so it must be quick and must not call back into the sink.
+func WithHealthObserver(f func(healthy bool, err error)) Option {
+	return func(s *JSONSink) { s.onHealth = f }
+}
+
 // NewJSONSink returns a sink writing JSON lines to w. Writes are serialized.
 // If w also has a Sync() error method it is called after sent, error and
 // closed events, the records of what the daemon actually did.
-func NewJSONSink(w io.Writer) *JSONSink {
-	s := &JSONSink{w: w, now: time.Now}
+func NewJSONSink(w io.Writer, opts ...Option) *JSONSink {
+	s := &JSONSink{w: w, now: time.Now, probeEvery: DefaultProbeInterval}
 	s.syncr, _ = w.(interface{ Sync() error })
+	for _, o := range opts {
+		o(s)
+	}
 	return s
 }
 
@@ -124,18 +178,102 @@ func NewRecord(v rules.Violation, e rules.ViolationEvent) Record {
 // ViolationEvent implements rules.EventSink.
 func (s *JSONSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
 	r := NewRecord(v, e)
-	b, err := json.Marshal(r)
-	if err != nil {
-		return // unreachable: record holds only strings and ints
+	doSync := false
+	switch e.Kind {
+	case rules.EventSent, rules.EventError, rules.EventClosed:
+		doSync = true
 	}
-	b = append(b, '\n')
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = s.writeLocked(r, doSync)
+}
+
+// Authorize implements rules.ActionGate. It durably writes an "intent" record
+// (written, then fsynced) for the action about to be sent and returns nil only
+// if that succeeded. Any failure, including a writer that cannot fsync,
+// refuses the action.
+//
+// While the sink is unhealthy, Authorize refuses immediately, without touching
+// the writer, except for one probe write per probe interval; a probe that
+// succeeds restores health and authorizes the action.
+func (s *JSONSink) Authorize(_ context.Context, v rules.Violation, intent rules.ViolationEvent) error {
+	r := NewRecord(v, intent)
+	r.Kind = KindIntent
+	switch {
+	case v.QuerySnap != nil:
+		r.BackendStart = formatTime(v.QuerySnap.BackendStart)
+	case v.TransactionSnap != nil:
+		r.BackendStart = formatTime(v.TransactionSnap.BackendStart)
+		r.XactStart = formatTime(v.TransactionSnap.XactStart)
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.syncr == nil {
+		return fmt.Errorf("%w: writer cannot fsync", ErrUnhealthy)
+	}
+	if s.stale != nil {
+		return fmt.Errorf("%w: %w", ErrUnhealthy, s.stale)
+	}
+	now := s.now()
+	if cause := s.errLocked(); cause != nil && !s.lastProbe.IsZero() && now.Sub(s.lastProbe) < s.probeEvery {
+		return fmt.Errorf("%w: %w", ErrUnhealthy, cause)
+	}
+	if err := s.writeLocked(r, true); err != nil {
+		s.lastProbe = now // a failed attempt starts the wait for the next probe
+		return fmt.Errorf("%w: %w", ErrUnhealthy, err)
+	}
+	return nil
+}
+
+// Healthy returns nil while the last write and fsync succeeded and the file is
+// not stale from a failed reopen, otherwise the cause.
+func (s *JSONSink) Healthy() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.errLocked()
+}
+
+func (s *JSONSink) errLocked() error {
+	if s.stale != nil {
+		return s.stale
+	}
+	if s.werr != nil {
+		return s.werr
+	}
+	return s.serr
+}
+
+// ObserveReopen reports the outcome of reopening the underlying file (e.g. on
+// SIGHUP). A failed reopen leaves the sink writing to a descriptor that may
+// point at a rotated-away or deleted file, so it makes the sink unhealthy
+// until a reopen succeeds; ordinary writes cannot clear it.
+func (s *JSONSink) ObserveReopen(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before := s.errLocked()
+	if err != nil {
+		s.stale = fmt.Errorf("reopening audit file: %w", err)
+	} else {
+		s.stale, s.werr, s.serr = nil, nil, nil
+		s.lastProbe = time.Time{}
+	}
+	s.transitionLocked(before)
+}
+
+// writeLocked writes r as one line and, if doSync, fsyncs; s.mu must be held.
+// It updates health either way.
+func (s *JSONSink) writeLocked(r Record, doSync bool) error {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err // unreachable: record holds only strings and ints
+	}
+	b = append(b, '\n')
 	if s.dirty {
 		// Terminate any partial line so the damage stays confined to it.
 		b = append([]byte{'\n'}, b...)
 	}
+	before := s.errLocked()
 	n, err := s.w.Write(b)
 	if err == nil && n < len(b) {
 		err = io.ErrShortWrite
@@ -144,7 +282,9 @@ func (s *JSONSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
 		s.dirty = true
 		s.lost++
 		s.logFailure("audit: write failed; events are being lost", err)
-		return
+		s.werr = err
+		s.transitionLocked(before)
+		return err
 	}
 	s.dirty = false
 	if s.lost > 0 {
@@ -152,14 +292,44 @@ func (s *JSONSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
 		s.lost = 0
 		s.lastLog = time.Time{}
 	}
-	switch e.Kind {
-	case rules.EventSent, rules.EventError, rules.EventClosed:
-		if s.syncr != nil {
-			if err := s.syncr.Sync(); err != nil {
-				s.logFailure("audit: sync failed", err)
-			}
+	s.werr = nil
+	if doSync && s.syncr != nil {
+		if err := s.syncr.Sync(); err != nil {
+			s.logFailure("audit: sync failed", err)
+			s.serr = err
+			s.transitionLocked(before)
+			return err
 		}
+		// Only a successful fsync clears a failed one: plain writes only
+		// reach the page cache, which says nothing about the disk.
+		s.serr = nil
 	}
+	s.transitionLocked(before)
+	return nil
+}
+
+// transitionLocked reports a change between healthy and unhealthy, given the
+// error state before the change. It logs once per transition, not per event.
+func (s *JSONSink) transitionLocked(before error) {
+	after := s.errLocked()
+	if (before == nil) == (after == nil) {
+		return
+	}
+	if after != nil {
+		slog.Error("audit log unhealthy", "err", after)
+	} else {
+		slog.Info("audit log healthy again")
+	}
+	if s.onHealth != nil {
+		s.onHealth(after == nil, after)
+	}
+}
+
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // logFailure logs at most once per errLogInterval; s.mu must be held.
