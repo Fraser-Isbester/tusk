@@ -179,7 +179,7 @@ var _ = Describe("Preview", func() {
 		It("is silently swallowed by the engine today (documents the contrast)", func() {
 			engine := rules.NewEngine([]rules.Rule{compile(rules.RuleConfig{
 				Name: "boom", Resource: "query", Action: "log", DryRun: true, When: "int(app) > 0"}, false)},
-				nil, time.Minute, 10)
+				nil, rules.WithRetention(time.Minute, 10))
 			engine.Evaluate(context.Background(), snap)
 			Expect(engine.RecentViolations()).To(BeEmpty())
 		})
@@ -264,7 +264,7 @@ var _ = Describe("Preview/Engine parity", func() {
 			compiled[i] = compile(c, false)
 		}
 		// Nil database: every rule is dry-run, so an accidental action would panic.
-		engine := rules.NewEngine(compiled, nil, time.Minute, 10_000)
+		engine := rules.NewEngine(compiled, nil, rules.WithRetention(time.Minute, 10_000))
 		engine.Evaluate(context.Background(), snap)
 
 		byRule := map[string][]int{}

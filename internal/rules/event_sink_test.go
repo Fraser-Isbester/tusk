@@ -48,7 +48,7 @@ var _ = Describe("EventSink", func() {
 	)
 
 	BeforeEach(func() {
-		engine = rules.NewEngine(nil, nil, 5*time.Minute, 100)
+		engine = rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 100), rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}))
 		sink = &recordingSink{}
 		engine.SetEventSink(sink)
 	})
@@ -169,7 +169,7 @@ var _ = Describe("EventSink", func() {
 		var capEngine *rules.Engine
 
 		BeforeEach(func() {
-			capEngine = rules.NewEngine(nil, nil, 5*time.Minute, 2)
+			capEngine = rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 2), rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}))
 			capEngine.SetEventSink(sink)
 			capEngine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 				Name: "r", Resource: "query", When: "true", Action: "log", Cooldown: "1h",

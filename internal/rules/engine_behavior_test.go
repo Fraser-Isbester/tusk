@@ -31,7 +31,7 @@ func compile(cfg rules.RuleConfig, readonly bool) rules.Rule {
 }
 
 func activeQuery(pid int) db.Query {
-	return db.Query{ResourceBase: db.ResourceBase{PID: pid, State: "active"}, Duration: time.Minute}
+	return db.Query{ResourceBase: db.ResourceBase{PID: pid, State: "active", BackendType: "client backend", User: "app_user"}, Duration: time.Minute}
 }
 
 // Lifecycle semantics of the engine's audit log. The engine is built with a nil
@@ -44,7 +44,8 @@ var _ = Describe("Engine lifecycle", func() {
 	)
 
 	BeforeEach(func() {
-		engine = rules.NewEngine(nil, nil, 5*time.Minute, 100)
+		engine = rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 100),
+			rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}))
 	})
 
 	single := func() rules.Violation {

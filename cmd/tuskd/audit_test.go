@@ -24,10 +24,10 @@ var _ = Describe("audit output", func() {
 		out, closeAudit, _, err := openAudit(path, io.Discard)
 		Expect(err).NotTo(HaveOccurred())
 
-		engine := rules.NewEngine(nil, nil, 5*time.Minute, 100)
+		engine := rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 100), rules.WithDirectory(plainRoles{"app_user"}))
 		engine.UpdateRules([]rules.Rule{mustRule("slow-query", "query", "true", "cancel")})
 		engine.SetEventSink(audit.NewJSONSink(out))
-		src := &fakeSource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 5, State: "active"}}}}
+		src := &fakeSource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 5, State: "active", BackendType: "client backend", User: "app_user"}}}}
 		evaluate(context.Background(), engine, fetch(src))
 		Expect(closeAudit()).To(Succeed())
 
