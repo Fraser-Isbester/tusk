@@ -188,6 +188,10 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 		// The backend exits after the violation was recorded.
 		Expect(database.TerminateBackendByID(ctx, id)).To(Succeed())
 		Eventually(done).WithTimeout(5 * time.Second).Should(Receive())
+		// The client sees the FATAL before the backend finishes exiting; wait
+		// until it has left pg_stat_activity.
+		Eventually(func() ([]db.Query, error) { return database.GetActiveQueries(ctx) }).
+			WithTimeout(5 * time.Second).ShouldNot(ContainElement(HaveField("PID", pid)))
 
 		msg := engine.ManualAction(vid)
 		Expect(msg).To(ContainSubstring("action skipped"))
