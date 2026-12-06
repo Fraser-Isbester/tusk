@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
@@ -19,8 +20,11 @@ import (
 type Roles struct {
 	table      *tview.Table
 	db         *db.DB
+	fetch      func(context.Context) ([]db.RoleInfo, error)
 	roles      []db.RoleInfo
 	filterText string
+	status     fetchStatus
+	health     health.Reporter
 	mu         sync.Mutex
 	ticker     *refresh.Ticker
 	clock      refresh.Clock
@@ -34,8 +38,10 @@ func NewRolesView(database *db.DB, clock refresh.Clock) *Roles {
 			SetSelectable(true, false).
 			SetFixed(1, 0).
 			SetSelectedStyle(theme.SelectedStyle),
-		db:    database,
-		clock: clock,
+		db:     database,
+		clock:  clock,
+		fetch:  database.GetRoles,
+		health: health.Discard,
 	}
 	v.table.SetBackgroundColor(tcell.ColorDefault)
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
@@ -44,6 +50,13 @@ func NewRolesView(database *db.DB, clock refresh.Clock) *Roles {
 
 // Table returns the underlying tview.Table.
 func (v *Roles) Table() *tview.Table { return v.table }
+
+// SetHealth directs fetch outcomes to r. Call before Start.
+func (v *Roles) SetHealth(r health.Reporter) {
+	if r != nil {
+		v.health = r
+	}
+}
 
 // ItemCount returns the number of roles.
 func (v *Roles) ItemCount() int {
@@ -105,14 +118,16 @@ func (v *Roles) SetFilter(text string) {
 }
 
 func (v *Roles) refresh() {
-	ctx := context.Background()
-	roles, err := v.db.GetRoles(ctx)
+	data, err := fetchWithTimeout(v.fetch)
+	v.health.Report("roles", err)
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	if err != nil {
+		v.status.failed(err)
 		return
 	}
-	v.mu.Lock()
-	v.roles = roles
-	v.mu.Unlock()
+	v.roles = data
+	v.status.succeeded(time.Now())
 }
 
 func (v *Roles) render() {
@@ -122,6 +137,7 @@ func (v *Roles) render() {
 	selectedRow, _ := v.table.GetSelection()
 
 	v.table.Clear()
+	v.status.decorate(v.table)
 
 	headers := []string{"NAME", "SUPERUSER", "CREATE ROLE", "CREATE DB", "LOGIN", "CONN LIMIT"}
 	for i, h := range headers {
@@ -134,6 +150,8 @@ func (v *Roles) render() {
 		}
 		v.table.SetCell(0, i, cell)
 	}
+
+	v.status.placeholder(v.table)
 
 	row := 1
 	for _, r := range v.roles {

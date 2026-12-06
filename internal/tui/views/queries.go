@@ -33,6 +33,7 @@ type Queries struct {
 	notify      func(string) // shows a one-line message; called on the UI goroutine
 	killer      *Killer
 	app         *tview.Application
+	status      fetchStatus
 	mu          sync.Mutex
 	done        chan struct{}
 }
@@ -183,6 +184,9 @@ func (v *Queries) Stop() {
 // previous data (and completed-tracking state) rather than showing it empty.
 func (v *Queries) update(snap snapshot.Snapshot) {
 	if snap.QueriesErr != nil {
+		v.mu.Lock()
+		v.status.failed(snap.QueriesErr)
+		v.mu.Unlock()
 		return
 	}
 	// The view sorts its slice in place on render; copy so the snapshot shared
@@ -223,6 +227,7 @@ func (v *Queries) update(snap snapshot.Snapshot) {
 	}
 
 	v.queries = queries
+	v.status.succeeded(snap.At)
 	v.mu.Unlock()
 }
 
@@ -238,6 +243,7 @@ func (v *Queries) render() {
 	}
 
 	v.table.Clear()
+	v.status.decorate(v.table)
 
 	headers := []string{"PID", "USER", "APP", "QHASH", "STATE", "WAIT", "DURATION", "STMTS", "BLOCKED", "RULES"}
 
@@ -272,6 +278,8 @@ func (v *Queries) render() {
 	}
 
 	v.visibleData = v.visibleData[:0]
+	v.status.placeholder(v.table)
+
 	row := 1
 	for _, q := range v.queries {
 		if q.User == "(system)" {

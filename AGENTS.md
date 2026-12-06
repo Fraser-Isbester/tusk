@@ -17,6 +17,7 @@ internal/tui/              TUI application (tview), views, detail panes, navigat
 internal/tui/theme/        Color palette and styles
 internal/tui/views/        Individual view implementations (queries, transactions, etc.)
 internal/tui/refresh/      Shared pause/interval source (Refresher) and the pausable snapshot Display
+internal/health/           Fetch health Tracker (Report/Status) and error Classify; drives the status-bar indicator and view stale marks
 scripts/                   Load testing and seed data
 ```
 
@@ -46,6 +47,7 @@ scripts/                   Load testing and seed data
 - Query history recording (`App`) and rules evaluation (`App`, `tuskd`) happen once per snapshot, not in views
 - Views never build their own `time.Ticker`: polling views take a `refresh.Clock` (`clock.NewTicker(floor)`; floor 0 = every refresh interval, slow views pass their own cadence) and snapshot views read a `snapshot.Feed` (the app passes the `refresh.Display`, not the raw Poller). Pause, `r` refresh and `refresh_interval` all flow through the one `refresh.Refresher` the App owns
 - Pause freezes the display only. The rules engine and query history subscribe to the raw `snapshot.Poller` and keep running while paused; do not route enforcement through the Display
+- Fetch errors are never swallowed: every periodic fetcher reports to a `health.Reporter` (`Report(source, err)`; the `snapshot.Poller` via `WithHealth`, polling views via `SetHealth`) and bounds its fetch with `fetchWithTimeout`. A view keeps its last good rows on failure and shows them stale through its embedded `fetchStatus` (`succeeded`/`failed` after each fetch, `decorate`/`placeholder` in `render`). `health.Classify` words errors from pgconn types and SQLSTATE codes, never message text; only unknown errors show raw text (redacted, truncated). New fetchers and views must follow this
 - Global single-letter keys must not fire while a text input has focus (`App.textInputFocused`)
 - Query identity: `(PID, BackendStart)` for sessions, `(PID, XactStart)` for transactions
 - Rule actions and the detail views' cancel/terminate keys take a `db.Target` (backend identity, plus the transaction or query it was about) and signal through `CancelQueryByID` / `TerminateBackendByID`, which verify it in the same SQL statement and return `db.ErrBackendGone` (recorded as an `action skipped` event) or `db.ErrIdentityUnknown` (start times hidden from the role) instead of signaling. Only the list views (queries, transactions, locks) still call the bare-PID `CancelQuery` / `TerminateBackend`

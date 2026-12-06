@@ -33,6 +33,7 @@ type Transactions struct {
 	notify       func(string) // shows a one-line message; called on the UI goroutine
 	killer       *Killer
 	app          *tview.Application
+	status       fetchStatus
 	mu           sync.Mutex
 	done         chan struct{}
 }
@@ -191,6 +192,9 @@ func (v *Transactions) SetFilter(text string) {
 // previous data (and completed-tracking state) rather than showing it empty.
 func (v *Transactions) update(snap snapshot.Snapshot) {
 	if snap.TransactionsErr != nil {
+		v.mu.Lock()
+		v.status.failed(snap.TransactionsErr)
+		v.mu.Unlock()
 		return
 	}
 	// The view sorts its slice in place on render; copy so the snapshot shared
@@ -220,6 +224,7 @@ func (v *Transactions) update(snap snapshot.Snapshot) {
 		v.prevPIDs[t.PID] = t
 	}
 	v.data = data
+	v.status.succeeded(snap.At)
 	v.mu.Unlock()
 }
 
@@ -233,6 +238,7 @@ func (v *Transactions) render() {
 		want = txnKey(v.visibleData[sel-1])
 	}
 	v.table.Clear()
+	v.status.decorate(v.table)
 
 	headers := []string{"PID", "USER", "APP", "STATE", "TXN AGE", "Q AGE", "QUERIES", "LOCKS", "VIOLATIONS"}
 	for i, h := range headers {
@@ -263,6 +269,8 @@ func (v *Transactions) render() {
 	}
 
 	v.visibleData = v.visibleData[:0]
+	v.status.placeholder(v.table)
+
 	row := 1
 	for _, txn := range v.data {
 		if txn.User == "(system)" {

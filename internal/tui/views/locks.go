@@ -24,6 +24,7 @@ type Locks struct {
 	notify     func(string) // shows a one-line message; called on the UI goroutine
 	killer     *Killer
 	app        *tview.Application
+	status     fetchStatus
 	mu         sync.Mutex
 	done       chan struct{}
 }
@@ -125,10 +126,14 @@ func (v *Locks) SetFilter(text string) {
 // update stores the snapshot's locks. A failed fetch keeps the previous data.
 func (v *Locks) update(snap snapshot.Snapshot) {
 	if snap.LocksErr != nil {
+		v.mu.Lock()
+		v.status.failed(snap.LocksErr)
+		v.mu.Unlock()
 		return
 	}
 	v.mu.Lock()
 	v.data = snap.Locks
+	v.status.succeeded(snap.At)
 	v.mu.Unlock()
 }
 
@@ -142,6 +147,7 @@ func (v *Locks) render() {
 		want = keyOfLock(v.visible[sel-1])
 	}
 	v.table.Clear()
+	v.status.decorate(v.table)
 
 	headers := []string{"BLOCKED", "BLOCKER", "TYPE", "MODE", "WAIT", "BLOCKER APP"}
 	for col, h := range headers {
@@ -156,6 +162,8 @@ func (v *Locks) render() {
 	}
 
 	v.visible = v.visible[:0]
+	v.status.placeholder(v.table)
+
 	row := 1
 	for _, l := range v.data {
 		blockedPid := fmt.Sprintf("%d", l.BlockedPID)

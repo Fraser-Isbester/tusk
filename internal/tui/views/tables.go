@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
@@ -19,8 +20,11 @@ import (
 type Tables struct {
 	table      *tview.Table
 	db         *db.DB
+	fetch      func(context.Context) ([]db.TableInfo, error)
 	data       []db.TableInfo
 	filterText string
+	status     fetchStatus
+	health     health.Reporter
 	mu         sync.Mutex
 	ticker     *refresh.Ticker
 	clock      refresh.Clock
@@ -30,9 +34,11 @@ type Tables struct {
 // NewTablesView creates a new Tables view.
 func NewTablesView(database *db.DB, clock refresh.Clock) *Tables {
 	v := &Tables{
-		table: tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
-		db:    database,
-		clock: clock,
+		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
+		db:     database,
+		clock:  clock,
+		fetch:  database.GetTables,
+		health: health.Discard,
 	}
 	v.table.SetBackgroundColor(tcell.ColorDefault)
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
@@ -41,6 +47,13 @@ func NewTablesView(database *db.DB, clock refresh.Clock) *Tables {
 
 // Table returns the underlying tview.Table.
 func (v *Tables) Table() *tview.Table { return v.table }
+
+// SetHealth directs fetch outcomes to r. Call before Start.
+func (v *Tables) SetHealth(r health.Reporter) {
+	if r != nil {
+		v.health = r
+	}
+}
 
 // ItemCount returns the number of tables.
 func (v *Tables) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v.data) }
@@ -98,14 +111,16 @@ func (v *Tables) SetFilter(text string) {
 }
 
 func (v *Tables) refresh() {
-	ctx := context.Background()
-	data, err := v.db.GetTables(ctx)
+	data, err := fetchWithTimeout(v.fetch)
+	v.health.Report("tables", err)
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	if err != nil {
+		v.status.failed(err)
 		return
 	}
-	v.mu.Lock()
 	v.data = data
-	v.mu.Unlock()
+	v.status.succeeded(time.Now())
 }
 
 func (v *Tables) render() {
@@ -113,6 +128,7 @@ func (v *Tables) render() {
 	defer v.mu.Unlock()
 	sel, _ := v.table.GetSelection()
 	v.table.Clear()
+	v.status.decorate(v.table)
 
 	headers := []string{"SCHEMA", "TABLE", "SIZE", "ROWS", "DEAD%", "SEQ/IDX", "LAST VAC"}
 	for col, h := range headers {
@@ -125,6 +141,8 @@ func (v *Tables) render() {
 		}
 		v.table.SetCell(0, col, cell)
 	}
+
+	v.status.placeholder(v.table)
 
 	row := 1
 	for _, t := range v.data {
