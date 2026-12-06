@@ -1198,6 +1198,7 @@ func (a *App) Run() error {
 		<-pollDone
 	}()
 	a.startServerInfoPoller(ctx)
+	a.startCapabilityCheck()
 
 	a.app.SetRoot(a.layout, true)
 	return a.app.Run()

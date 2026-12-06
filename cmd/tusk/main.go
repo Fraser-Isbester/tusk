@@ -94,6 +94,7 @@ func main() {
 	rootCmd.SetVersionTemplate("tusk {{.Version}}\n")
 	rootCmd.Flags().StringVar(&configFlag, "config", "", "config file path (default $TUSK_CONFIG, else ~/.config/tusk/config.yaml)")
 	rootCmd.Flags().StringVarP(&profileFlag, "profile", "P", "", "connection profile name from config file")
+	rootCmd.AddCommand(newDoctorCmd())
 
 	rootCmd.AddCommand(newRulesCmd())
 
