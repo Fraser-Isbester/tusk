@@ -9,7 +9,7 @@ import (
 
 var _ = Describe("Connections selection", func() {
 	It("returns the user of the row on screen when a filter hides rows above it", func() {
-		v := NewConnectionsView(nil)
+		v := NewConnectionsView(nil, nil)
 		v.conns = []db.ConnectionGroup{
 			{User: "alice", App: "web", State: "active", Count: 1},
 			{User: "bob", App: "batch", State: "idle", Count: 2},

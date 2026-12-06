@@ -24,6 +24,7 @@ type session struct {
 	closeTunnel func() error
 	profileName string
 	color       string
+	refresh     time.Duration // the profile's refresh_interval; 0 when unset
 	connUser    string
 	readonly    bool
 	confirm     bool // ask before cancel and terminate (profile confirm_kills, default true)
@@ -34,6 +35,7 @@ type session struct {
 func main() {
 	var profileFlag, configFlag string
 	var readonlyFlag bool
+	var refreshFlag time.Duration
 
 	rootCmd := &cobra.Command{
 		Use:     "tusk [connection-string]",
@@ -43,6 +45,10 @@ func main() {
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			config.SetPath(configFlag)
+			// Fail on a bad flag before dialing anything.
+			if _, err := config.ResolveRefreshInterval(refreshFlag, 0); err != nil {
+				return err
+			}
 			cfg, err := config.Load()
 			if err != nil {
 				return fmt.Errorf("loading config: %w", err)
@@ -67,6 +73,7 @@ func main() {
 					closeTunnel: res.Closer,
 					profileName: res.ProfileName,
 					color:       res.Profile.Color,
+					refresh:     res.Profile.RefreshInterval,
 					connUser:    res.Profile.User,
 					readonly:    res.Profile.Readonly,
 					confirm:     res.Profile.ConfirmKillsEnabled(),
@@ -97,8 +104,13 @@ func main() {
 				}
 			}
 
+			refresh, err := config.ResolveRefreshInterval(refreshFlag, sess.refresh)
+			if err != nil {
+				return fmt.Errorf("profile %q: %w", sess.profileName, err)
+			}
+
 			app := tui.NewApp(sess.db, cfg, sess.profileName, sess.color, sess.connUser, sess.readonly, engine,
-				tui.WithSafety(sess.safety), tui.WithConfirmKills(sess.confirm))
+				tui.WithSafety(sess.safety), tui.WithConfirmKills(sess.confirm), tui.WithRefreshInterval(refresh))
 			if err := app.Run(); err != nil {
 				return fmt.Errorf("running tusk: %w", err)
 			}
@@ -110,6 +122,10 @@ func main() {
 	rootCmd.Flags().StringVar(&configFlag, "config", "", "config file path (default $TUSK_CONFIG, else ~/.config/tusk/config.yaml)")
 	rootCmd.Flags().BoolVar(&readonlyFlag, "readonly", false, "never cancel or terminate backends (rule actions become dry-run); implied by readonly: true in a profile")
 	rootCmd.Flags().StringVarP(&profileFlag, "profile", "P", "", "connection profile name from config file")
+	rootCmd.Flags().DurationVar(&refreshFlag, "refresh", 0,
+		fmt.Sprintf("refresh interval, overriding the profile's refresh_interval (min %s, default %s)",
+			config.MinRefreshInterval, config.DefaultRefreshInterval))
+
 	rootCmd.AddCommand(newDoctorCmd())
 
 	rootCmd.AddCommand(newRulesCmd())
@@ -172,6 +188,7 @@ func connectProfile(profile config.Profile, name string) (*session, string) {
 		closeTunnel: closer,
 		profileName: name,
 		color:       profile.Color,
+		refresh:     profile.RefreshInterval,
 		connUser:    profile.User,
 		readonly:    profile.Readonly,
 		confirm:     profile.ConfirmKillsEnabled(),

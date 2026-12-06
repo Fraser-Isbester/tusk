@@ -13,7 +13,7 @@ A k9s-style terminal UI for real-time PostgreSQL monitoring and management. This
 
 ## Features
 
-- **Live views** — Queries, transactions, sessions, locks, tables, indexes with 2s auto-refresh
+- **Live views** — Queries, transactions, sessions, locks, tables, indexes with auto-refresh (2s by default, see `refresh_interval`)
 - **Rules engine** — Define policy rules in YAML using [CEL](https://cel.dev/) expressions that evaluate against live database state
 - **Violation tracking** — Audit log of rule violations with timestamped event lifecycle (detected → action → cooldown → closed)
 - **Auto Remediation** — Automatically take actions on rule violations based on defined policies
@@ -58,7 +58,14 @@ tusk -P production
 
 # Print the version
 tusk --version
+
+# Refresh every 5s, overriding the profile's refresh_interval
+tusk -P production --refresh 5s
 ```
+
+`--refresh` takes a Go duration (`750ms`, `5s`, `1m`), must be at least `500ms`,
+and works with a direct connection string too. It takes precedence over the
+profile's `refresh_interval`.
 
 **First run:** if no connection can be established — no config yet, an unknown
 profile (`tusk -P nope`), or an unreachable database — tusk drops into an
@@ -457,6 +464,8 @@ profiles:
     password: 'secret'
     database: prod
     readonly: true
+    color: red             # makes this profile hard to mistake for dev
+    refresh_interval: 5s   # default 2s, minimum 500ms
     rules:
       - name: idle-in-txn-5m
         resource: transaction
@@ -563,6 +572,13 @@ profiles:
 > **Behavior change:** the same check now applies to existing configs that use
 > `connect.via: exec`; a group- or world-writable config that worked before
 > is refused until its mode is fixed.
+
+### Profile display settings
+
+| Field | Description |
+|-------|-------------|
+| `refresh_interval` | How often activity views, the header and the rules engine poll. Go duration, default `2s`, minimum `500ms` (tusk refuses to start with a lower value and names the profile). Slower views (tables and indexes every 30s) keep their own cadence but never poll faster than this. Overridden by `--refresh`. |
+| `color` | A color name (`red`, `darkorange`, ...) or `#RRGGBB`. Draws the profile name in the header and the status-bar view pill in that color, so a production profile is visually distinct. An invalid value is reported once at startup and the default colors are used. |
 
 ### Rule fields
 
@@ -910,6 +926,9 @@ the tunnel. The default method is `direct`, which uses `url`/fields as-is.
 | `←` `→` | Switch views |
 | `:` | Command prompt |
 | `/` | Filter |
+| `p` | Pause / resume the display (see below) |
+| `r` | Refresh once, also while paused |
+| `?` (or `h`) | Show / hide help |
 | `Tab` | Cycle panes in detail view |
 | `Enter` | Drill into detail / fire action |
 | `Esc` | Back / clear filter |
@@ -922,6 +941,20 @@ the tunnel. The default method is `direct`, which uses `url`/fields as-is.
 | `d` | Delete selected rule (in rules view) |
 | `Space` | Toggle rule enabled/disabled (in rules view) |
 | `q` | Quit |
+
+### Pausing
+
+`p` freezes everything on screen: activity views stop updating, the header
+stops polling the server, and the other views stop fetching. A red `PAUSED`
+badge with the age of the data appears in the header and status bar, and the
+hint changes from `<p>pause` to `<p>resume`. `r` fetches once and shows the
+result without resuming; `p` again resumes and refreshes immediately.
+
+Pausing does **not** pause the rules engine. Rules keep evaluating (and, unless
+`dry_run`, acting) against live data in the background while the screen is
+frozen, so you can read a busy screen without disabling enforcement. Violations
+recorded meanwhile appear when you resume or refresh. Keys typed into the
+`:` prompt, the `/` filter and the rule form are never treated as shortcuts.
 
 ## Development
 

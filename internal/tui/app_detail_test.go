@@ -69,6 +69,15 @@ var _ = Describe("App detail page lifecycle", func() {
 		Expect(a.detailStops).To(BeEmpty())
 	})
 
+	It("still closes the detail on Esc while a text field in it has focus", func() {
+		a.app.SetFocus(tview.NewInputField())
+		evt := a.app.GetInputCapture()(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+
+		Expect(evt).To(BeNil())
+		Expect(a.pages.HasPage("query-detail")).To(BeFalse())
+		Expect(a.activeView).To(Equal("queries"))
+	})
+
 	It("stops a detail page that is replaced by one with the same name", func() {
 		replacement := &stoppableDetail{Box: tview.NewBox()}
 		a.showDetail("query-detail", replacement)
