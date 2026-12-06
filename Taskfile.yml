@@ -2,13 +2,23 @@
 version: '3'
 
 vars:
+  VERSION:
+    sh: git describe --tags --always --dirty 2>/dev/null || echo dev
+  COMMIT:
+    sh: git rev-parse --short HEAD 2>/dev/null || true
+  DATE:
+    sh: date -u +%Y-%m-%d
+  LDFLAGS: >-
+    -X github.com/fraser-isbester/tusk/internal/version.Version={{.VERSION}}
+    -X github.com/fraser-isbester/tusk/internal/version.Commit={{.COMMIT}}
+    -X github.com/fraser-isbester/tusk/internal/version.Date={{.DATE}}
   TUSK_DB: postgres://postgres:postgres@localhost:5432/tuskdev?sslmode=disable
 
 tasks:
   build:
     desc: Build the tusk binary
     cmds:
-      - go build -o tusk ./cmd/tusk
+      - go build -ldflags "{{.LDFLAGS}}" -o tusk ./cmd/tusk
     sources:
       - ./**/*.go
       - go.mod

@@ -4,47 +4,84 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"sync"
 	"time"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/snapshot"
 )
 
 // actionTimeout bounds one action's database round trip. It matches the pool's
 // statement_timeout.
 const actionTimeout = 5 * time.Second
 
-// Snapshot holds the data fetched in one polling tick. A resource whose fetch
+// Snapshot is the data fetched in one polling tick. It is an alias so the
+// engine consumes the poller's snapshots directly. A resource whose fetch
 // failed has a non-nil error and a nil slice: that is "unknown", not "empty",
 // so its rules are not evaluated and its violations are not closed.
-type Snapshot struct {
-	Queries      []db.Query
-	Transactions []db.Transaction
-	Locks        []db.Lock
-
-	QueriesErr, TransactionsErr, LocksErr error
-}
+type Snapshot = snapshot.Snapshot
 
 // Engine evaluates rules against snapshots and manages violation history.
 type Engine struct {
 	rules      []Rule
 	database   *db.DB
 	violations *ViolationStore
+	gate       ActionGate // immutable after NewEngine
 	mu         sync.RWMutex
 
 	actionTimeout time.Duration
 }
 
 // NewEngine creates a new rules engine.
-func NewEngine(rules []Rule, database *db.DB, violationTTL time.Duration, maxViolations int) *Engine {
-	return &Engine{
+func NewEngine(rules []Rule, database *db.DB, violationTTL time.Duration, maxViolations int, opts ...Option) *Engine {
+	e := &Engine{
 		rules:      rules,
 		database:   database,
 		violations: NewViolationStore(violationTTL, maxViolations),
 
 		actionTimeout: actionTimeout,
 	}
+	for _, o := range opts {
+		o(e)
+	}
+	return e
+}
+
+// authorize asks the gate to permit the action of violation id. A nil error
+// means go ahead. Otherwise the returned error is what to report, and a
+// skipped event has been recorded (once per streak when automatic).
+func (e *Engine) authorize(ctx context.Context, rule *Rule, id uint64, manual bool) error {
+	if e.gate == nil || !gated(rule.Action) {
+		return nil
+	}
+	v, ok := e.violations.get(id)
+	if !ok {
+		return fmt.Errorf("violation %d no longer tracked", id)
+	}
+	intent := e.violations.newIntent(manual, fmt.Sprintf("intent to %s", rule.Action.Name()))
+	err := e.gate.Authorize(ctx, v, intent)
+	if err == nil {
+		return nil
+	}
+	skipped := ViolationEvent{
+		Time:    time.Now(),
+		Kind:    EventSkipped,
+		Manual:  manual,
+		Message: fmt.Sprintf("blocked by action gate: %s", err.Error()),
+	}
+	if manual {
+		e.violations.AppendEvents(id, skipped)
+	} else {
+		e.violations.appendSkipped(id, skipped)
+	}
+	return err
+}
+
+// SetEventSink installs the sink that receives every violation event as it is
+// appended. A nil sink (the default) disables emission. A swap is not a
+// barrier and a late-installed sink gets no backfill; see ViolationStore.
+func (e *Engine) SetEventSink(sink EventSink) {
+	e.violations.SetEventSink(sink)
 }
 
 // Evaluate runs all rules against the snapshot.
@@ -139,6 +176,17 @@ func (e *Engine) recordViolation(ctx context.Context, rule *Rule, target db.Targ
 		return
 	}
 
+	// A dry run sends nothing, so only a real action needs authorization. On
+	// refusal the cooldown RecordOrUpdate just consumed is given back, so the
+	// next tick asks again instead of waiting out a cooldown for an action
+	// that never happened.
+	if !rule.DryRun {
+		if err := e.authorize(ctx, rule, vid, false); err != nil {
+			e.violations.releaseCooldown(v.key())
+			return
+		}
+	}
+
 	dryRunStr := ""
 	if rule.DryRun {
 		dryRunStr = " dry-run=true"
@@ -162,12 +210,12 @@ func (e *Engine) recordViolation(ctx context.Context, rule *Rule, target db.Targ
 	}
 
 	// Execute outside the store lock: the action is a database round trip.
-	e.execute(ctx, rule, target, vid)
+	e.execute(ctx, rule, target, vid, false)
 }
 
 // execute runs the rule's action against the target and appends the outcome
 // to the violation's log. It returns the message for display.
-func (e *Engine) execute(ctx context.Context, rule *Rule, target db.Target, vid uint64) string {
+func (e *Engine) execute(ctx context.Context, rule *Rule, target db.Target, vid uint64, manual bool) string {
 	pid := target.Backend.PID
 	// Detached from the caller's cancellation: a shutdown arriving after the
 	// signal was sent must not turn a successful kill into a recorded failure,
@@ -182,12 +230,11 @@ func (e *Engine) execute(ctx context.Context, rule *Rule, target db.Target, vid 
 		return e.skip(vid, fmt.Sprintf("action skipped: cannot verify the identity of PID %d (its start times are hidden from the monitoring role; grant it pg_read_all_stats or pg_monitor)", pid))
 	case err != nil:
 		msg := fmt.Sprintf("action failed: %s", err.Error())
-		e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventError, Message: msg})
-		log.Printf("[rules] action %s failed for PID %d: %v", rule.Action.Name(), pid, err)
+		e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventError, Manual: manual, Message: msg})
 		return msg
 	}
 	msg := fmt.Sprintf("executed %s on PID %d", rule.Action.Name(), pid)
-	e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSent, Message: msg})
+	e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSent, Manual: manual, Message: msg})
 	return msg
 }
 
@@ -229,12 +276,17 @@ func (e *Engine) ManualAction(id uint64) string {
 			v.RuleName, rule.Action.Name(), v.ActionName))
 	}
 
+	if err := e.authorize(context.Background(), rule, id, true); err != nil {
+		return fmt.Sprintf("action blocked: %s", err.Error())
+	}
+
 	e.violations.AppendEvents(id, ViolationEvent{
 		Time:    time.Now(),
 		Kind:    EventAction,
+		Manual:  true,
 		Message: fmt.Sprintf("manual trigger of `%s`", rule.Action.Name()),
 	})
-	return e.execute(context.Background(), rule, v.Target, id)
+	return e.execute(context.Background(), rule, v.Target, id, true)
 }
 
 // RecentViolations returns violation history within TTL, newest first.

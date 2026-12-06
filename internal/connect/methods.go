@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/fraser-isbester/tusk/internal/config"
 )
@@ -86,10 +85,15 @@ func substituteLocalPort(argv []string, port int) []string {
 // exits or the port never opens within establishTimeout, it kills the process
 // and returns an error that names the target.
 func spawnTunnel(ctx context.Context, name string, args []string, localPort int, dsn, target string) (string, func() error, error) {
+	// Fail clearly when the helper binary is absent (e.g. the distroless
+	// container image ships neither kubectl nor ssh).
+	if _, err := exec.LookPath(name); err != nil {
+		return "", nil, fmt.Errorf("connect method needs %q but it was not found in PATH (tunnel methods require it to be installed alongside tusk; the container image supports direct connections only): %w", name, err)
+	}
 	cmd := exec.Command(name, args...) //nolint:gosec // command/args come from the user's own config
 	// Run in its own process group so we can kill the whole tree on teardown
 	// (kubectl and proxies spawn children).
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setProcessGroup(cmd)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 
@@ -101,8 +105,7 @@ func spawnTunnel(ctx context.Context, name string, args []string, localPort int,
 		if cmd.Process == nil {
 			return nil
 		}
-		// Negative PID signals the whole process group.
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		killProcessTree(cmd)
 		_, _ = cmd.Process.Wait()
 		return nil
 	}

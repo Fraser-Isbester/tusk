@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -16,9 +17,17 @@ const (
 	EventAction   EventKind = "action triggered"
 	EventSent     EventKind = "action sent"
 	EventCooldown EventKind = "cooldown set"
-	EventSkipped  EventKind = "action skipped"
 	EventClosed   EventKind = "violation closed"
 	EventError    EventKind = "error"
+	// EventSkipped records an action that was not sent: the ActionGate refused
+	// it, its target was gone or could not be verified, or tuskd was shutting
+	// down. It is emitted to the EventSink like any other event.
+	EventSkipped EventKind = "action skipped"
+	// EventIntent is the event an ActionGate is asked to authorize. It is
+	// handed to the gate only; the store never appends it to a violation's
+	// log or emits it to the EventSink, so a gate that records it (the audit
+	// sink does) is its only writer.
+	EventIntent EventKind = "action intent"
 )
 
 // ViolationEvent is a timestamped entry in a violation's audit log.
@@ -26,6 +35,32 @@ type ViolationEvent struct {
 	Time    time.Time
 	Kind    EventKind
 	Message string
+	// Seq is assigned by the store under its lock when the event is appended;
+	// it increases monotonically across all violations of one store.
+	Seq uint64
+	// Manual marks events produced by ManualAction rather than the engine.
+	Manual bool
+}
+
+// EventSink receives every violation event as it is appended. Implementations
+// must not block the evaluation loop for long and must be safe for concurrent
+// use. v is a copy that is safe to read without any store lock; its Events
+// field is nil (the emitted event is e), which keeps emission O(1) for
+// long-lived violations.
+//
+// Delivery happens after the store lock is released, so events appended from
+// different goroutines (the daemon loop and ManualAction) may reach the sink
+// out of order. e.Seq is the authoritative order; v.ID() correlates the events
+// of one violation.
+type EventSink interface {
+	ViolationEvent(v Violation, e ViolationEvent)
+}
+
+// emission is an event queued for the sink while the store lock is held and
+// delivered after it is released, so a slow sink never stalls the store.
+type emission struct {
+	v Violation
+	e ViolationEvent
 }
 
 // Violation records that a rule fired against a resource, with a full
@@ -54,6 +89,10 @@ type Violation struct {
 	id uint64
 }
 
+// ID identifies the violation within its store (unique per process run); pass
+// it to ManualAction.
+func (v Violation) ID() uint64 { return v.id }
+
 // LastEvent returns the most recent event, or a zero event if empty.
 func (v *Violation) LastEvent() ViolationEvent {
 	if len(v.Events) == 0 {
@@ -79,9 +118,6 @@ func (v *Violation) key() violationKey {
 	return violationKey{RuleName: v.RuleName, Target: v.Target.Key()}
 }
 
-// ID returns the violation's id in its store, for ManualAction.
-func (v Violation) ID() uint64 { return v.id }
-
 // ViolationStore retains violations with TTL eviction and cooldown dedup.
 type ViolationStore struct {
 	mu         sync.Mutex
@@ -90,6 +126,71 @@ type ViolationStore struct {
 	ttl        time.Duration
 	maxSize    int
 	nextID     uint64
+	seq        uint64
+	sink       EventSink
+	lastWarn   time.Time // last cap-eviction warning, rate-limits slog
+}
+
+// SetEventSink installs the sink that receives every appended event. nil
+// disables emission. A swap is not a barrier: emissions already queued by
+// concurrent appenders go to the sink that was installed when they were
+// appended, and a sink installed late receives no backfill of earlier events.
+func (s *ViolationStore) SetEventSink(sink EventSink) {
+	s.mu.Lock()
+	s.sink = sink
+	s.mu.Unlock()
+}
+
+// emitAll delivers queued events; it must be called without s.mu held.
+func (s *ViolationStore) emitAll(sink EventSink, pending []emission) {
+	if sink == nil {
+		return
+	}
+	for _, p := range pending {
+		sink.ViolationEvent(p.v, p.e)
+	}
+}
+
+// stamp assigns the next sequence number; s.mu must be held.
+func (s *ViolationStore) stamp(e ViolationEvent) ViolationEvent {
+	s.seq++
+	e.Seq = s.seq
+	return e
+}
+
+// forSink returns v without its event log; see EventSink.
+func forSink(v Violation) Violation {
+	v.Events = nil
+	return v
+}
+
+// trimLocked enforces maxSize. Inactive violations go first, oldest first.
+// If only active ones remain over the cap, the oldest active one is evicted
+// with a closed event so its audit trail ends; its cooldown state is lost, so
+// the same backend may be acted on again. The just-added violation (last) is
+// never evicted. s.mu must be held.
+func (s *ViolationStore) trimLocked() []emission {
+	var pending []emission
+	for len(s.violations) > s.maxSize {
+		idx := slices.IndexFunc(s.violations[:len(s.violations)-1], func(v Violation) bool { return !v.Active })
+		if idx < 0 {
+			idx = 0
+			v := &s.violations[0]
+			v.Active = false
+			e := s.stamp(ViolationEvent{Time: time.Now(), Kind: EventClosed, Message: "evicted: violation cap reached"})
+			v.Events = append(v.Events, e)
+			if s.sink != nil {
+				pending = append(pending, emission{forSink(*v), e})
+			}
+			if time.Since(s.lastWarn) > time.Minute {
+				s.lastWarn = time.Now()
+				slog.Warn("violation cap reached: evicted an active violation; its cooldown state is lost",
+					"rule", v.RuleName, "pid", v.Target.Backend.PID, "max_violations", s.maxSize)
+			}
+		}
+		s.violations = slices.Delete(s.violations, idx, idx+1)
+	}
+	return pending
 }
 
 // NewViolationStore creates a new violation store.
@@ -107,7 +208,14 @@ func NewViolationStore(ttl time.Duration, maxSize int) *ViolationStore {
 // and whether the action should fire (not in cooldown).
 func (s *ViolationStore) RecordOrUpdate(v Violation, cooldown time.Duration) (uint64, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	id, act, pending := s.recordOrUpdateLocked(v, cooldown)
+	sink := s.sink
+	s.mu.Unlock()
+	s.emitAll(sink, pending)
+	return id, act
+}
+
+func (s *ViolationStore) recordOrUpdateLocked(v Violation, cooldown time.Duration) (uint64, bool, []emission) {
 
 	key := v.key()
 
@@ -121,61 +229,114 @@ func (s *ViolationStore) RecordOrUpdate(v Violation, cooldown time.Duration) (ui
 			// Check cooldown
 			if last, ok := s.lastAction[key]; ok && cooldown > 0 {
 				if time.Since(last) < cooldown {
-					return existing.id, false
+					return existing.id, false, nil
 				}
 			}
 			s.lastAction[key] = time.Now()
-			return existing.id, true
+			return existing.id, true, nil
 		}
 	}
 
 	// New violation
 	s.nextID++
 	v.id = s.nextID
-	s.violations = append(s.violations, v)
-	if len(s.violations) > s.maxSize {
-		s.violations = s.violations[len(s.violations)-s.maxSize:]
+	// The initial events (detected) were never appended through AppendEvents.
+	for i := range v.Events {
+		v.Events[i] = s.stamp(v.Events[i])
 	}
+	s.violations = append(s.violations, v)
+	var pending []emission
+	if s.sink != nil {
+		for _, e := range v.Events {
+			pending = append(pending, emission{forSink(v), e})
+		}
+	}
+	pending = append(pending, s.trimLocked()...)
 	// A new violation can reuse a key that is still cooling down (its predecessor
 	// was closed by a transient gap); it must not re-fire the action.
 	if last, ok := s.lastAction[key]; ok && cooldown > 0 && time.Since(last) < cooldown {
-		return v.id, false
+		return v.id, false, pending
 	}
 	s.lastAction[key] = time.Now()
-	return v.id, true
+	return v.id, true, pending
 }
 
 // AppendEvents appends events to the violation with the given id. It reports
 // false when that violation is no longer stored (pruned or trimmed).
 func (s *ViolationStore) AppendEvents(id uint64, events ...ViolationEvent) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
+	var pending []emission
+	found := false
 	for i := len(s.violations) - 1; i >= 0; i-- {
 		if s.violations[i].id == id {
-			s.violations[i].Events = append(s.violations[i].Events, events...)
-			return true
+			found = true
+			for _, e := range events {
+				e = s.stamp(e)
+				s.violations[i].Events = append(s.violations[i].Events, e)
+				if s.sink != nil {
+					pending = append(pending, emission{forSink(s.violations[i]), e})
+				}
+			}
+			break
 		}
 	}
-	return false
+	sink := s.sink
+	s.mu.Unlock()
+	s.emitAll(sink, pending)
+	return found
 }
 
-// get returns a copy of the violation with the given id.
+// get returns a sink-style copy (no Events) of the violation with the given id.
 func (s *ViolationStore) get(id uint64) (Violation, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	for i := len(s.violations) - 1; i >= 0; i-- {
 		if s.violations[i].id == id {
-			return snapshot(s.violations[i]), true
+			return forSink(s.violations[i]), true
 		}
 	}
 	return Violation{}, false
 }
 
-// snapshot copies v with its own Events, so a caller reading it never shares
+// newIntent stamps an EventIntent with the next sequence number without
+// appending it anywhere, so the intent orders before the action's events.
+func (s *ViolationStore) newIntent(manual bool, msg string) ViolationEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stamp(ViolationEvent{Time: time.Now(), Kind: EventIntent, Manual: manual, Message: msg})
+}
+
+// releaseCooldown forgets that the action of rule+pid last fired, undoing the
+// cooldown consumed by RecordOrUpdate for an action that was never sent. It
+// is exact: RecordOrUpdate only reports "act" when no cooldown was running.
+func (s *ViolationStore) releaseCooldown(key violationKey) {
+	s.mu.Lock()
+	delete(s.lastAction, key)
+	s.mu.Unlock()
+}
+
+// appendSkipped appends a skipped event unless the violation's latest event is
+// already a skipped one, so a gate that stays closed adds one event per streak
+// rather than one per tick. A concurrent manual trigger can at worst add a
+// duplicate.
+func (s *ViolationStore) appendSkipped(id uint64, e ViolationEvent) {
+	s.mu.Lock()
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		if s.violations[i].id == id {
+			if n := len(s.violations[i].Events); n > 0 && s.violations[i].Events[n-1].Kind == EventSkipped {
+				s.mu.Unlock()
+				return
+			}
+			break
+		}
+	}
+	s.mu.Unlock()
+	s.AppendEvents(id, e)
+}
+
+// copyViolation copies v with its own Events, so a caller reading it never shares
 // a backing array the store keeps appending to.
-func snapshot(v Violation) Violation {
+func copyViolation(v Violation) Violation {
 	v.Events = slices.Clone(v.Events)
 	return v
 }
@@ -213,7 +374,7 @@ func (s *ViolationStore) Recent() []Violation {
 	for i := len(s.violations) - 1; i >= 0; i-- {
 		v := s.violations[i]
 		if v.CreatedAt().After(cutoff) || v.LastEvent().Time.After(cutoff) {
-			result = append(result, snapshot(v))
+			result = append(result, copyViolation(v))
 		}
 	}
 	return result
@@ -249,7 +410,7 @@ func (l LiveSet) forResource(rt ResourceType) map[db.TargetKey]bool {
 // reactivated, and a fresh match records a new violation instead.
 func (s *ViolationStore) MarkActive(live LiveSet) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var pending []emission
 
 	for i := range s.violations {
 		v := &s.violations[i]
@@ -258,12 +419,19 @@ func (s *ViolationStore) MarkActive(live LiveSet) {
 			continue
 		}
 		v.Active = false
-		v.Events = append(v.Events, ViolationEvent{
+		e := s.stamp(ViolationEvent{
 			Time:    time.Now(),
 			Kind:    EventClosed,
 			Message: "target gone",
 		})
+		v.Events = append(v.Events, e)
+		if s.sink != nil {
+			pending = append(pending, emission{forSink(*v), e})
+		}
 	}
+	sink := s.sink
+	s.mu.Unlock()
+	s.emitAll(sink, pending)
 }
 
 // ViolatedPIDs returns a map of PIDs currently in active violation. It is for
@@ -279,7 +447,7 @@ func (s *ViolationStore) ViolatedPIDs() map[int]Violation {
 			continue
 		}
 		if _, exists := result[v.Target.Backend.PID]; !exists {
-			result[v.Target.Backend.PID] = snapshot(v)
+			result[v.Target.Backend.PID] = copyViolation(v)
 		}
 	}
 	return result

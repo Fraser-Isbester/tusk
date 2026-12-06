@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -10,10 +11,13 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
+	"github.com/fraser-isbester/tusk/internal/snapshot"
 )
 
 // fakeSource is a test snapshotter returning canned data (and optional errors).
+// It is safe for concurrent use because the poller calls it from its own goroutine.
 type fakeSource struct {
+	mu       sync.Mutex
 	queries  []db.Query
 	txns     []db.Transaction
 	locks    []db.Lock
@@ -24,14 +28,26 @@ type fakeSource struct {
 }
 
 func (f *fakeSource) GetActiveQueries(_ context.Context) ([]db.Query, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls++
 	return f.queries, f.queryErr
 }
 func (f *fakeSource) GetTransactions(_ context.Context) ([]db.Transaction, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.txns, f.txnErr
 }
 func (f *fakeSource) GetLocks(_ context.Context) ([]db.Lock, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.locks, f.lockErr
+}
+
+func (f *fakeSource) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
 }
 
 func mustRule(name, resource, expr, action string) rules.Rule {
@@ -54,13 +70,13 @@ var _ = Describe("evaluate", func() {
 		})
 	})
 
-	It("records violations from the fetched snapshot", func() {
-		src := &fakeSource{
-			queries: []db.Query{
+	It("records violations from the snapshot", func() {
+		snap := snapshot.Snapshot{
+			Queries: []db.Query{
 				{ResourceBase: db.ResourceBase{PID: 42, State: "active"}, Duration: 5 * time.Second},
 			},
 		}
-		evaluate(context.Background(), engine, src)
+		evaluate(context.Background(), engine, snap)
 
 		violations := engine.RecentViolations()
 		Expect(violations).To(HaveLen(1))
@@ -68,15 +84,15 @@ var _ = Describe("evaluate", func() {
 		Expect(violations[0].Target.Backend.PID).To(Equal(42))
 	})
 
-	It("continues evaluating healthy resources when one fetch errors", func() {
-		src := &fakeSource{
-			queryErr: errors.New("connection reset"),
-			txns: []db.Transaction{
+	It("continues evaluating healthy resources when one fetch errored", func() {
+		snap := snapshot.Snapshot{
+			QueriesErr: errors.New("connection reset"),
+			Transactions: []db.Transaction{
 				{ResourceBase: db.ResourceBase{PID: 10, State: "idle in transaction"}, XactDuration: 60 * time.Second},
 			},
 		}
 		// Must not panic despite the query fetch error; the transaction still matches.
-		Expect(func() { evaluate(context.Background(), engine, src) }).NotTo(Panic())
+		Expect(func() { evaluate(context.Background(), engine, snap) }).NotTo(Panic())
 
 		violations := engine.RecentViolations()
 		Expect(violations).To(HaveLen(1))
@@ -86,21 +102,53 @@ var _ = Describe("evaluate", func() {
 })
 
 var _ = Describe("runDaemon", func() {
+	var engine *rules.Engine
+
+	BeforeEach(func() {
+		engine = rules.NewEngine(nil, nil, 5*time.Minute, 100)
+	})
+
 	It("evaluates once immediately and returns when the context is canceled", func() {
-		engine := rules.NewEngine(nil, nil, 5*time.Minute, 100)
 		engine.UpdateRules([]rules.Rule{mustRule("r", "query", "true", "log")})
 		src := &fakeSource{
 			queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 1, State: "active"}}},
 		}
 
 		ctx, cancel := context.WithCancel(context.Background())
-		cancel() // already canceled: the loop should do its initial evaluate, then exit.
+		defer cancel()
 
+		// An hour-long interval: only the initial fetch can explain a violation.
 		done := make(chan error, 1)
-		go func() { done <- runDaemon(ctx, engine, src, time.Hour) }()
+		go func() { done <- runDaemon(ctx, engine, src, time.Hour, nil) }()
 
+		Eventually(engine.ViolatedPIDs).WithTimeout(2 * time.Second).Should(HaveKey(1))
+		cancel()
 		Eventually(done, 2*time.Second).Should(Receive(BeNil()))
-		Expect(src.calls).To(BeNumerically(">=", 1)) // initial evaluate ran
-		Expect(engine.ViolatedPIDs()).To(HaveKey(1))
+		Expect(src.callCount()).To(Equal(1))
+	})
+
+	It("keeps polling every interval while a source keeps failing", func() {
+		engine.UpdateRules([]rules.Rule{mustRule("long-tx", "transaction", "xact_duration > duration('30s')", "log")})
+		src := &fakeSource{
+			queryErr: errors.New("connection reset"),
+			txns: []db.Transaction{
+				{ResourceBase: db.ResourceBase{PID: 10, State: "idle in transaction"}, XactDuration: 60 * time.Second},
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- runDaemon(ctx, engine, src, 10*time.Millisecond, nil) }()
+
+		Eventually(engine.ViolatedPIDs).WithTimeout(2 * time.Second).Should(HaveKey(10))
+		Eventually(src.callCount).WithTimeout(2 * time.Second).Should(BeNumerically(">=", 3))
+		cancel()
+		Eventually(done, 2*time.Second).Should(Receive(BeNil()))
 	})
 })
+
+// fetch reads one snapshot from src synchronously, as the poller would.
+func fetch(src snapshotter) snapshot.Snapshot {
+	return snapshot.Fetch(context.Background(), src, snapshot.DefaultFetchTimeout)
+}

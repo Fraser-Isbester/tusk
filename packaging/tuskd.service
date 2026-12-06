@@ -1,0 +1,42 @@
+[Unit]
+Description=Tusk rules daemon
+Documentation=https://github.com/Fraser-Isbester/tusk
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=tusk
+Group=tusk
+# tusk resolves its config as $HOME/.config/tusk/config.yaml. With HOME set
+# here, the daemon reads /var/lib/tusk/.config/tusk/config.yaml, not the
+# config of whoever installed it. Create that file (owned by the tusk user,
+# mode 0600 since it can hold passwords) and set the profile name below, e.g.
+# with `systemctl edit tuskd`.
+Environment=HOME=/var/lib/tusk
+StateDirectory=tusk
+ExecStart=/usr/bin/tuskd -P production
+# SIGHUP reloads rules and reopens the audit file (rotation).
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+
+# Hardening. The config lives under /var/lib/tusk (StateDirectory stays
+# writable under ProtectSystem=strict), so real home directories can be hidden.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Postgres over TCP/Unix sockets, plus kubectl/ssh subprocesses for `connect:`.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

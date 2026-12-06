@@ -2,7 +2,6 @@ package rules
 
 import (
 	"context"
-	"log"
 
 	"github.com/fraser-isbester/tusk/internal/db"
 )
@@ -32,11 +31,11 @@ func (a *CancelAction) Execute(ctx context.Context, database *db.DB, t db.Target
 
 func (a *CancelAction) Name() string { return "cancel" }
 
-// LogAction writes a log line to stderr.
+// LogAction takes no database action. The engine's action and sent events
+// already reach the EventSink, which is where the record of a "log" rule lives.
 type LogAction struct{}
 
-func (a *LogAction) Execute(_ context.Context, _ *db.DB, t db.Target) error {
-	log.Printf("[rules] violation on PID %d", t.Backend.PID)
+func (a *LogAction) Execute(_ context.Context, _ *db.DB, _ db.Target) error {
 	return nil
 }
 
