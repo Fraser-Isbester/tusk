@@ -12,6 +12,7 @@ internal/config/           YAML config with profiles, connection strings, rule d
 internal/db/               PostgreSQL connectivity (pgx pool), query methods, data types
 internal/snapshot/         Shared poller: one pg_stat_activity fetch per tick, fanned out to views and rules
 internal/rules/            CEL rules engine, violation store, action executors
+internal/notify/           Webhook/Slack notifications for tuskd (queues, retries, dedupe)
 internal/tui/              TUI application (tview), views, detail panes, navigation
 internal/tui/theme/        Color palette and styles
 internal/tui/views/        Individual view implementations (queries, transactions, etc.)

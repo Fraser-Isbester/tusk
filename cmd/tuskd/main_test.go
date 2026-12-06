@@ -119,7 +119,7 @@ var _ = Describe("runDaemon", func() {
 
 		// An hour-long interval: only the initial fetch can explain a violation.
 		done := make(chan error, 1)
-		go func() { done <- runDaemon(ctx, engine, src, time.Hour) }()
+		go func() { done <- runDaemon(ctx, engine, src, time.Hour, nil) }()
 
 		Eventually(engine.ViolatedPIDs).WithTimeout(2 * time.Second).Should(HaveKey(1))
 		cancel()
@@ -139,7 +139,7 @@ var _ = Describe("runDaemon", func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		done := make(chan error, 1)
-		go func() { done <- runDaemon(ctx, engine, src, 10*time.Millisecond) }()
+		go func() { done <- runDaemon(ctx, engine, src, 10*time.Millisecond, nil) }()
 
 		Eventually(engine.ViolatedPIDs).WithTimeout(2 * time.Second).Should(HaveKey(10))
 		Eventually(src.callCount).WithTimeout(2 * time.Second).Should(BeNumerically(">=", 3))
@@ -147,3 +147,8 @@ var _ = Describe("runDaemon", func() {
 		Eventually(done, 2*time.Second).Should(Receive(BeNil()))
 	})
 })
+
+// fetch reads one snapshot from src synchronously, as the poller would.
+func fetch(src snapshotter) snapshot.Snapshot {
+	return snapshot.Fetch(context.Background(), src, snapshot.DefaultFetchTimeout)
+}

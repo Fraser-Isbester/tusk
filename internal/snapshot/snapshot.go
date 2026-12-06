@@ -38,6 +38,9 @@ type Snapshot struct {
 	Locks        []db.Lock
 
 	QueriesErr, TransactionsErr, LocksErr error
+
+	// FetchDuration is how long the three fetches took, together.
+	FetchDuration time.Duration
 }
 
 // Err joins the per-resource errors, or returns nil if every fetch succeeded.
@@ -266,18 +269,30 @@ func (p *Poller) fetch(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	snap := Fetch(ctx, p.src, p.fetchTimeout)
+	// Shutdown mid-fetch surfaces as errors in every resource; don't publish
+	// that as if the database had failed.
+	if ctx.Err() != nil {
+		return
+	}
+	p.publish(snap)
+}
 
+// Fetch reads one snapshot from src, running the three fetches concurrently,
+// each bounded by timeout.
+func Fetch(ctx context.Context, src Source, timeout time.Duration) Snapshot {
 	// Each goroutine writes only its own fields; wg.Wait orders them before
 	// the read. A failed fetch must leave its slice nil even if the source
 	// returned partial rows alongside the error.
+	start := time.Now()
 	var snap Snapshot
 	var wg sync.WaitGroup
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		fctx, cancel := context.WithTimeout(ctx, p.fetchTimeout)
+		fctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		if q, err := p.src.GetActiveQueries(fctx); err != nil {
+		if q, err := src.GetActiveQueries(fctx); err != nil {
 			snap.QueriesErr = err
 		} else {
 			snap.Queries = q
@@ -285,9 +300,9 @@ func (p *Poller) fetch(ctx context.Context) {
 	}()
 	go func() {
 		defer wg.Done()
-		fctx, cancel := context.WithTimeout(ctx, p.fetchTimeout)
+		fctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		if t, err := p.src.GetTransactions(fctx); err != nil {
+		if t, err := src.GetTransactions(fctx); err != nil {
 			snap.TransactionsErr = err
 		} else {
 			snap.Transactions = t
@@ -295,23 +310,18 @@ func (p *Poller) fetch(ctx context.Context) {
 	}()
 	go func() {
 		defer wg.Done()
-		fctx, cancel := context.WithTimeout(ctx, p.fetchTimeout)
+		fctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		if l, err := p.src.GetLocks(fctx); err != nil {
+		if l, err := src.GetLocks(fctx); err != nil {
 			snap.LocksErr = err
 		} else {
 			snap.Locks = l
 		}
 	}()
 	wg.Wait()
-
-	// Shutdown mid-fetch surfaces as errors in every resource; don't publish
-	// that as if the database had failed.
-	if ctx.Err() != nil {
-		return
-	}
 	snap.At = time.Now()
-	p.publish(snap)
+	snap.FetchDuration = snap.At.Sub(start)
+	return snap
 }
 
 func (p *Poller) publish(snap Snapshot) {
