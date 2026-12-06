@@ -333,7 +333,7 @@ func setupPaneNav(layout *tview.Flex, panes []borderedPrimitive, app *tview.Appl
 // ---------------------------------------------------------------------------
 
 // NewQueryDetailView creates a split-pane detail view for a query.
-func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, k *Killer, nav Navigator) *DetailView {
+func NewQueryDetailView(q db.Query, dbConn *db.DB, poller snapshot.Feed, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, k *Killer, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	query := newTextPane("Query")
 	activityTable := newTablePane("Activity")
@@ -532,7 +532,7 @@ func newTablePane(title string) *tview.Table {
 
 // NewTransactionDetailView creates a split-pane detail view for a transaction.
 // The main pane shows all queries executed in this transaction (from history).
-func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, k *Killer, nav Navigator) *DetailView {
+func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller snapshot.Feed, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, k *Killer, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	queriesTable := newTablePane("Queries")
 	activityTable := newTablePane("Activity")
@@ -742,7 +742,7 @@ type activityItem struct {
 
 // renderActivityTable populates the activity table and returns a row→item map.
 // The map key is the table row number, the value is the item data.
-func renderActivityTable(table *tview.Table, id db.BackendID, poller *snapshot.Poller, engine *rules.Engine) map[int]activityItem {
+func renderActivityTable(table *tview.Table, id db.BackendID, poller snapshot.Feed, engine *rules.Engine) map[int]activityItem {
 	sel, _ := table.GetSelection()
 	table.Clear()
 	rowMap := make(map[int]activityItem)
@@ -862,7 +862,7 @@ func renderActivityTable(table *tview.Table, id db.BackendID, poller *snapshot.P
 
 // handleActivitySelect processes Enter on an activity table row.
 // report shows ManualAction's result to the user; it runs on the UI goroutine.
-func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, table *tview.Table, dbConn *db.DB, poller *snapshot.Poller, app *tview.Application, engine *rules.Engine, k *Killer, nav Navigator, report func(string)) {
+func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, table *tview.Table, dbConn *db.DB, poller snapshot.Feed, app *tview.Application, engine *rules.Engine, k *Killer, nav Navigator, report func(string)) {
 	item, ok := items[row]
 	if !ok {
 		return

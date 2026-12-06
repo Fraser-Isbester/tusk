@@ -58,10 +58,6 @@ func (s Snapshot) Err() error {
 	return errors.Join(errs[:]...)
 }
 
-type subscriber struct {
-	ch chan Snapshot
-}
-
 // Option configures a Poller.
 type Option func(*Poller)
 
@@ -93,13 +89,11 @@ type Poller struct {
 	fetchTimeout time.Duration
 	started      atomic.Bool
 
-	mu        sync.Mutex
-	interval  time.Duration
-	paused    bool
-	closed    bool
-	latest    Snapshot
-	hasLatest bool
-	subs      map[*subscriber]struct{}
+	hub Hub
+
+	mu       sync.Mutex
+	interval time.Duration
+	paused   bool
 
 	refresh chan struct{} // buffered(1): coalesced out-of-band fetch requests
 	wake    chan struct{} // buffered(1): interval changed, re-arm the timer
@@ -111,7 +105,6 @@ func NewPoller(src Source, interval time.Duration, opts ...Option) *Poller {
 		src:          src,
 		fetchTimeout: DefaultFetchTimeout,
 		interval:     interval,
-		subs:         make(map[*subscriber]struct{}),
 		refresh:      make(chan struct{}, 1),
 		wake:         make(chan struct{}, 1),
 	}
@@ -129,7 +122,7 @@ func (p *Poller) Run(ctx context.Context) {
 	if !p.started.CompareAndSwap(false, true) {
 		return
 	}
-	defer p.closeAll()
+	defer p.hub.Close()
 
 	timer := time.NewTimer(p.Interval())
 	defer timer.Stop()
@@ -166,53 +159,11 @@ func (p *Poller) Run(ctx context.Context) {
 }
 
 // Subscribe returns a channel of snapshots and a func that unsubscribes (and
-// closes the channel). The channel holds one snapshot and is latest-wins: a
-// slow subscriber loses stale snapshots rather than blocking the poller. If a
-// snapshot already exists it is delivered immediately, so a late subscriber
-// (a view being opened) does not wait a full interval. The cancel func is
-// idempotent.
-func (p *Poller) Subscribe() (<-chan Snapshot, func()) {
-	s := &subscriber{ch: make(chan Snapshot, 1)}
-
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		close(s.ch)
-		return s.ch, func() {}
-	}
-	p.subs[s] = struct{}{}
-	if p.hasLatest {
-		s.ch <- p.latest
-	}
-	p.mu.Unlock()
-
-	cancel := func() {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		if _, ok := p.subs[s]; ok {
-			delete(p.subs, s)
-			close(s.ch)
-		}
-	}
-	return s.ch, cancel
-}
-
-func (p *Poller) closeAll() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.closed = true
-	for s := range p.subs {
-		close(s.ch)
-	}
-	clear(p.subs)
-}
+// closes the channel); see Hub.Subscribe for the delivery guarantees.
+func (p *Poller) Subscribe() (<-chan Snapshot, func()) { return p.hub.Subscribe() }
 
 // Latest returns the most recent snapshot, if any fetch has completed.
-func (p *Poller) Latest() (Snapshot, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.latest, p.hasLatest
-}
+func (p *Poller) Latest() (Snapshot, bool) { return p.hub.Latest() }
 
 // Refresh requests an immediate out-of-band fetch. It never blocks and
 // repeated requests before the fetch starts coalesce into one. It works while
@@ -275,7 +226,7 @@ func (p *Poller) fetch(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	p.publish(snap)
+	p.hub.Publish(snap)
 }
 
 // Fetch reads one snapshot from src, running the three fetches concurrently,
@@ -322,23 +273,4 @@ func Fetch(ctx context.Context, src Source, timeout time.Duration) Snapshot {
 	snap.At = time.Now()
 	snap.FetchDuration = snap.At.Sub(start)
 	return snap
-}
-
-func (p *Poller) publish(snap Snapshot) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.latest, p.hasLatest = snap, true
-	for s := range p.subs {
-		select {
-		case s.ch <- snap:
-		default:
-			// Full: drop the stale snapshot. Only this goroutine (under p.mu)
-			// sends, so the slot is free after the drain.
-			select {
-			case <-s.ch:
-			default:
-			}
-			s.ch <- snap
-		}
-	}
 }

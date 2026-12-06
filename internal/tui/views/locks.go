@@ -20,7 +20,7 @@ type Locks struct {
 	data       []db.Lock
 	visible    []db.Lock // the rows drawn, in order, after filtering
 	filterText string
-	poller     *snapshot.Poller
+	poller     snapshot.Feed
 	notify     func(string) // shows a one-line message; called on the UI goroutine
 	killer     *Killer
 	app        *tview.Application
@@ -35,7 +35,7 @@ func (v *Locks) SetNotify(f func(string)) { v.notify = f }
 func (v *Locks) SetKiller(k *Killer) { v.killer = k }
 
 // NewLocksView creates a new Locks view.
-func NewLocksView(database *db.DB, poller *snapshot.Poller) *Locks {
+func NewLocksView(database *db.DB, poller snapshot.Feed) *Locks {
 	v := &Locks{
 		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:     database,

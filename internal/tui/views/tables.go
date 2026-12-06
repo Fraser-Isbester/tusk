@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
@@ -21,15 +22,17 @@ type Tables struct {
 	data       []db.TableInfo
 	filterText string
 	mu         sync.Mutex
-	ticker     *time.Ticker
+	ticker     *refresh.Ticker
+	clock      refresh.Clock
 	done       chan struct{}
 }
 
 // NewTablesView creates a new Tables view.
-func NewTablesView(database *db.DB) *Tables {
+func NewTablesView(database *db.DB, clock refresh.Clock) *Tables {
 	v := &Tables{
 		table: tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:    database,
+		clock: clock,
 	}
 	v.table.SetBackgroundColor(tcell.ColorDefault)
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
@@ -46,7 +49,7 @@ func (v *Tables) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return len(
 func (v *Tables) Start(app *tview.Application) {
 	v.Stop() // a second Start must not orphan the first loop
 	done := make(chan struct{})
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := v.clock.NewTicker(30 * time.Second)
 	v.done, v.ticker = done, ticker
 	go func() {
 		v.refresh()
