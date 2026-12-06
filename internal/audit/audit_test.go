@@ -74,7 +74,7 @@ var _ = Describe("JSONSink", func() {
 		var buf bytes.Buffer
 		s := audit.NewJSONSink(&buf)
 		v := rules.Violation{
-			RuleName: "slow", ResourceType: rules.ResourceQuery, PID: 42, ActionName: "cancel", DryRun: true,
+			RuleName: "slow", ResourceType: rules.ResourceQuery, Target: db.BackendTarget(db.BackendID{PID: 42}), ActionName: "cancel", DryRun: true,
 			QuerySnap: &db.Query{
 				ResourceBase: db.ResourceBase{PID: 42, User: "u", App: "a", Database: "d", ClientAddr: "10.0.0.1", State: "active"},
 				QueryText:    "SELECT 1",
@@ -96,11 +96,11 @@ var _ = Describe("JSONSink", func() {
 		var buf bytes.Buffer
 		s := audit.NewJSONSink(&buf)
 		s.ViolationEvent(rules.Violation{
-			RuleName: "l", ResourceType: rules.ResourceLock, PID: 7, ActionName: "log",
+			RuleName: "l", ResourceType: rules.ResourceLock, Target: db.BackendTarget(db.BackendID{PID: 7}), ActionName: "log",
 			LockSnap: &db.Lock{BlockedPID: 7, BlockingPID: 9, BlockedUser: "bu", BlockedQuery: "UPDATE t"},
 		}, rules.ViolationEvent{Time: at, Kind: rules.EventDetected})
 		s.ViolationEvent(rules.Violation{
-			RuleName: "t", ResourceType: rules.ResourceTransaction, PID: 8, ActionName: "terminate",
+			RuleName: "t", ResourceType: rules.ResourceTransaction, Target: db.BackendTarget(db.BackendID{PID: 8}), ActionName: "terminate",
 			TransactionSnap: &db.Transaction{ResourceBase: db.ResourceBase{User: "tu", State: "idle in transaction"}, QueryText: "BEGIN"},
 		}, rules.ViolationEvent{Time: at, Kind: rules.EventClosed})
 

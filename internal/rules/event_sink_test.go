@@ -109,7 +109,7 @@ var _ = Describe("EventSink", func() {
 		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1)}})
 		before := len(sink.seen)
 
-		engine.ManualAction("r", 1)
+		engine.ManualAction(engine.ViolatedPIDs()[1].ID())
 
 		Expect(sink.kinds()[before:]).To(Equal([]rules.EventKind{rules.EventAction, rules.EventSent}))
 	})
@@ -144,7 +144,7 @@ var _ = Describe("EventSink", func() {
 		r.Action = failingAction{}
 		engine.UpdateRules([]rules.Rule{r})
 		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1)}})
-		engine.ManualAction("r", 1)
+		engine.ManualAction(engine.ViolatedPIDs()[1].ID())
 
 		for i, s := range sink.seen {
 			Expect(s.e.Manual).To(Equal(i >= 2), "event %d (%s)", i, s.e.Kind)
@@ -197,7 +197,7 @@ var _ = Describe("EventSink", func() {
 				}
 			}
 			Expect(evicted).To(HaveLen(1))
-			Expect(evicted[0].v.PID).To(Equal(1))
+			Expect(evicted[0].v.Target.Backend.PID).To(Equal(1))
 			Expect(evicted[0].e.Message).To(Equal("evicted: violation cap reached"))
 			Expect(evicted[0].v.Active).To(BeFalse())
 
@@ -232,8 +232,8 @@ var _ = Describe("EventSink", func() {
 			Expect(capEngine.ViolatedPIDs()).To(HaveKey(3))
 			for _, s := range sink.seen {
 				if s.e.Kind == rules.EventClosed {
-					Expect(s.v.PID).To(Equal(1))
-					Expect(s.e.Message).To(Equal("target PID gone"))
+					Expect(s.v.Target.Backend.PID).To(Equal(1))
+					Expect(s.e.Message).To(Equal("target gone"))
 				}
 			}
 			// The cooldown still holds for pid 2: it was not re-detected.
@@ -255,7 +255,7 @@ var _ = Describe("EventSink", func() {
 		Expect(func() {
 			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1)}})
 			engine.Evaluate(ctx, rules.Snapshot{})
-			engine.ManualAction("r", 1)
+			engine.ManualAction(engine.ViolatedPIDs()[1].ID())
 		}).NotTo(Panic())
 		Expect(sink.seen).To(BeEmpty())
 	})
@@ -272,7 +272,7 @@ var _ = Describe("EventSink", func() {
 			go func() {
 				defer wg.Done()
 				for range 50 {
-					engine.ManualAction("r", 1)
+					engine.ManualAction(engine.ViolatedPIDs()[1].ID())
 				}
 			}()
 			go func() {
@@ -307,5 +307,5 @@ var _ = Describe("EventSink", func() {
 
 type failingAction struct{}
 
-func (failingAction) Execute(context.Context, *db.DB, int) error { return errors.New("boom") }
-func (failingAction) Name() string                               { return "terminate" }
+func (failingAction) Execute(context.Context, *db.DB, db.Target) error { return errors.New("boom") }
+func (failingAction) Name() string                                     { return "terminate" }

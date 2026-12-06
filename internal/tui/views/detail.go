@@ -2,6 +2,7 @@ package views
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -22,6 +23,21 @@ import (
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
+
+// signalStatus formats the outcome of an identity-verified cancel/terminate for
+// the status line. past/gerund are e.g. "Canceled"/"canceling".
+func signalStatus(past, gerund string, pid int, err error) string {
+	switch {
+	case err == nil:
+		return fmt.Sprintf("[#00D700]%s PID %d[-]", past, pid)
+	case errors.Is(err, db.ErrBackendGone):
+		return fmt.Sprintf("[#FFD700]PID %d not signaled: that session or query has ended, or the PID was reused[-]", pid)
+	case errors.Is(err, db.ErrIdentityUnknown):
+		return fmt.Sprintf("[#FFD700]PID %d not signaled: cannot verify its identity (monitoring role needs pg_read_all_stats)[-]", pid)
+	default:
+		return fmt.Sprintf("[#FF5F5F]Error %s PID %d: %s[-]", gerund, pid, err.Error())
+	}
+}
 
 func durationColor(d time.Duration) string {
 	switch {
@@ -336,15 +352,20 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, hist
 
 	var statusMsg string
 	var actItems map[int]activityItem
+	cur := q
 
 	renderAll := func(q db.Query) {
+		cur = q
 		renderQueryInfo(info, q, statusMsg)
 		query.SetText(highlightSQL(formatSQL(q.QueryText)))
-		actItems = renderActivityTable(activityTable, q.PID, poller, engine)
+		actItems = renderActivityTable(activityTable, q.ID(), poller, engine)
 	}
 
 	activityTable.SetSelectedFunc(func(row, col int) {
-		handleActivitySelect(row, actItems, q.PID, activityTable, dbConn, poller, app, engine, nav)
+		handleActivitySelect(row, actItems, q.ID(), activityTable, dbConn, poller, app, engine, nav, func(msg string) {
+			statusMsg = msg
+			renderAll(cur)
+		})
 	})
 
 	renderAll(q)
@@ -396,29 +417,30 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, hist
 	setupPaneNav(layout, []borderedPrimitive{info, query, activityTable}, app, func(evt *tcell.EventKey) *tcell.EventKey {
 		switch evt.Rune() {
 		case 'c':
+			// Read the query on screen now, on the UI goroutine: the view re-renders
+			// the backend's current query, which may differ from the one it opened
+			// on. Pinned to it, a session that has moved on to a newer query is
+			// not canceled.
+			shown := cur
+			target := db.BackendTarget(shown.ID())
+			if !shown.QueryStart.IsZero() {
+				target = db.QueryTarget(shown.ID(), shown.QueryStart)
+			}
 			go func() {
-				err := dbConn.CancelQuery(context.Background(), pid)
+				err := dbConn.CancelQueryByID(context.Background(), target)
 				app.QueueUpdateDraw(func() {
-					if err != nil {
-						statusMsg = fmt.Sprintf("[#FF5F5F]Error canceling PID %d: %s[-]", pid, err.Error())
-					} else {
-						statusMsg = fmt.Sprintf("[#00D700]Canceled PID %d[-]", pid)
-					}
-					renderAll(q)
+					statusMsg = signalStatus("Canceled", "canceling", pid, err)
+					renderAll(cur)
 				})
 				poller.Refresh()
 			}()
 			return nil
 		case 't':
 			go func() {
-				err := dbConn.TerminateBackend(context.Background(), pid)
+				err := dbConn.TerminateBackendByID(context.Background(), db.BackendTarget(q.ID()))
 				app.QueueUpdateDraw(func() {
-					if err != nil {
-						statusMsg = fmt.Sprintf("[#FF5F5F]Error terminating PID %d: %s[-]", pid, err.Error())
-					} else {
-						statusMsg = fmt.Sprintf("[#00D700]Terminated PID %d[-]", pid)
-					}
-					renderAll(q)
+					statusMsg = signalStatus("Terminated", "terminating", pid, err)
+					renderAll(cur)
 				})
 				poller.Refresh()
 			}()
@@ -542,17 +564,23 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.
 
 	var histEntries []db.QueryHistoryEntry
 	var actItems map[int]activityItem
+	var statusMsg string
+	curTxn := t
 
 	renderAll := func(t db.Transaction) {
-		renderTxnInfo(info, t)
+		curTxn = t
+		renderTxnInfo(info, t, statusMsg)
 		histEntries = renderTxnQueriesTable(queriesTable, t, history)
-		actItems = renderActivityTable(activityTable, t.PID, poller, engine)
+		actItems = renderActivityTable(activityTable, t.ID(), poller, engine)
 	}
 
 	renderAll(t)
 
 	activityTable.SetSelectedFunc(func(row, col int) {
-		handleActivitySelect(row, actItems, t.PID, activityTable, dbConn, poller, app, engine, nav)
+		handleActivitySelect(row, actItems, t.ID(), activityTable, dbConn, poller, app, engine, nav, func(msg string) {
+			statusMsg = msg
+			renderAll(curTxn)
+		})
 	})
 
 	// Enter on a query row → push a query detail page
@@ -616,8 +644,12 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.
 		switch evt.Rune() {
 		case 't':
 			go func() {
-				_ = dbConn.TerminateBackend(context.Background(), pid)
+				err := dbConn.TerminateBackendByID(context.Background(), db.TransactionTarget(t.ID(), t.XactStart))
 				poller.Refresh()
+				app.QueueUpdateDraw(func() {
+					statusMsg = signalStatus("Terminated", "terminating", pid, err)
+					renderAll(curTxn)
+				})
 			}()
 			return nil
 		case 'q':
@@ -632,8 +664,11 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.
 	return &DetailView{Flex: layout, stop: stopRefresh}
 }
 
-func renderTxnInfo(tv *tview.TextView, t db.Transaction) {
+func renderTxnInfo(tv *tview.TextView, t db.Transaction, statusMsg string) {
 	var b strings.Builder
+	if statusMsg != "" {
+		b.WriteString(statusMsg + "\n")
+	}
 	var left []kv
 	left = append(left, kv{"PID", fmt.Sprintf("%d", t.PID)})
 	left = append(left, kv{"User", t.User})
@@ -715,15 +750,14 @@ const (
 )
 
 type activityItem struct {
-	kind      activityKind
-	pid       int    // for actLockPID: the target PID to navigate to
-	ruleName  string // for actViolation: rule name to manually fire
-	targetPID int    // for actViolation: PID to act on
+	kind        activityKind
+	pid         int    // for actLockPID: the target PID to navigate to
+	violationID uint64 // for actViolation: the violation the row shows
 }
 
 // renderActivityTable populates the activity table and returns a row→item map.
 // The map key is the table row number, the value is the item data.
-func renderActivityTable(table *tview.Table, pid int, poller *snapshot.Poller, engine *rules.Engine) map[int]activityItem {
+func renderActivityTable(table *tview.Table, id db.BackendID, poller *snapshot.Poller, engine *rules.Engine) map[int]activityItem {
 	sel, _ := table.GetSelection()
 	table.Clear()
 	rowMap := make(map[int]activityItem)
@@ -735,10 +769,10 @@ func renderActivityTable(table *tview.Table, pid int, poller *snapshot.Poller, e
 		var blockedBy []db.Lock
 		var blocking []db.Lock
 		for _, l := range snap.Locks {
-			if l.BlockedPID == pid {
+			if l.BlockedID().Equal(id) {
 				blockedBy = append(blockedBy, l)
 			}
-			if l.BlockingPID == pid {
+			if l.BlockingID().Equal(id) {
 				blocking = append(blocking, l)
 			}
 		}
@@ -779,7 +813,7 @@ func renderActivityTable(table *tview.Table, pid int, poller *snapshot.Poller, e
 		violations := engine.RecentViolations()
 		var matching []rules.Violation
 		for _, v := range violations {
-			if v.PID == pid {
+			if v.Target.Backend.Equal(id) {
 				matching = append(matching, v)
 			}
 		}
@@ -799,9 +833,8 @@ func renderActivityTable(table *tview.Table, pid int, poller *snapshot.Poller, e
 				table.SetCell(row, 1, tview.NewTableCell(hint).SetExpansion(1))
 
 				rowMap[row] = activityItem{
-					kind:      actViolation,
-					ruleName:  v.RuleName,
-					targetPID: pid,
+					kind:        actViolation,
+					violationID: v.ID(),
 				}
 				row++
 
@@ -809,7 +842,7 @@ func renderActivityTable(table *tview.Table, pid int, poller *snapshot.Poller, e
 					ts := evt.Time.Format("15:04:05.000")
 					color := theme.ColorDim
 					switch evt.Kind {
-					case rules.EventDetected:
+					case rules.EventDetected, rules.EventSkipped:
 						color = theme.ColorYellow
 					case rules.EventAction:
 						color = theme.ColorLabel
@@ -840,7 +873,8 @@ func renderActivityTable(table *tview.Table, pid int, poller *snapshot.Poller, e
 }
 
 // handleActivitySelect processes Enter on an activity table row.
-func handleActivitySelect(row int, items map[int]activityItem, pid int, table *tview.Table, dbConn *db.DB, poller *snapshot.Poller, app *tview.Application, engine *rules.Engine, nav Navigator) {
+// report shows ManualAction's result to the user; it runs on the UI goroutine.
+func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, table *tview.Table, dbConn *db.DB, poller *snapshot.Poller, app *tview.Application, engine *rules.Engine, nav Navigator, report func(string)) {
 	item, ok := items[row]
 	if !ok {
 		return
@@ -867,13 +901,14 @@ func handleActivitySelect(row int, items map[int]activityItem, pid int, table *t
 			return
 		}
 		go func() {
-			result := engine.ManualAction(item.ruleName, item.targetPID)
+			result := engine.ManualAction(item.violationID)
 			poller.Refresh()
-			// Re-render the activity table to show the new events
 			app.QueueUpdateDraw(func() {
-				renderActivityTable(table, pid, poller, engine)
+				renderActivityTable(table, id, poller, engine)
+				if report != nil {
+					report(result)
+				}
 			})
-			_ = result
 		}()
 	}
 }
@@ -883,7 +918,7 @@ func handleActivitySelect(row int, items map[int]activityItem, pid int, table *t
 // ---------------------------------------------------------------------------
 
 // NewLockDetailView creates a split-pane detail view for a lock.
-func NewLockDetailView(l db.Lock, dbConn *db.DB, poller *snapshot.Poller) *tview.Flex {
+func NewLockDetailView(l db.Lock, dbConn *db.DB, poller *snapshot.Poller, app *tview.Application) *tview.Flex {
 	meta := newTextPane("Lock Info")
 	blocked := newTextPane(fmt.Sprintf("Blocked (PID %d)", l.BlockedPID))
 	blocker := newTextPane(fmt.Sprintf("Blocker (PID %d)", l.BlockingPID))
@@ -894,7 +929,8 @@ func NewLockDetailView(l db.Lock, dbConn *db.DB, poller *snapshot.Poller) *tview
 	mb.WriteString(kvLineColored("Wait Time", formatDuration(l.WaitDuration), durationColor(l.WaitDuration)))
 	mb.WriteString(kvLine("Blocked PID", fmt.Sprintf("%d", l.BlockedPID)))
 	mb.WriteString(kvLine("Blocker PID", fmt.Sprintf("%d", l.BlockingPID)))
-	meta.SetText(mb.String())
+	metaText := mb.String()
+	meta.SetText(metaText)
 
 	var bl strings.Builder
 	bl.WriteString(kvLine("User", l.BlockedUser))
@@ -921,8 +957,11 @@ func NewLockDetailView(l db.Lock, dbConn *db.DB, poller *snapshot.Poller) *tview
 	layout.SetInputCapture(func(evt *tcell.EventKey) *tcell.EventKey {
 		if evt.Rune() == 't' {
 			go func() {
-				_ = dbConn.TerminateBackend(context.Background(), l.BlockingPID)
+				err := dbConn.TerminateBackendByID(context.Background(), db.BackendTarget(l.BlockingID()))
 				poller.Refresh()
+				app.QueueUpdateDraw(func() {
+					meta.SetText(signalStatus("Terminated", "terminating", l.BlockingPID, err) + "\n" + metaText)
+				})
 			}()
 			return nil
 		}

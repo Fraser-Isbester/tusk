@@ -20,10 +20,10 @@ type countingExec struct {
 	pids []int
 }
 
-func (c *countingExec) Execute(_ context.Context, _ *db.DB, pid int) error {
+func (c *countingExec) Execute(_ context.Context, _ *db.DB, t db.Target) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.pids = append(c.pids, pid)
+	c.pids = append(c.pids, t.Backend.PID)
 	return nil
 }
 func (c *countingExec) Name() string { return c.name }
@@ -187,7 +187,7 @@ var _ = Describe("ActionGate", func() {
 		engine.Evaluate(ctx, snap)
 
 		gate.set(errors.New("down"))
-		msg := engine.ManualAction("r", 7)
+		msg := engine.ManualAction(engine.ViolatedPIDs()[7].ID())
 		Expect(msg).To(ContainSubstring("blocked"))
 		Expect(msg).To(ContainSubstring("down"))
 		Expect(exec.count()).To(BeZero())
@@ -197,7 +197,7 @@ var _ = Describe("ActionGate", func() {
 		Expect(gate.asked[len(gate.asked)-1].Manual).To(BeTrue())
 
 		gate.set(nil)
-		Expect(engine.ManualAction("r", 7)).To(ContainSubstring("executed terminate"))
+		Expect(engine.ManualAction(engine.ViolatedPIDs()[7].ID())).To(ContainSubstring("executed terminate"))
 		Expect(exec.count()).To(Equal(1))
 	})
 

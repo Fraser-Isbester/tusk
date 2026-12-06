@@ -70,7 +70,7 @@ var _ = Describe("JSONSink as an ActionGate", func() {
 			audit.WithHealthObserver(func(healthy bool, _ error) { transitions = append(transitions, healthy) }),
 		)
 		tx = rules.Violation{
-			RuleName: "kill", ResourceType: rules.ResourceTransaction, PID: 42, ActionName: "terminate",
+			RuleName: "kill", ResourceType: rules.ResourceTransaction, Target: db.BackendTarget(db.BackendID{PID: 42}), ActionName: "terminate",
 			TransactionSnap: &db.Transaction{
 				ResourceBase: db.ResourceBase{PID: 42, User: "u", App: "a", Database: "d", State: "idle in transaction", BackendStart: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
 				XactStart:    time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC),

@@ -3,8 +3,11 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // ---------------------------------------------------------------------------
@@ -133,6 +136,7 @@ ORDER BY a.xact_start ASC
 
 const queryLocks = `
 SELECT blocked.pid, blocking.pid,
+       ba.backend_start, bka.backend_start,
        COALESCE(ba.usename, ''), COALESCE(bka.usename, ''),
        COALESCE(ba.application_name, ''), COALESCE(bka.application_name, ''),
        blocked.locktype, blocked.mode,
@@ -192,6 +196,28 @@ WHERE schemaname = $1 AND relname = $2
 const queryCancelBackend = `SELECT pg_cancel_backend($1)`
 const queryTerminateBackend = `SELECT pg_terminate_backend($1)`
 
+// The identity check and the signal are one statement, so a reused PID, or a
+// newer transaction or query on the same backend, is never signaled: no row
+// matches unless every scoped column is equal. A NULL column matches nothing.
+const signalByTargetWhere = ` FROM pg_stat_activity
+WHERE pid = $1 AND backend_start = $2
+  AND ($3::text <> 'transaction' OR xact_start = $4::timestamptz)
+  AND ($3::text <> 'query' OR query_start = $4::timestamptz)`
+
+const queryCancelByTarget = `SELECT pg_cancel_backend(pid)` + signalByTargetWhere
+const queryTerminateByTarget = `SELECT pg_terminate_backend(pid)` + signalByTargetWhere
+
+var (
+	// ErrBackendGone means no backend currently matches the target: it exited,
+	// its PID was reused, or (for a transaction/query scoped target) that
+	// transaction or query is over.
+	ErrBackendGone = errors.New("backend gone")
+	// ErrIdentityUnknown means the target's backend_start (or scoped start) is
+	// not known, typically because the monitoring role cannot see another
+	// user's session details. Nothing is signaled.
+	ErrIdentityUnknown = errors.New("backend identity unknown")
+)
+
 // ---------------------------------------------------------------------------
 // Query methods
 // ---------------------------------------------------------------------------
@@ -248,6 +274,8 @@ func (d *DB) GetActiveQueries(ctx context.Context) ([]Query, error) {
 			q           Query
 			durationSec float64
 			queryStart  sql.NullTime
+			// NULL when the role may not see another user's session details.
+			backendStart sql.NullTime
 		)
 		if err := rows.Scan(
 			&q.PID,
@@ -256,7 +284,7 @@ func (d *DB) GetActiveQueries(ctx context.Context) ([]Query, error) {
 			&q.Database,
 			&q.ClientAddr,
 			&q.State,
-			&q.BackendStart,
+			&backendStart,
 			&q.WaitEventType,
 			&q.WaitEvent,
 			&durationSec,
@@ -268,6 +296,7 @@ func (d *DB) GetActiveQueries(ctx context.Context) ([]Query, error) {
 			return nil, fmt.Errorf("scanning active query row: %w", err)
 		}
 		q.Duration = time.Duration(durationSec * float64(time.Second))
+		q.BackendStart = backendStart.Time
 		if queryStart.Valid {
 			q.QueryStart = queryStart.Time
 		}
@@ -446,6 +475,8 @@ func (d *DB) GetTransactions(ctx context.Context) ([]Transaction, error) {
 			t        Transaction
 			xactSec  float64
 			querySec float64
+			// NULL when the role may not see another user's session details.
+			backendStart, xactStart sql.NullTime
 		)
 		if err := rows.Scan(
 			&t.PID,
@@ -453,8 +484,8 @@ func (d *DB) GetTransactions(ctx context.Context) ([]Transaction, error) {
 			&t.App,
 			&t.Database,
 			&t.State,
-			&t.BackendStart,
-			&t.XactStart,
+			&backendStart,
+			&xactStart,
 			&xactSec,
 			&querySec,
 			&t.QueryText,
@@ -463,6 +494,7 @@ func (d *DB) GetTransactions(ctx context.Context) ([]Transaction, error) {
 			return nil, fmt.Errorf("scanning transaction row: %w", err)
 		}
 		t.XactDuration = time.Duration(xactSec * float64(time.Second))
+		t.BackendStart, t.XactStart = backendStart.Time, xactStart.Time
 		t.QueryDuration = time.Duration(querySec * float64(time.Second))
 		txns = append(txns, t)
 	}
@@ -485,10 +517,14 @@ func (d *DB) GetLocks(ctx context.Context) ([]Lock, error) {
 		var (
 			l       Lock
 			waitSec float64
+			// NULL when the role may not see the sessions' details.
+			blockedStart, blockingStart sql.NullTime
 		)
 		if err := rows.Scan(
 			&l.BlockedPID,
 			&l.BlockingPID,
+			&blockedStart,
+			&blockingStart,
 			&l.BlockedUser,
 			&l.BlockingUser,
 			&l.BlockedApp,
@@ -501,6 +537,7 @@ func (d *DB) GetLocks(ctx context.Context) ([]Lock, error) {
 		); err != nil {
 			return nil, fmt.Errorf("scanning lock row: %w", err)
 		}
+		l.BlockedStart, l.BlockingStart = blockedStart.Time, blockingStart.Time
 		l.WaitDuration = time.Duration(waitSec * float64(time.Second))
 		locks = append(locks, l)
 	}
@@ -560,6 +597,41 @@ func (d *DB) TerminateBackend(ctx context.Context, pid int) error {
 	}
 	if !ok {
 		return fmt.Errorf("pg_terminate_backend(%d) returned false", pid)
+	}
+	return nil
+}
+
+// CancelQueryByID cancels the current query of the target, which must match
+// exactly. It returns ErrBackendGone, without signaling anything, if no live
+// backend matches, and ErrIdentityUnknown if the target cannot be verified.
+func (d *DB) CancelQueryByID(ctx context.Context, t Target) error {
+	return d.signalByTarget(ctx, queryCancelByTarget, "pg_cancel_backend", t)
+}
+
+// TerminateBackendByID terminates the target backend, with the same
+// guarantees as CancelQueryByID.
+func (d *DB) TerminateBackendByID(ctx context.Context, t Target) error {
+	return d.signalByTarget(ctx, queryTerminateByTarget, "pg_terminate_backend", t)
+}
+
+func (d *DB) signalByTarget(ctx context.Context, query, fn string, t Target) error {
+	if !t.Known() {
+		return fmt.Errorf("pid %d: %w", t.Backend.PID, ErrIdentityUnknown)
+	}
+	var start any // NULL unless the target is transaction or query scoped
+	if t.Scope != ScopeBackend {
+		start = t.Start
+	}
+	var ok bool
+	err := d.pool.QueryRow(ctx, query, t.Backend.PID, t.Backend.BackendStart, string(t.Scope), start).Scan(&ok)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("pid %d (started %s): %w", t.Backend.PID, t.Backend.BackendStart.Format(time.RFC3339Nano), ErrBackendGone)
+	}
+	if err != nil {
+		return fmt.Errorf("%s for pid %d: %w", fn, t.Backend.PID, err)
+	}
+	if !ok {
+		return fmt.Errorf("%s(%d) returned false", fn, t.Backend.PID)
 	}
 	return nil
 }

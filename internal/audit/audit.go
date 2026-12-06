@@ -148,7 +148,7 @@ func NewRecord(v rules.Violation, e rules.ViolationEvent) Record {
 		Message:  e.Message,
 		Rule:     v.RuleName,
 		Resource: string(v.ResourceType),
-		PID:      v.PID,
+		PID:      v.Target.Backend.PID,
 		Action:   v.ActionName,
 		// Manual actions run even for dry-run rules, so dry_run reports
 		// whether this event's action was actually suppressed.

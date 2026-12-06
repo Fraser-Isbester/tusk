@@ -60,9 +60,19 @@ func newStore(t *telemetry, max int) *rules.ViolationStore {
 	return s
 }
 
+// liveTxns is a LiveSet in which only the transaction targets of record (one
+// per pid) are live.
+func liveTxns(pids ...int) rules.LiveSet {
+	m := map[db.TargetKey]bool{}
+	for _, pid := range pids {
+		m[db.BackendTarget(db.BackendID{PID: pid}).Key()] = true
+	}
+	return rules.LiveSet{Transactions: m}
+}
+
 func record(s *rules.ViolationStore, pid int, dry bool) uint64 {
 	id, act := s.RecordOrUpdate(rules.Violation{
-		RuleName: "kill", ResourceType: rules.ResourceTransaction, PID: pid,
+		RuleName: "kill", ResourceType: rules.ResourceTransaction, Target: db.BackendTarget(db.BackendID{PID: pid}),
 		ActionName: "terminate", Active: true, DryRun: dry,
 		Events: []rules.ViolationEvent{{Time: time.Now(), Kind: rules.EventDetected}},
 	}, 0)
@@ -143,9 +153,9 @@ var _ = Describe("telemetry", func() {
 			record(s, 11, true)
 			Expect(scrape(tel)).To(sample(`tuskd_violations_active{rule="kill"}`, "2"))
 
-			s.MarkActive(map[int]bool{11: true}) // pid 10 vanished
+			s.MarkActive(liveTxns(11)) // pid 10 vanished
 			Expect(scrape(tel)).To(sample(`tuskd_violations_active{rule="kill"}`, "1"))
-			s.MarkActive(map[int]bool{})
+			s.MarkActive(liveTxns())
 			out := scrape(tel)
 			Expect(out).To(sample(`tuskd_violations_active{rule="kill"}`, "0"))
 			Expect(out).To(sample(`tuskd_violations_detected_total{rule="kill",resource="transaction"}`, "2"))
