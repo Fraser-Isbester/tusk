@@ -13,7 +13,7 @@ A k9s-style terminal UI for real-time PostgreSQL monitoring and management. This
 
 ## Features
 
-- **Live views** — Queries, transactions, sessions, locks, tables, indexes, blocking tree, slow statements, databases and roles with auto-refresh (2s by default, see `refresh_interval`)
+- **Live views** — Queries, transactions, sessions, locks, tables, indexes, blocking tree, slow statements, databases, roles and replication with auto-refresh (2s by default, see `refresh_interval`)
 - **Rules engine** — Define policy rules in YAML using [CEL](https://cel.dev/) expressions that evaluate against live database state
 - **Violation tracking** — Audit log of rule violations with timestamped event lifecycle (detected → action → cooldown → closed)
 - **Auto Remediation** — Automatically take actions on rule violations based on defined policies
@@ -577,7 +577,7 @@ profiles:
 
 | Field | Description |
 |-------|-------------|
-| `refresh_interval` | How often activity views, the header and the rules engine poll. Go duration, default `2s`, minimum `500ms` (tusk refuses to start with a lower value and names the profile). Slower views (tables and indexes every 30s, slow statements and roles every 10s, databases every 5s) keep their own cadence but never poll faster than this. Overridden by `--refresh`. |
+| `refresh_interval` | How often activity views, the header and the rules engine poll. Go duration, default `2s`, minimum `500ms` (tusk refuses to start with a lower value and names the profile). Slower views (tables and indexes every 30s, slow statements and roles every 10s, databases and replication every 5s) keep their own cadence but never poll faster than this. Overridden by `--refresh`. |
 | `color` | A color name (`red`, `darkorange`, ...) or `#RRGGBB`. Draws the profile name in the header and the status-bar view pill in that color, so a production profile is visually distinct. An invalid value is reported once at startup and the default colors are used. |
 
 ### Rule fields
@@ -920,6 +920,7 @@ the tunnel. The default method is `direct`, which uses `url`/fields as-is.
 | `:slow` (`:slowqueries`, `:statements`) | Top 50 statements by total time from `pg_stat_statements`, cluster-wide. `Enter` opens the full formatted query with calls, total/mean time, rows and shared-block stats |
 | `:databases` (`:db`) | Databases with size and owner. `Enter` opens the queries view filtered to that database |
 | `:roles` | Roles with superuser / create role / create db / login / connection limit. `Enter` opens the queries view filtered to that role |
+| `:replication` (`:repl`, `:wal`) | On a primary: each standby (`pg_stat_replication`) with sent/written/flushed/replayed WAL lag in bytes and write/flush/replay lag in time, and every replication slot sorted by retained WAL. On a standby: WAL receiver status, received vs replayed WAL, replay delay and pause state. See below |
 | `:rules` | Configured rules with violation counts |
 | `:violations` | Violation audit log with event timeline |
 
@@ -946,6 +947,36 @@ and the header shows `N blocked` while sessions wait on a lock.
 - The view is read-only: open a session with `Enter` and act from its detail
   view. Lock waits are timed from `pg_locks.waitstart`, so a session that ran a
   long statement before blocking is not credited with all of it.
+
+### Replication
+
+`:replication` follows what the server is. On a **primary** it lists one row per
+walsender (application name, client, state, sync state, how many bytes behind
+the primary's `pg_current_wal_lsn()` each of sent / written / flushed /
+replayed is, and the write / flush / replay lag times) and then every slot of
+`pg_replication_slots` with its retained WAL (the distance from `restart_lsn`
+to the current position), `wal_status` and `safe_wal_size`. Slots are sorted by
+retained WAL, largest first. An **inactive slot that retains WAL** is
+highlighted (yellow, red from 1 GiB): it keeps that WAL on disk until someone
+consumes it, which is how replication fills a disk. A slot that is `unreserved`
+or `lost`, or invalidated, is red. On Postgres 17 and later the slot's
+`inactive_since` and invalidation reason are shown too.
+
+On a **standby** (`pg_is_in_recovery()`) the view shows the WAL receiver
+(`pg_stat_wal_receiver`: status, primary, slot, last message), the WAL received
+and replayed (`pg_last_wal_receive_lsn` / `pg_last_wal_replay_lsn`, never
+`pg_current_wal_lsn()`), their gap, the replay delay and whether replay is
+paused. The replay delay is the age of the last replayed commit, so it grows
+while the primary is idle; a standby that has replayed everything it received
+is marked `(idle?)` rather than reported as lagging. Walsenders and slots of a
+cascading standby are listed too, measured against what this standby received.
+
+A server with no standbys and no slots shows "No replication configured",
+which is not an error; a failed fetch is marked on the border instead (`ERROR`,
+or `STALE` with the last good rows kept). A role that is not a superuser or a
+member of `pg_read_all_stats` (`pg_monitor`) sees only the pid of other roles'
+walsenders; those rows read `hidden` rather than zeros, with a hint to grant the
+role. The view is read-only and works on PostgreSQL 14 through 18.
 
 ### Slow statements
 
