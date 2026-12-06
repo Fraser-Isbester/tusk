@@ -273,6 +273,7 @@ func renderTwoColumns(b *strings.Builder, left, right []kv) {
 type DetailView struct {
 	*tview.Flex
 	stop func()
+	copy func(record bool) (CopyPayload, error) // see Copyable; nil when the page has nothing to copy
 }
 
 // Stop ends the page's background refresh, if any.
@@ -350,7 +351,11 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller snapshot.Feed, history
 
 	var statusMsg string
 	var actItems map[int]activityItem
+
+	// cur is the latest state of the query shown; y and Y copy from it. Both
+	// run on the UI goroutine, as does renderAll.
 	cur := q
+	copyFn := func(record bool) (CopyPayload, error) { return QueryPayload(cur, record) }
 
 	renderAll := func(q db.Query) {
 		cur = q
@@ -370,7 +375,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller snapshot.Feed, history
 
 	if q.State == "completed" {
 		setupPaneNav(layout, []borderedPrimitive{info, query, activityTable}, app, nil)
-		return &DetailView{Flex: layout}
+		return &DetailView{Flex: layout, copy: copyFn}
 	}
 
 	pid := q.PID
@@ -438,7 +443,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller snapshot.Feed, history
 		return evt
 	})
 
-	return &DetailView{Flex: layout, stop: stopRefresh}
+	return &DetailView{Flex: layout, stop: stopRefresh, copy: copyFn}
 }
 
 func renderQueryInfo(tv *tview.TextView, q db.Query, statusMsg string) {
@@ -550,10 +555,11 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller snapshot.F
 	var histEntries []db.QueryHistoryEntry
 	var actItems map[int]activityItem
 	var statusMsg string
-	curTxn := t
+	cur := t
+	copyFn := func(record bool) (CopyPayload, error) { return TransactionPayload(cur, record) }
 
 	renderAll := func(t db.Transaction) {
-		curTxn = t
+		cur = t
 		renderTxnInfo(info, t, statusMsg)
 		histEntries = renderTxnQueriesTable(queriesTable, t, history)
 		actItems = renderActivityTable(activityTable, t.ID(), poller, engine)
@@ -564,7 +570,7 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller snapshot.F
 	activityTable.SetSelectedFunc(func(row, col int) {
 		handleActivitySelect(row, actItems, t.ID(), activityTable, dbConn, poller, app, engine, k, nav, func(msg string) {
 			statusMsg = msg
-			renderAll(curTxn)
+			renderAll(cur)
 		})
 	})
 
@@ -630,10 +636,10 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller snapshot.F
 		case 't':
 			// Pinned to the transaction on screen now: a session that has begun
 			// another one since is not terminated.
-			req, err := TerminateTransactionRequest(curTxn)
+			req, err := TerminateTransactionRequest(cur)
 			requestKill(k, req, err, func(msg string) {
 				statusMsg = msg
-				renderAll(curTxn)
+				renderAll(cur)
 			})
 			return nil
 		case 'q':
@@ -645,7 +651,7 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller snapshot.F
 		return evt
 	})
 
-	return &DetailView{Flex: layout, stop: stopRefresh}
+	return &DetailView{Flex: layout, stop: stopRefresh, copy: copyFn}
 }
 
 func renderTxnInfo(tv *tview.TextView, t db.Transaction, statusMsg string) {
@@ -923,7 +929,7 @@ func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, 
 // ---------------------------------------------------------------------------
 
 // NewLockDetailView creates a split-pane detail view for a lock.
-func NewLockDetailView(l db.Lock, k *Killer) *tview.Flex {
+func NewLockDetailView(l db.Lock, k *Killer) *DetailView {
 	meta := newTextPane("Lock Info")
 	blocked := newTextPane(fmt.Sprintf("Blocked (PID %d)", l.BlockedPID))
 	blocker := newTextPane(fmt.Sprintf("Blocker (PID %d)", l.BlockingPID))
@@ -972,7 +978,7 @@ func NewLockDetailView(l db.Lock, k *Killer) *tview.Flex {
 		return evt
 	})
 
-	return layout
+	return &DetailView{Flex: layout, copy: func(bool) (CopyPayload, error) { return LockPayload(l), nil }}
 }
 
 // ---------------------------------------------------------------------------
