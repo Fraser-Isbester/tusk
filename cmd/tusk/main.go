@@ -96,8 +96,10 @@ func main() {
 	rootCmd.Flags().StringVarP(&profileFlag, "profile", "P", "", "connection profile name from config file")
 	rootCmd.AddCommand(newDoctorCmd())
 
+	rootCmd.AddCommand(newRulesCmd())
+
 	if err := rootCmd.Execute(); err != nil {
-		os.Exit(1)
+		os.Exit(exitCodeFor(err))
 	}
 }
 
@@ -124,11 +126,11 @@ func establish(cfg *config.Config, profileFlag string, args []string) (*session,
 // ping. On any failure it tears everything down and returns a reason string so
 // the caller can offer setup.
 func connectProfile(profile config.Profile, name string) (*session, string) {
-	dsn, closer, err := connect.Open(context.Background(), profile)
+	target, closer, err := connect.Open(context.Background(), profile)
 	if err != nil {
 		return nil, err.Error()
 	}
-	database, err := db.New(dsn)
+	database, err := db.New(target.DSN, target.Options()...)
 	if err != nil {
 		_ = closer()
 		return nil, err.Error()
