@@ -232,14 +232,14 @@ var _ = Describe("reloader", func() {
 			engine.SetEventSink(audit.NewJSONSink(out))
 			src := &fakeSource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 1, State: "active"}, Duration: 2 * time.Second}}}
 
-			evaluate(context.Background(), engine, src)
+			evaluate(context.Background(), engine, fetch(src))
 			rotated := path + ".1"
 			Expect(os.Rename(path, rotated)).To(Succeed())
 			Expect(rl.Reload()).To(Succeed())
 
 			// A new violation after rotation (different PID) must land in the new file.
 			src.queries[0].PID = 2
-			evaluate(context.Background(), engine, src)
+			evaluate(context.Background(), engine, fetch(src))
 
 			old, err := os.ReadFile(rotated) //nolint:gosec // test path
 			Expect(err).NotTo(HaveOccurred())
@@ -293,7 +293,7 @@ var _ = Describe("reloader", func() {
 		go func() {
 			defer wg.Done()
 			for ctx.Err() == nil {
-				evaluate(ctx, engine, src)
+				evaluate(ctx, engine, fetch(src))
 				_ = engine.Rules()
 			}
 		}()

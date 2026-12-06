@@ -169,14 +169,14 @@ var _ = Describe("telemetry", func() {
 			src := &fakeSource{txns: []db.Transaction{
 				{ResourceBase: db.ResourceBase{PID: 7, State: "idle in transaction"}, XactDuration: 5 * time.Second},
 			}}
-			evaluate(context.Background(), engine, src)
+			evaluate(context.Background(), engine, fetch(src))
 
 			out := scrape(tel)
 			Expect(out).To(sample(`tuskd_actions_total{rule="idle",action="terminate",result="dry_run"}`, "1"))
 			Expect(out).To(sample(`tuskd_violations_active{rule="idle"}`, "1"))
 
 			src.txns = nil
-			evaluate(context.Background(), engine, src)
+			evaluate(context.Background(), engine, fetch(src))
 			Expect(scrape(tel)).To(sample(`tuskd_violations_active{rule="idle"}`, "0"))
 		})
 	})
@@ -215,7 +215,7 @@ var _ = Describe("telemetry", func() {
 				queries: []db.Query{{}, {}},
 				txnErr:  errors.New("x"),
 			}
-			res := evaluate(context.Background(), engine, src)
+			res := evaluate(context.Background(), engine, fetch(src))
 			Expect(res.failed()).To(Equal([]string{"transactions"}))
 			Expect(res.Queries).To(Equal(2))
 			Expect(res.Duration).To(BeNumerically(">=", 0))
