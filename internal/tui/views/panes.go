@@ -123,6 +123,17 @@ func (p *pane) end(prevRow int, prevKey string) {
 	reselectKey(p.t, prevRow, prevKey, p.keys)
 }
 
+// items is the number of selectable rows.
+func (p *pane) items() int {
+	n := 0
+	for _, k := range p.keys {
+		if k != "" {
+			n++
+		}
+	}
+	return n
+}
+
 // maxPaneHeight caps how tall a pane that is not the last may be; a longer
 // list scrolls inside its pane, leaving the last pane room.
 const maxPaneHeight = 14
@@ -162,7 +173,8 @@ type paneStack struct {
 	all   []*pane
 	shown []*pane
 	cur   *pane
-	shows int // how many times show has run; the first render picks the pane with the cursor
+	home  *pane // the pane that has the cursor at first, if it is shown; else the first
+	shows int   // how many times show has run; the first render picks the pane with the cursor
 }
 
 func newPaneStack(panes ...*pane) *paneStack {
@@ -189,7 +201,12 @@ func newPaneStack(panes ...*pane) *paneStack {
 // that had the cursor keeps it if it is still shown; otherwise the first does.
 func (s *paneStack) show(visible ...*pane) {
 	s.shown = visible
-	if s.shows == 0 || !s.has(s.cur) {
+	if s.shows == 0 {
+		s.cur = visible[0]
+		if s.home != nil && s.has(s.home) {
+			s.cur = s.home
+		}
+	} else if !s.has(s.cur) {
 		s.cur = visible[0]
 	}
 	s.shows++
