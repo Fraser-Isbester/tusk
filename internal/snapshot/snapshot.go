@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/health"
 )
 
 // DefaultFetchTimeout bounds each resource fetch. It matches the 5s
@@ -71,6 +72,18 @@ func WithFetchTimeout(d time.Duration) Option {
 	}
 }
 
+// WithHealth makes the poller report the outcome of every resource fetch
+// (sources "queries", "transactions" and "locks") to r. Reporting happens in
+// the poller, not in its consumers, so it continues while the display is
+// paused and does not depend on which views are open.
+func WithHealth(r health.Reporter) Option {
+	return func(p *Poller) {
+		if r != nil {
+			p.health = r
+		}
+	}
+}
+
 // Poller fetches snapshots on an interval and publishes them to subscribers.
 //
 // The tick is re-armed after a fetch completes, so the period is the interval
@@ -87,6 +100,7 @@ func WithFetchTimeout(d time.Duration) Option {
 type Poller struct {
 	src          Source
 	fetchTimeout time.Duration
+	health       health.Reporter
 	started      atomic.Bool
 
 	hub Hub
@@ -104,6 +118,7 @@ func NewPoller(src Source, interval time.Duration, opts ...Option) *Poller {
 	p := &Poller{
 		src:          src,
 		fetchTimeout: DefaultFetchTimeout,
+		health:       health.Discard,
 		interval:     interval,
 		refresh:      make(chan struct{}, 1),
 		wake:         make(chan struct{}, 1),
@@ -226,6 +241,9 @@ func (p *Poller) fetch(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	p.health.Report("queries", snap.QueriesErr)
+	p.health.Report("transactions", snap.TransactionsErr)
+	p.health.Report("locks", snap.LocksErr)
 	p.hub.Publish(snap)
 }
 

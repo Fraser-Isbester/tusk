@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
@@ -19,8 +20,11 @@ import (
 type SlowQueries struct {
 	table      *tview.Table
 	db         *db.DB
+	fetch      func(context.Context) ([]db.SlowQuery, error)
 	data       []db.SlowQuery
 	filterText string
+	status     fetchStatus
+	health     health.Reporter
 	mu         sync.Mutex
 	ticker     *refresh.Ticker
 	clock      refresh.Clock
@@ -30,9 +34,11 @@ type SlowQueries struct {
 // NewSlowQueriesView creates a new SlowQueries view.
 func NewSlowQueriesView(database *db.DB, clock refresh.Clock) *SlowQueries {
 	v := &SlowQueries{
-		table: tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
-		db:    database,
-		clock: clock,
+		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
+		db:     database,
+		clock:  clock,
+		fetch:  database.GetSlowQueries,
+		health: health.Discard,
 	}
 	v.table.SetBackgroundColor(tcell.ColorDefault)
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
@@ -41,6 +47,13 @@ func NewSlowQueriesView(database *db.DB, clock refresh.Clock) *SlowQueries {
 
 // Table returns the underlying tview.Table.
 func (v *SlowQueries) Table() *tview.Table { return v.table }
+
+// SetHealth directs fetch outcomes to r. Call before Start.
+func (v *SlowQueries) SetHealth(r health.Reporter) {
+	if r != nil {
+		v.health = r
+	}
+}
 
 // ItemCount returns the number of slow queries.
 func (v *SlowQueries) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v.data) }
@@ -86,14 +99,16 @@ func (v *SlowQueries) SetFilter(text string) {
 }
 
 func (v *SlowQueries) refresh() {
-	ctx := context.Background()
-	data, err := v.db.GetSlowQueries(ctx)
+	data, err := fetchWithTimeout(v.fetch)
+	v.health.Report("slow queries", err)
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	if err != nil {
+		v.status.failed(err)
 		return
 	}
-	v.mu.Lock()
 	v.data = data
-	v.mu.Unlock()
+	v.status.succeeded(time.Now())
 }
 
 func (v *SlowQueries) render() {
@@ -101,6 +116,7 @@ func (v *SlowQueries) render() {
 	defer v.mu.Unlock()
 	sel, _ := v.table.GetSelection()
 	v.table.Clear()
+	v.status.decorate(v.table)
 
 	headers := []string{"QUERY", "CALLS", "TOTAL", "MEAN", "ROWS/CALL", "HIT%"}
 	for col, h := range headers {
@@ -113,6 +129,8 @@ func (v *SlowQueries) render() {
 		}
 		v.table.SetCell(0, col, cell)
 	}
+
+	v.status.placeholder(v.table)
 
 	row := 1
 	for _, s := range v.data {
