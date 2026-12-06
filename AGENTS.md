@@ -11,6 +11,7 @@ cmd/tusk/main.go          Entry point, CLI flags, profile resolution, engine set
 internal/config/           YAML config with profiles, connection strings, rule definitions
 internal/db/               PostgreSQL connectivity (pgx pool), query methods, data types
 internal/rules/            CEL rules engine, violation store, action executors
+internal/notify/           Webhook/Slack notifications for tuskd (queues, retries, dedupe)
 internal/tui/              TUI application (tview), views, detail panes, navigation
 internal/tui/theme/        Color palette and styles
 internal/tui/views/        Individual view implementations (queries, transactions, etc.)

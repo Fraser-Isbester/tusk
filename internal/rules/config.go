@@ -19,6 +19,9 @@ type RuleConfig struct {
 	When     string `yaml:"when"`
 	Action   string `yaml:"action"`
 	Cooldown string `yaml:"cooldown,omitempty"`
+	// Notify names profile-level notifiers (tuskd only; resolved and validated
+	// by the notify package, not here). The TUI carries it through untouched.
+	Notify []string `yaml:"notify,omitempty"`
 }
 
 // BuildRules compiles rule configs into executable rules.

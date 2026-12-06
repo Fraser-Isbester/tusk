@@ -256,7 +256,7 @@ func NewRuleForm(_ *tview.Application, readonly bool, existing *rules.RuleConfig
 			dryRun = true
 		}
 
-		onSave(rules.RuleConfig{
+		cfg := rules.RuleConfig{
 			Name:     name,
 			Enabled:  &enabled,
 			DryRun:   dryRun,
@@ -264,7 +264,12 @@ func NewRuleForm(_ *tview.Application, readonly bool, existing *rules.RuleConfig
 			When:     when,
 			Action:   action,
 			Cooldown: cooldown,
-		})
+		}
+		// The form has no notify field; editing must not silently drop it.
+		if existing != nil {
+			cfg.Notify = existing.Notify
+		}
+		onSave(cfg)
 	})
 
 	form.AddButton("Cancel", onCancel)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fraser-isbester/tusk/internal/metrics"
+	"github.com/fraser-isbester/tusk/internal/notify"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -115,12 +116,15 @@ type telemetry struct {
 	reloads       *metrics.CounterVec
 	reloadSuccess metrics.Gauge
 	auditErrors   metrics.Counter
+	notifications *metrics.CounterVec
+	notifyQueue   *metrics.GaugeVec
 }
 
 var (
 	_ rules.EventSink = (*telemetry)(nil)
 	_ tickObserver    = (*telemetry)(nil)
 	_ reloadObserver  = (*telemetry)(nil)
+	_ notify.Observer = (*telemetry)(nil)
 )
 
 // evalBuckets suit a loop that normally takes milliseconds to a few seconds.
@@ -151,6 +155,9 @@ func newTelemetry(clock func() time.Time, interval time.Duration) *telemetry {
 	t.reloads = reg.NewCounterVec("tuskd_config_reloads_total", "Config reload attempts on SIGHUP, by result.", "result")
 	t.reloadSuccess = reg.NewGauge("tuskd_config_last_reload_success_timestamp_seconds", "Unix time the configuration was last loaded successfully (startup counts).")
 	t.auditErrors = reg.NewCounter("tuskd_audit_write_errors_total", "Failed audit writes and syncs; each failed write is a lost audit event.")
+
+	t.notifications = reg.NewCounterVec("tuskd_notifications_total", "Notifications by notifier and result: delivered, failed (after retries), dropped (queue overflow or lost at shutdown), or suppressed (dedupe or min_interval).", "notifier", "result")
+	t.notifyQueue = reg.NewGaugeVec("tuskd_notification_queue_length", "Notifications waiting for delivery, by notifier.", "notifier")
 
 	// Export zeroes up front so rate() and increase() see the first event.
 	for _, r := range []string{resQueries, resTransactions, resLocks} {
@@ -287,6 +294,21 @@ func (t *telemetry) ObserveReload(err error, current []rules.Rule) {
 	t.reloads.With("success").Inc()
 	t.MarkConfigLoaded()
 	t.SetRules(current)
+}
+
+// Added implements notify.Observer.
+func (t *telemetry) Added(notifier string) {
+	for _, r := range []string{notify.ResultDelivered, notify.ResultFailed, notify.ResultDropped, notify.ResultSuppressed} {
+		t.notifications.With(notifier, r)
+	}
+}
+
+// Count implements notify.Observer.
+func (t *telemetry) Count(notifier, result string) { t.notifications.With(notifier, result).Inc() }
+
+// QueueLength implements notify.Observer.
+func (t *telemetry) QueueLength(notifier string, n int) {
+	t.notifyQueue.With(notifier).Set(float64(n))
 }
 
 // countAuditErrors wraps the audit destination and counts failed writes and

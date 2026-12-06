@@ -21,6 +21,7 @@ import (
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/connect"
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/notify"
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/version"
 )
@@ -103,12 +104,27 @@ func main() {
 			tel := newTelemetry(time.Now, intervalFlag)
 			tel.SetRules(engine.Rules())
 			tel.MarkConfigLoaded()
+
+			buildVersion, _ := buildInfo()
+			notifyEnv := notify.Env{LookupEnv: os.LookupEnv, Version: buildVersion}
+			plan, err := notify.NewPlan(profileName, profile.Notifiers, profile.Rules, notifyEnv)
+			if err != nil {
+				return fmt.Errorf("notifiers: %w", err)
+			}
+			dispatcher := notify.NewDispatcher(notify.Options{Observer: tel})
+			dispatcher.Apply(plan)
+			// Registered after the audit close, so it runs first: queued
+			// notifications get their flush window before the process exits.
+			// Shutdown is idempotent; with --listen it runs earlier, below.
+			defer dispatcher.Shutdown()
+
 			engine.SetEventSink(multiSink{
 				logSink{next: audit.NewJSONSink(tel.countAuditErrors(auditOut))},
 				tel,
+				dispatcher,
 			})
 
-			slog.Info("tuskd started", "version", version.String(), "profile", profileName, "rules", engine.RuleCount(), "interval", intervalFlag.String())
+			slog.Info("tuskd started", "version", version.String(), "profile", profileName, "rules", engine.RuleCount(), "notifiers", len(plan.Specs), "interval", intervalFlag.String())
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
@@ -116,14 +132,19 @@ func main() {
 			if opsLn != nil {
 				slog.Info("serving metrics and health", "addr", opsLn.Addr().String())
 				srv := newOpsServer(opsHandler(tel.reg.Handler(), tel.health.Ready))
+				// The ops server outlives the signal context so the final
+				// notification drop counts can still be scraped while the
+				// dispatcher flushes. The sequence is unchanged in length: the
+				// flush used to follow the ops shutdown, now it precedes it.
+				opsCtx, stopOps := context.WithCancel(context.Background())
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					if err := serveOps(ctx, srv, opsLn, shutdownTimeout); err != nil {
+					if err := serveOps(opsCtx, srv, opsLn, shutdownTimeout); err != nil {
 						slog.Error("ops server", "err", err)
 					}
 				}()
-				defer func() { cancel(); <-done }()
+				defer func() { dispatcher.Shutdown(); stopOps(); <-done }()
 			}
 
 			// SIGHUP exists on Windows but is never delivered, so this is inert there.
@@ -137,6 +158,8 @@ func main() {
 				reopenAudit: reopenAudit,
 				conn:        connectionOf(profile),
 				obs:         tel,
+				notifier:    dispatcher,
+				notifyEnv:   notifyEnv,
 			}
 			go reloadLoop(ctx, hup, rl)
 
