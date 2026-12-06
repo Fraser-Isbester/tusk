@@ -32,6 +32,7 @@ func NewCommandRegistry() *CommandRegistry {
 			{Name: "slow", Aliases: []string{"slowqueries", "slowquery", "statements", "stmts", "pgss"}, ViewName: "slow"},
 			{Name: "databases", Aliases: []string{"database", "db", "dbs"}, ViewName: "databases"},
 			{Name: "roles", Aliases: []string{"role"}, ViewName: "roles"},
+			{Name: "replication", Aliases: []string{"repl", "wal"}, ViewName: "replication"},
 			{Name: "rules", Aliases: []string{"r", "rule"}, ViewName: "rules"},
 			{Name: "violations", Aliases: []string{"violation", "v"}, ViewName: "violations"},
 		},

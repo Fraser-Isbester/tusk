@@ -34,6 +34,12 @@ var _ = Describe("CommandRegistry.Match", func() {
 		Entry("databases prefix", "d", "databases"),
 		Entry("roles", "roles", "roles"),
 		Entry("roles prefix", "ro", "roles"),
+		Entry("replication", "replication", "replication"),
+		Entry("replication alias repl", "repl", "replication"),
+		Entry("replication alias wal", "wal", "replication"),
+		Entry("replication prefix", "rep", "replication"),
+		Entry("replication prefix of an alias", "w", "replication"),
+		Entry("ro stays roles though replication now exists", "ro", "roles"),
 		Entry("r stays rules though roles now exists", "r", "rules"),
 		Entry("s stays sessions though slow now exists", "s", "sessions"),
 	)
