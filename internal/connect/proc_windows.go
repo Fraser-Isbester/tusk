@@ -17,3 +17,12 @@ func killProcessTree(cmd *exec.Cmd) {
 		_ = cmd.Process.Kill()
 	}
 }
+
+// forceKillProcessTree terminates the command and its children.
+func forceKillProcessTree(cmd *exec.Cmd) error {
+	pid := strconv.Itoa(cmd.Process.Pid)
+	if err := exec.Command("taskkill", "/T", "/F", "/PID", pid).Run(); err != nil { //nolint:gosec // pid is our own child
+		return cmd.Process.Kill()
+	}
+	return nil
+}
