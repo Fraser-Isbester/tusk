@@ -15,7 +15,7 @@ import (
 // pg_stat_statements row: the statement's counters and shared-block stats above
 // the full normalized query text. The page is a snapshot of the row as it was
 // when it was opened; it does not refresh.
-func NewSlowQueryDetailView(q db.SlowQuery, app *tview.Application, capturedAt time.Time) *DetailView {
+func NewSlowQueryDetailView(q db.SlowQuery, app UI, capturedAt time.Time) *DetailView {
 	info := newTextPane("Statement")
 	blocks := newTextPane("Shared Blocks")
 	query := newTextPane("Query")

@@ -26,7 +26,7 @@ type recordingAction struct {
 
 func (a *recordingAction) Name() string { return a.name }
 
-func (a *recordingAction) Execute(_ context.Context, _ *db.DB, t db.Target) error {
+func (a *recordingAction) Execute(_ context.Context, _ db.Source, t db.Target) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.pids = append(a.pids, t.Backend.PID)

@@ -307,5 +307,5 @@ var _ = Describe("EventSink", func() {
 
 type failingAction struct{}
 
-func (failingAction) Execute(context.Context, *db.DB, db.Target) error { return errors.New("boom") }
-func (failingAction) Name() string                                     { return "terminate" }
+func (failingAction) Execute(context.Context, db.Source, db.Target) error { return errors.New("boom") }
+func (failingAction) Name() string                                        { return "terminate" }

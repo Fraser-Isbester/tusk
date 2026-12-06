@@ -87,7 +87,7 @@ func (v *Violations) SetFilter(text string) {
 }
 
 // Start begins the periodic refresh loop.
-func (v *Violations) Start(app *tview.Application) {
+func (v *Violations) Start(app UI) {
 	v.Stop() // a second Start must not orphan the first loop
 	done := make(chan struct{})
 	ticker := v.clock.NewTicker(0)

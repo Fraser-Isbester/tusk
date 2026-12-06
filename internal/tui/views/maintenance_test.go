@@ -14,6 +14,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/db/dbtest"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh/refreshtest"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
@@ -172,7 +173,7 @@ var _ = Describe("maintenance view", func() {
 	BeforeEach(func() {
 		rec = &recorder{}
 		set(func() { status, err = full(), nil })
-		v = NewMaintenanceView(nil, nil)
+		v = NewMaintenanceView(&dbtest.Fake{}, nil)
 		v.SetHealth(rec)
 		v.SetFetch(func(context.Context) (*db.MaintenanceStatus, error) {
 			mu.Lock()
@@ -483,7 +484,7 @@ var _ = Describe("maintenance view", func() {
 
 		BeforeEach(func() {
 			r, timers = refreshtest.New(2 * time.Second)
-			v = NewMaintenanceView(nil, r)
+			v = NewMaintenanceView(&dbtest.Fake{}, r)
 			fetched = make(chan struct{}, 16)
 			v.SetFetch(func(context.Context) (*db.MaintenanceStatus, error) {
 				fetched <- struct{}{}

@@ -18,7 +18,7 @@ import (
 // Databases is the databases view.
 type Databases struct {
 	table      *tview.Table
-	db         *db.DB
+	db         db.Source
 	fetch      func(context.Context) ([]db.DatabaseInfo, error)
 	databases  []db.DatabaseInfo
 	shown      []db.DatabaseInfo // rows on screen: databases through the filter
@@ -32,7 +32,7 @@ type Databases struct {
 }
 
 // NewDatabasesView creates a new Databases view.
-func NewDatabasesView(database *db.DB, clock refresh.Clock) *Databases {
+func NewDatabasesView(database db.Source, clock refresh.Clock) *Databases {
 	v := &Databases{
 		table: tview.NewTable().
 			SetSelectable(true, false).
@@ -66,7 +66,7 @@ func (v *Databases) ItemCount() int {
 }
 
 // Start begins the background refresh loop.
-func (v *Databases) Start(app *tview.Application) {
+func (v *Databases) Start(app UI) {
 	v.Stop() // a second Start must not orphan the first loop
 	done := make(chan struct{})
 	ticker := v.clock.NewTicker(5 * time.Second)

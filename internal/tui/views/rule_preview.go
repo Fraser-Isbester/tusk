@@ -361,7 +361,7 @@ type rulePreviewPane struct {
 // newRulePreviewPane builds the pane. Results are applied with
 // app.QueueUpdateDraw from the runner's worker goroutine (never the UI
 // goroutine). With a nil app (tests) they are applied directly.
-func newRulePreviewPane(app *tview.Application, cache *SnapshotCache) *rulePreviewPane {
+func newRulePreviewPane(app UI, cache *SnapshotCache) *rulePreviewPane {
 	p := &rulePreviewPane{now: time.Now}
 	p.lastDraw.Store(p.now().UnixNano())
 

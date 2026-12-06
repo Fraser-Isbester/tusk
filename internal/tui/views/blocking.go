@@ -78,7 +78,7 @@ func (v *Blocking) Table() *tview.Table { return v.table }
 func (v *Blocking) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v.forest) }
 
 // Start subscribes to the shared snapshot stream.
-func (v *Blocking) Start(app *tview.Application) {
+func (v *Blocking) Start(app UI) {
 	v.Stop() // a second Start must not orphan the first subscription
 	snaps, unsubscribe := v.poller.Subscribe()
 	done := make(chan struct{})

@@ -149,7 +149,7 @@ const explainConfirmRisk = "Planning can run functions that are not in the state
 //
 // confirmed says the person has just been asked about the risk and agreed;
 // it applies to this page only and is never remembered.
-func NewExplainView(target ExplainTarget, ex Explainer, app *tview.Application, confirmed bool) *DetailView {
+func NewExplainView(target ExplainTarget, ex Explainer, app UI, confirmed bool) *DetailView {
 	target.Req.ConfirmedRisk = confirmed
 	stmt := newTextPane("Statement")
 	plan := newTextPane("Plan")

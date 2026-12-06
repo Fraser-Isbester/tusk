@@ -20,7 +20,7 @@ type countingExec struct {
 	pids []int
 }
 
-func (c *countingExec) Execute(_ context.Context, _ *db.DB, t db.Target) error {
+func (c *countingExec) Execute(_ context.Context, _ db.Source, t db.Target) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pids = append(c.pids, t.Backend.PID)

@@ -5,11 +5,12 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/db/dbtest"
 )
 
 var _ = Describe("Connections selection", func() {
 	It("returns the user of the row on screen when a filter hides rows above it", func() {
-		v := NewConnectionsView(nil, nil)
+		v := NewConnectionsView(&dbtest.Fake{}, nil)
 		v.conns = []db.ConnectionGroup{
 			{User: "alice", App: "web", State: "active", Count: 1},
 			{User: "bob", App: "batch", State: "idle", Count: 2},

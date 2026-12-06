@@ -76,7 +76,7 @@ func (a *App) guardExplain(target views.ExplainTarget) {
 				a.showExplainConfirm(target, err)
 				return
 			}
-			a.showDetail(explainPage, views.NewExplainView(target, ex, a.app, false))
+			a.showDetail(explainPage, views.NewExplainView(target, ex, a.ui, false))
 		})
 	}()
 }
@@ -96,7 +96,7 @@ func (a *App) showExplainConfirm(target views.ExplainTarget, probeErr error) {
 		SetDoneFunc(func(_ int, label string) {
 			a.popDetail(explainConfirmPage)
 			if label == "Explain" {
-				a.showDetail(explainPage, views.NewExplainView(target, a.explainer, a.app, true))
+				a.showDetail(explainPage, views.NewExplainView(target, a.explainer, a.ui, true))
 			}
 		})
 	modal.SetBackgroundColor(tcell.ColorDefault)

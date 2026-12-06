@@ -5,21 +5,19 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/config"
-	"github.com/fraser-isbester/tusk/internal/connect"
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/health"
+	"github.com/fraser-isbester/tusk/internal/session"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
 // SetupResult is a working connection produced by the first-run setup screen.
 type SetupResult struct {
-	DB          *db.DB
-	Closer      func() error // tears down any tunnel; call after DB.Close
+	Session     *session.Session
 	ProfileName string
 	Profile     config.Profile
 }
@@ -28,7 +26,7 @@ type SetupResult struct {
 // connection once the user connects successfully. It returns ok=false if the
 // user quits without connecting. reason explains why setup was launched (e.g.
 // "profile \"dev\" not found") and is shown at the top.
-func RunSetup(cfg *config.Config, reason string, forceReadonly bool) (*SetupResult, bool) {
+func RunSetup(cfg *config.Config, opener session.Opener, reason string) (*SetupResult, bool) {
 	app := tview.NewApplication()
 	form := tview.NewForm()
 	form.SetBackgroundColor(tcell.ColorDefault)
@@ -100,38 +98,21 @@ func RunSetup(cfg *config.Config, reason string, forceReadonly bool) (*SetupResu
 		setStatus("#808080", "Connecting…")
 		app.ForceDraw()
 
-		target, closer, err := connect.Open(context.Background(), profile)
-		if err != nil {
-			setStatus("#FF5F5F", err.Error())
-			return
-		}
 		profileName := strings.TrimSpace(name)
 		if profileName == "" {
 			profileName = "default"
 		}
-		// The profile that ends up in use keeps the readonly of an existing
-		// profile of this name, so the DB must be built with it.
-		existing := cfg.Profiles[profileName]
-		existing.Readonly = existing.Readonly || forceReadonly
-		database, err := db.New(target.DSN, append(target.Options(), existing.DBOptions()...)...)
+		// Only the connection fields come from the form: protect, caps,
+		// readonly and rules of an existing profile of this name stay as they
+		// are, and the session is opened with them.
+		conn := profile
+		profile = withConnection(cfg.Profiles[profileName], conn)
+		sess, err := opener.Open(context.Background(), session.Spec{Name: profileName, Profile: profile})
 		if err != nil {
-			_ = closer()
-			setStatus("#FF5F5F", err.Error())
-			return
-		}
-		pingCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := database.Pool().Ping(pingCtx); err != nil {
-			database.Close()
-			_ = closer()
-			setStatus("#FF5F5F", fmt.Sprintf("connection failed: %s", err.Error()))
+			setStatus("#FF5F5F", health.Sanitize(err.Error(), 200))
 			return
 		}
 
-		// Only the connection fields come from the form: protect, caps,
-		// readonly and rules of an existing profile stay as they are.
-		conn := profile
-		profile = withConnection(existing, conn)
 		if save {
 			if err := config.SaveProfile(profileName, conn); err != nil {
 				setStatus("#FF5F5F", fmt.Sprintf("connected, but saving profile failed: %s", err.Error()))
@@ -147,7 +128,7 @@ func RunSetup(cfg *config.Config, reason string, forceReadonly bool) (*SetupResu
 			}
 		}
 
-		result = &SetupResult{DB: database, Closer: closer, ProfileName: profileName, Profile: profile}
+		result = &SetupResult{Session: sess, ProfileName: profileName, Profile: profile}
 		app.Stop()
 	}
 

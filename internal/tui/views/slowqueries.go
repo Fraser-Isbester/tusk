@@ -20,7 +20,7 @@ import (
 // SlowQueries is the slow queries view.
 type SlowQueries struct {
 	table      *tview.Table
-	db         *db.DB
+	db         db.Source
 	fetch      func(context.Context) ([]db.SlowQuery, error)
 	data       []db.SlowQuery
 	shown      []db.SlowQuery // rows on screen: data through the filter
@@ -34,7 +34,7 @@ type SlowQueries struct {
 }
 
 // NewSlowQueriesView creates a new SlowQueries view.
-func NewSlowQueriesView(database *db.DB, clock refresh.Clock) *SlowQueries {
+func NewSlowQueriesView(database db.Source, clock refresh.Clock) *SlowQueries {
 	v := &SlowQueries{
 		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:     database,
@@ -61,7 +61,7 @@ func (v *SlowQueries) SetHealth(r health.Reporter) {
 func (v *SlowQueries) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v.data) }
 
 // Start begins the periodic refresh loop.
-func (v *SlowQueries) Start(app *tview.Application) {
+func (v *SlowQueries) Start(app UI) {
 	v.Stop() // a second Start must not orphan the first loop
 	done := make(chan struct{})
 	ticker := v.clock.NewTicker(10 * time.Second)

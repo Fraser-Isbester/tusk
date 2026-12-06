@@ -19,7 +19,7 @@ import (
 // Connections is the connections view.
 type Connections struct {
 	table      *tview.Table
-	db         *db.DB
+	db         db.Source
 	fetch      func(context.Context) ([]db.ConnectionGroup, error)
 	conns      []db.ConnectionGroup
 	visible    []db.ConnectionGroup // the rows drawn, in order, after filtering
@@ -33,7 +33,7 @@ type Connections struct {
 }
 
 // NewConnectionsView creates a new Connections view.
-func NewConnectionsView(database *db.DB, clock refresh.Clock) *Connections {
+func NewConnectionsView(database db.Source, clock refresh.Clock) *Connections {
 	v := &Connections{
 		table: tview.NewTable().
 			SetSelectable(true, false).
@@ -67,7 +67,7 @@ func (v *Connections) ItemCount() int {
 }
 
 // Start begins the background refresh loop.
-func (v *Connections) Start(app *tview.Application) {
+func (v *Connections) Start(app UI) {
 	v.Stop() // a second Start must not orphan the first loop
 	done := make(chan struct{})
 	ticker := v.clock.NewTicker(0)

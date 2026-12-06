@@ -30,7 +30,7 @@ func NewCommandRegistry() *CommandRegistry {
 			{Name: "blocking", Aliases: []string{"tree", "blockers"}, ViewName: "blocking"},
 			{Name: "indexes", Aliases: []string{"idx", "index"}, ViewName: "indexes"},
 			{Name: "slow", Aliases: []string{"slowqueries", "slowquery", "statements", "stmts", "pgss"}, ViewName: "slow"},
-			{Name: "databases", Aliases: []string{"database", "db", "dbs"}, ViewName: "databases"},
+			{Name: "databases", Aliases: []string{"dbs"}, ViewName: "databases"},
 			{Name: "roles", Aliases: []string{"role"}, ViewName: "roles"},
 			{Name: "replication", Aliases: []string{"repl", "wal"}, ViewName: "replication"},
 			{Name: "maintenance", Aliases: []string{"vacuum", "bloat", "maint"}, ViewName: "maintenance"},
@@ -116,4 +116,58 @@ func (r *CommandRegistry) Match(input string) (string, bool) {
 // matchesPrefix returns true if candidate starts with prefix (case-insensitive).
 func matchesPrefix(candidate, prefix string) bool {
 	return len(candidate) >= len(prefix) && strings.EqualFold(candidate[:len(prefix)], prefix)
+}
+
+// CommandKind says what a parsed command does.
+type CommandKind int
+
+const (
+	// CmdNone is input that names nothing.
+	CmdNone CommandKind = iota
+	// CmdView opens a view.
+	CmdView
+	// CmdProfile is :profile / :ctx: pick or switch the profile.
+	CmdProfile
+	// CmdDatabase is :db / :database: pick or switch the database.
+	CmdDatabase
+)
+
+// ParsedCommand is a command line understood.
+type ParsedCommand struct {
+	Kind CommandKind
+	// View is the view name for CmdView.
+	View string
+	// Arg is what followed the command word, with its case kept (profile and
+	// database names are case sensitive); empty when there was none.
+	Arg string
+}
+
+var (
+	profileWords  = []string{"profile", "profiles", "ctx", "context"}
+	databaseWords = []string{"db", "database"}
+)
+
+// Parse understands a command line. The switch commands match their words
+// exactly (so :databases stays the databases view and :d stays ambiguous) and
+// take an optional argument; anything else is a single word matched to a view
+// by Match.
+func (r *CommandRegistry) Parse(input string) ParsedCommand {
+	fields := strings.Fields(input)
+	if len(fields) == 0 {
+		return ParsedCommand{}
+	}
+	head := strings.ToLower(fields[0])
+	arg := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(input), fields[0]))
+	switch {
+	case slices.Contains(profileWords, head):
+		return ParsedCommand{Kind: CmdProfile, Arg: arg}
+	case slices.Contains(databaseWords, head):
+		return ParsedCommand{Kind: CmdDatabase, Arg: arg}
+	}
+	if len(fields) == 1 {
+		if v, ok := r.Match(head); ok {
+			return ParsedCommand{Kind: CmdView, View: v}
+		}
+	}
+	return ParsedCommand{}
 }

@@ -169,7 +169,7 @@ func (p *pane) text() string {
 // paneStack stacks the panes a view currently shows.
 type paneStack struct {
 	root  *tview.Flex
-	app   atomic.Pointer[tview.Application] // set by Start; nil in specs that never run an app
+	app   atomic.Pointer[UI] // set by Start; nil in specs that never run an app
 	all   []*pane
 	shown []*pane
 	cur   *pane
@@ -220,7 +220,8 @@ func (s *paneStack) show(visible ...*pane) {
 	}
 	s.paint()
 	// A pane that vanished cannot keep the keyboard.
-	if app := s.app.Load(); app != nil {
+	if ui := s.app.Load(); ui != nil {
+		app := *ui
 		for _, p := range s.all {
 			if !s.has(p) && app.GetFocus() == p.t {
 				app.SetFocus(s.cur.t)
@@ -265,8 +266,8 @@ func (s *paneStack) cycle(d int) {
 		}
 	}
 	s.paint()
-	if app := s.app.Load(); app != nil {
-		app.SetFocus(s.cur.t)
+	if ui := s.app.Load(); ui != nil {
+		(*ui).SetFocus(s.cur.t)
 	}
 }
 

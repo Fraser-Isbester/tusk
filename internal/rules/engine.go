@@ -27,7 +27,7 @@ type Snapshot = snapshot.Snapshot
 // Engine evaluates rules against snapshots and manages violation history.
 type Engine struct {
 	rules      []Rule
-	database   *db.DB
+	database   db.Source
 	violations *ViolationStore
 	gate       ActionGate // immutable after NewEngine
 	mu         sync.RWMutex
@@ -89,7 +89,7 @@ func WithClock(now func() time.Time) Option {
 }
 
 // NewEngine creates a new rules engine.
-func NewEngine(rules []Rule, database *db.DB, opts ...Option) *Engine {
+func NewEngine(rules []Rule, database db.Source, opts ...Option) *Engine {
 	e := &Engine{
 		rules:         rules,
 		database:      database,

@@ -10,6 +10,7 @@ import (
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
+	"github.com/fraser-isbester/tusk/internal/session"
 	"github.com/fraser-isbester/tusk/internal/tui/views"
 )
 
@@ -39,7 +40,10 @@ var _ = Describe("kill dialog in the application", func() {
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(d.Close)
 		// No guards that need role data: the pool is not connected.
-		app = NewApp(d, &config.Config{}, "test", "", "nobody", false, nil, WithSafety(rules.Safety{}))
+		safety := rules.Safety{}
+		app = NewApp(testSessionWith(func(p *session.Parts) {
+			p.ConnUser, p.Source, p.Safety = "nobody", d, &safety
+		}), &config.Config{})
 		sim = tcell.NewSimulationScreen("")
 		Expect(sim.Init()).To(Succeed())
 		sim.SetSize(120, 40)

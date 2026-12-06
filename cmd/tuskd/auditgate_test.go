@@ -67,7 +67,7 @@ type execCounter struct {
 	n  int
 }
 
-func (c *execCounter) Execute(context.Context, *db.DB, db.Target) error {
+func (c *execCounter) Execute(context.Context, db.Source, db.Target) error {
 	c.mu.Lock()
 	c.n++
 	c.mu.Unlock()

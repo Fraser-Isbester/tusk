@@ -26,6 +26,7 @@ type Option func(*options)
 type options struct {
 	password PasswordSource
 	readOnly bool
+	database string
 }
 
 // WithPasswordSource makes the pool ask src for the password on every new
@@ -66,14 +67,19 @@ type DB struct {
 	own sync.Map
 }
 
+// WithDatabase connects to name instead of the database in the connection
+// string, keeping the same host, role and credentials. It is how :db reaches
+// another database on the server a profile already points at.
+func WithDatabase(name string) Option { return func(o *options) { o.database = name } }
+
 // WithReadOnly makes the DB refuse to cancel queries or terminate backends:
 // CancelQueryByID and TerminateBackendByID return ErrReadOnly without
 // contacting the server. Use it for readonly profiles.
 func WithReadOnly() Option { return func(o *options) { o.readOnly = true } }
 
 // New creates a new connection pool to the PostgreSQL instance identified by
-// connString. The pool is limited to 3 connections and each connection sets a
-// 2-second statement_timeout on creation.
+// connString. The pool is limited to 5 connections and each connection sets a
+// 5-second statement_timeout on creation.
 func New(connString string, opts ...Option) (*DB, error) {
 	var o options
 	for _, opt := range opts {
@@ -99,6 +105,9 @@ func New(connString string, opts ...Option) (*DB, error) {
 			}
 			return nil
 		}
+	}
+	if o.database != "" {
+		cfg.ConnConfig.Database = o.database
 	}
 
 	cfg.MaxConns = 5
@@ -148,4 +157,29 @@ func (d *DB) afterConnect(ctx context.Context, conn *pgx.Conn) error {
 		return err
 	}
 	return nil
+}
+
+// Database returns the name of the database the pool connects to.
+func (d *DB) Database() string {
+	return d.pool.Config().ConnConfig.Database
+}
+
+// ListDatabases returns the databases that accept connections and are not
+// templates, sorted by name.
+func (d *DB) ListDatabases(ctx context.Context) ([]string, error) {
+	rows, err := d.pool.Query(ctx,
+		`SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname`)
+	if err != nil {
+		return nil, fmt.Errorf("listing databases: %w", err)
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, fmt.Errorf("scanning database: %w", err)
+		}
+		names = append(names, n)
+	}
+	return names, rows.Err()
 }

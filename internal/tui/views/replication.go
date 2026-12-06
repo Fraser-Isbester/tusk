@@ -25,7 +25,7 @@ type Replication struct {
 	standby    *pane
 	replicas   *pane
 	slots      *pane
-	db         *db.DB
+	db         db.Source
 	fetch      func(context.Context) (*db.ReplicationStatus, error)
 	status     fetchStatus
 	data       *db.ReplicationStatus
@@ -38,7 +38,7 @@ type Replication struct {
 }
 
 // NewReplicationView creates the replication view.
-func NewReplicationView(database *db.DB, clock refresh.Clock) *Replication {
+func NewReplicationView(database db.Source, clock refresh.Clock) *Replication {
 	v := &Replication{
 		standby:  newPane(),
 		replicas: newPane(),
@@ -102,12 +102,12 @@ func (v *Replication) SetFilter(text string) {
 }
 
 // Start begins the background refresh loop.
-func (v *Replication) Start(app *tview.Application) {
+func (v *Replication) Start(app UI) {
 	v.Stop() // a second Start must not orphan the first loop
 	done := make(chan struct{})
 	ticker := v.clock.NewTicker(replicationInterval)
 	v.done, v.ticker = done, ticker
-	v.stack.app.Store(app)
+	v.stack.app.Store(&app)
 	go func() {
 		v.refresh()
 		app.QueueUpdateDraw(func() { v.render() })

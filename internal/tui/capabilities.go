@@ -15,11 +15,14 @@ import (
 // startCapabilityCheck probes the connecting role once, off the UI goroutine,
 // and shows a dismissable notice when features are degraded. A failed probe is
 // ignored: it must never get in the way of the monitoring views.
-func (a *App) startCapabilityCheck() {
+func (a *App) startCapabilityCheck(ctx context.Context, src db.Source, gen uint64) {
+	if src == nil {
+		return
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		caps, err := a.db.Capabilities(ctx)
+		caps, err := src.Capabilities(ctx)
 		if err != nil {
 			return
 		}
@@ -27,7 +30,14 @@ func (a *App) startCapabilityCheck() {
 		if len(problems) == 0 {
 			return
 		}
-		a.app.QueueUpdateDraw(func() { a.showCapabilityNotice(problems) })
+		a.ui.QueueUpdateDraw(func() {
+			a.mu.Lock()
+			current := a.gen == gen
+			a.mu.Unlock()
+			if current { // not for a session already switched away from
+				a.showCapabilityNotice(problems)
+			}
+		})
 	}()
 }
 

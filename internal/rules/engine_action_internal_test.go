@@ -23,7 +23,7 @@ func newBlockingAction() *blockingAction {
 
 func (a *blockingAction) Name() string { return "log" }
 
-func (a *blockingAction) Execute(ctx context.Context, _ *db.DB, _ db.Target) error {
+func (a *blockingAction) Execute(ctx context.Context, _ db.Source, _ db.Target) error {
 	close(a.started)
 	select {
 	case <-a.release:
@@ -37,14 +37,14 @@ func (a *blockingAction) Execute(ctx context.Context, _ *db.DB, _ db.Target) err
 type failingAction struct{ err error }
 
 func (a failingAction) Name() string { return "log" }
-func (a failingAction) Execute(context.Context, *db.DB, db.Target) error {
+func (a failingAction) Execute(context.Context, db.Source, db.Target) error {
 	return a.err
 }
 
 type countingAction struct{ calls *int }
 
 func (a countingAction) Name() string { return "log" }
-func (a countingAction) Execute(context.Context, *db.DB, db.Target) error {
+func (a countingAction) Execute(context.Context, db.Source, db.Target) error {
 	*a.calls++
 	return nil
 }

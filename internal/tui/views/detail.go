@@ -298,7 +298,7 @@ type borderedPrimitive interface {
 // setupPaneNav adds Tab/Shift-Tab navigation between focusable panes.
 // extraKeys is an optional handler for additional keys (c/t/q/Esc) — called
 // if the event isn't consumed by tab navigation.
-func setupPaneNav(layout *tview.Flex, panes []borderedPrimitive, app *tview.Application, extraKeys func(*tcell.EventKey) *tcell.EventKey) {
+func setupPaneNav(layout *tview.Flex, panes []borderedPrimitive, app UI, extraKeys func(*tcell.EventKey) *tcell.EventKey) {
 	idx := new(int)
 	updateFocus := func() {
 		for i, p := range panes {
@@ -336,7 +336,7 @@ func setupPaneNav(layout *tview.Flex, panes []borderedPrimitive, app *tview.Appl
 // ---------------------------------------------------------------------------
 
 // NewQueryDetailView creates a split-pane detail view for a query.
-func NewQueryDetailView(q db.Query, dbConn *db.DB, poller snapshot.Feed, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, k *Killer, nav Navigator) *DetailView {
+func NewQueryDetailView(q db.Query, dbConn db.Source, poller snapshot.Feed, history *db.QueryHistory, app UI, engine *rules.Engine, k *Killer, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	query := newTextPane("Query")
 	activityTable := newTablePane("Activity")
@@ -540,7 +540,7 @@ func newTablePane(title string) *tview.Table {
 
 // NewTransactionDetailView creates a split-pane detail view for a transaction.
 // The main pane shows all queries executed in this transaction (from history).
-func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller snapshot.Feed, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, k *Killer, nav Navigator) *DetailView {
+func NewTransactionDetailView(t db.Transaction, dbConn db.Source, poller snapshot.Feed, history *db.QueryHistory, app UI, engine *rules.Engine, k *Killer, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	queriesTable := newTablePane("Queries")
 	activityTable := newTablePane("Activity")
@@ -872,7 +872,7 @@ func renderActivityTable(table *tview.Table, id db.BackendID, poller snapshot.Fe
 
 // handleActivitySelect processes Enter on an activity table row.
 // report shows ManualAction's result to the user; it runs on the UI goroutine.
-func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, table *tview.Table, dbConn *db.DB, poller snapshot.Feed, app *tview.Application, engine *rules.Engine, k *Killer, nav Navigator, report func(string)) {
+func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, table *tview.Table, dbConn db.Source, poller snapshot.Feed, app UI, engine *rules.Engine, k *Killer, nav Navigator, report func(string)) {
 	item, ok := items[row]
 	if !ok {
 		return
@@ -990,7 +990,7 @@ func NewLockDetailView(l db.Lock, k *Killer) *DetailView {
 // ---------------------------------------------------------------------------
 
 // NewTableDetailView creates a detail view for a table, loading data asynchronously.
-func NewTableDetailView(schema, name string, dbConn *db.DB, app *tview.Application) *tview.Flex {
+func NewTableDetailView(schema, name string, dbConn db.Source, app UI) *tview.Flex {
 	meta := newTextPane("Table Info")
 	columns := newTextPane("Columns")
 	indexes := newTextPane("Indexes")

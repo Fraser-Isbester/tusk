@@ -16,6 +16,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/db/dbtest"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh/refreshtest"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
@@ -91,7 +92,7 @@ var _ = Describe("databases, roles and slow queries", func() {
 
 	build := map[string]func() listView{
 		"databases": func() listView {
-			v := NewDatabasesView(nil, nil)
+			v := NewDatabasesView(&dbtest.Fake{}, nil)
 			v.SetHealth(rec)
 			v.fetch = func(context.Context) ([]db.DatabaseInfo, error) { return dbRows, failure() }
 			return listView{
@@ -104,7 +105,7 @@ var _ = Describe("databases, roles and slow queries", func() {
 			}
 		},
 		"roles": func() listView {
-			v := NewRolesView(nil, nil)
+			v := NewRolesView(&dbtest.Fake{}, nil)
 			v.SetHealth(rec)
 			v.fetch = func(context.Context) ([]db.RoleInfo, error) { return rlRows, failure() }
 			return listView{
@@ -117,7 +118,7 @@ var _ = Describe("databases, roles and slow queries", func() {
 			}
 		},
 		"slow queries": func() listView {
-			v := NewSlowQueriesView(nil, nil)
+			v := NewSlowQueriesView(&dbtest.Fake{}, nil)
 			v.SetHealth(rec)
 			v.fetch = func(context.Context) ([]db.SlowQuery, error) { return sqRows, failure() }
 			// Slow rows are named q1, q2, ... after their query id.
@@ -247,7 +248,7 @@ var _ = Describe("databases, roles and slow queries", func() {
 		BeforeEach(func() {
 			rec = &recorder{}
 			set(func() { err, sqRows = nil, nil })
-			v = NewSlowQueriesView(nil, nil)
+			v = NewSlowQueriesView(&dbtest.Fake{}, nil)
 			v.SetHealth(rec)
 			v.fetch = func(context.Context) ([]db.SlowQuery, error) { return sqRows, failure() }
 		})
@@ -416,7 +417,7 @@ var _ = Describe("databases, roles and slow queries", func() {
 
 		BeforeEach(func() {
 			r, timers = refreshtest.New(2 * time.Second)
-			v = NewSlowQueriesView(nil, r)
+			v = NewSlowQueriesView(&dbtest.Fake{}, r)
 			fetched = make(chan struct{}, 16)
 			v.fetch = func(context.Context) ([]db.SlowQuery, error) {
 				fetched <- struct{}{}
