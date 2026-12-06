@@ -104,6 +104,9 @@ type App struct {
 	// Clipboard (see copy.go). clip is chosen at startup; tty writes OSC 52
 	// sequences and post runs a function on the event loop, both replaceable
 	// by specs. flash is the status-bar message shown in place of the hints.
+	explainer       views.Explainer // plans statements for the e key (see explain.go)
+	explainDisabled bool            // explain: off
+
 	clip     clipboard.Clipboard
 	clipSel  clipboard.Selection
 	clipMode clipboard.Mode
@@ -130,6 +133,8 @@ type options struct {
 	confirmKills    bool
 	clipMode        clipboard.Mode
 	clip            clipboard.Clipboard
+	explainer       views.Explainer
+	explainOff      bool
 }
 
 // WithClipboardMode picks the clipboard mechanism (the `clipboard:` setting).
@@ -196,6 +201,13 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		now:          time.Now,
 	}
 	a.post = func(f func()) { a.app.QueueUpdateDraw(f) }
+	a.explainDisabled = o.explainOff
+	switch {
+	case o.explainer != nil:
+		a.explainer = o.explainer
+	case database != nil:
+		a.explainer = database
+	}
 	a.clipMode = o.clipMode
 	if a.clipMode == "" {
 		a.clipMode = clipboard.Auto
@@ -493,6 +505,12 @@ func (a *App) setupKeys() {
 			case 'Y':
 				a.copySelected(true)
 				return nil
+			case 'e':
+				// Only where there is a statement to explain; elsewhere the
+				// key belongs to the view (Rules: edit).
+				if a.explainSelected() {
+					return nil
+				}
 			case 'q':
 				a.app.Stop()
 				return nil
@@ -850,6 +868,10 @@ func (a *App) cycleTab(dir int) {
 // Detail pages like "query-detail" map back to "queries", "txn-detail" to "transactions", etc.
 func (a *App) parentView() string {
 	av := a.activeView
+	if (av == explainPage || av == explainConfirmPage) && len(a.viewStack) > 0 {
+		// The explain page belongs to whatever opened it.
+		av = a.viewStack[len(a.viewStack)-1]
+	}
 	if strings.HasPrefix(av, "query-detail") || strings.HasPrefix(av, "violation-query") {
 		return "queries"
 	}
@@ -917,6 +939,9 @@ func (a *App) updateStatus() {
 	hints := []hint{{key: ":", label: "cmd"}, {key: "/", label: "filter"}, {key: "?", label: "help"}, {key: "p", label: pauseLabel}, {key: "r", label: "refresh"}}
 	if a.clipMode != clipboard.Off {
 		hints = append(hints, hint{key: "y", label: "copy"})
+	}
+	if a.explainHint() {
+		hints = append(hints, hint{key: "e", label: "explain"})
 	}
 	switch a.activeView {
 	case "queries":
@@ -1286,6 +1311,10 @@ func helpLines() []string {
 		h + "  Copy" + r,
 		fmt.Sprintf("    %sy%s      %sCopy the SQL (query, statement, transaction) or the row%s", k, r, d, r),
 		fmt.Sprintf("    %sY%s      %sCopy the whole row or page as Key: value lines%s", k, r, d, r),
+		"",
+		h + "  Explain" + r,
+		fmt.Sprintf("    %se%s      %sPlan the statement (EXPLAIN, never ANALYZE): queries,%s", k, r, d, r),
+		fmt.Sprintf("           %stransactions, slow statements and their pages. y copies the plan%s", d, r),
 		"",
 		h + "  Cancel / Terminate" + r,
 		fmt.Sprintf("    %sc%s      %sCancel the selected query (session stays)%s", k, r, d, r),

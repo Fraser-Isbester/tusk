@@ -19,6 +19,7 @@ internal/tui/theme/        Color palette and styles
 internal/tui/views/        Individual view implementations (queries, transactions, etc.)
 internal/tui/refresh/      Shared pause/interval source (Refresher) and the pausable snapshot Display
 internal/health/           Fetch health Tracker (Report/Status) and error Classify; drives the status-bar indicator and view stale marks
+internal/sqlscan/          Lexical SQL scanner: statement boundaries, $n placeholders, clean ends; no deps
 internal/clipboard/        Clipboard interface, OSC 52 encoder, native tools, mode selection; no UI deps
 scripts/                   Load testing and seed data
 ```
@@ -65,6 +66,23 @@ scripts/                   Load testing and seed data
 - `Copy` blocks, so `App.copyText` runs it in a goroutine and reports through `App.post` (`QueueUpdateDraw`). The OSC 52 writer is `App.writeTerminal`: it `QueueUpdate`s the write to `/dev/tty` onto the event loop, the goroutine that tcell draws on, so the sequence never interleaves with a frame. It is deliberately not `tcell.Screen.SetClipboard`, which silently does nothing unless tcell's terminfo entry for `$TERM` is XTermLike (false for `screen`, `linux`, most tmux setups). Never write to stdout or the tty from another goroutine.
 - Every `Clipboard` sanitizes its text (`clipboard.Sanitize`: ESC, BEL, C0/C1 controls, CR, bidi overrides). OSC 52 payloads over `MaxOSC52Base64` are cut on a rune boundary with a visible notice and `Copy` returns `*clipboard.TruncatedError` (the copy happened; show a warning).
 - Status messages go through `App.flashStatus`: they replace the key hints for 4s and the status clock repaints the hints once (`flashExpired`). Specs inject `App.now`, `App.tty`, `App.post` and `WithClipboard(fake)`; run the app on a `tcell.SimulationScreen` and touch widgets only through `QueueUpdate`.
+
+## EXPLAIN (`e`)
+
+`e` is a global key (`App.explainSelected`, `internal/tui/explain.go`): it asks the active list view, or the front detail page, for a `views.ExplainTarget` through `views.Explainable`, and opens the `explain-detail` page (`views.NewExplainView`). Where nothing is `Explainable` it returns the event, so the Rules view's `e` (edit) still works. `Queries`, `Transactions`, `SlowQueries` and `*views.DetailView` (`DetailView.explain`, set by the query, transaction and slow-query detail constructors) implement it. The page fetches in a goroutine and renders through `QueueUpdateDraw`; `Stop` cancels the fetch. `*db.DB` is the default `views.Explainer`; specs use `WithExplainer(fake)`.
+
+The statement is untrusted (it comes from `pg_stat_activity` / `pg_stat_statements`). `db.(*DB).Explain` has six independent layers, documented in the comment at the top of `internal/db/explain.go`; do not remove one because another exists, and do not add a way to pass options through:
+
+1. `db.PlanExplain` refuses empty, hidden, other-database, truncated (`track_activity_query_size`), multi-statement (`sqlscan`) and non-plannable text without a round trip. Placeholders are found by `sqlscan`, never a regex.
+2. `explainPrefix` is a fixed option allowlist by server version (no ANALYZE; `GENERIC_PLAN` from 16).
+3. The extended protocol (`ExecParams`), which rejects several commands at Parse. `Conn.Exec` with no arguments uses the simple protocol: never send the statement through it. The one exception, `GENERIC_PLAN`, is Parsed with `Prepare` first (a bound value, even NULL, turns it into a custom plan).
+4. `BEGIN READ ONLY` and `ROLLBACK` (`beginPlanning` / `rollback`), 5. `SET LOCAL statement_timeout` / `lock_timeout`, 6. a dedicated pool connection.
+
+**Planning is not safe, and this is the invariant to keep:** the server evaluates `IMMUTABLE` functions while planning (also ones reached only through partial-index predicates, defaults, generated columns, constraints, views, RLS), those can call volatile code, and a read-only transaction does not stop `COPY ... TO PROGRAM` or other non-transactional effects. So: (a) never describe EXPLAIN as harmless or say volatile functions cannot run; (b) `db.ExplainEnv.Privileged` (`pg_has_role` for superuser / `pg_execute_server_program` / `pg_write_server_files`, true when it cannot be checked) makes `PlanExplain` refuse with `RefuseNeedsConfirmation` unless `ExplainRequest.ConfirmedRisk`; the UI asks first (`App.guardExplain`: probe through `Explainer.ExplainPrivileged` in a goroutine, then `showExplainConfirm`, default Cancel, asked on every press, never remembered); (c) `Explain` hijacks and closes the connection once planning was attempted (`explainOn` returns `tainted`), never `Release`s it; `explainOn` still ROLLBACKs, and `explain_layers_integration_test.go` checks that on a connection that outlives it; (d) `explain: off` (`config.ResolveExplain`, `tui.WithExplain`) removes the key. Tests must never use `COPY ... TO PROGRAM`; `explain_risk_integration_test.go` pins the behavior with a session advisory lock.
+
+`sqlscan` must agree with the server's lexer about where statements end. A `--` comment ends at `\n` or `\r`. Do not add a "transaction-control word" refusal over the scanned text: `COMMIT`, `END`, `ABORT` appear legitimately as identifiers and in `CASE ... END`. The independent guards are layer 3 (the server's Parse refuses several commands) and layer 4.
+
+Errors are classified with `health.ClassifyPlan` (SQLSTATE only). Specs: `sqlscan_test.go`, `db/explain_test.go` (refusals, options per version), `db/explain_integration_test.go` (the whole stack against a server: injection, DML untouched, lock and statement timeouts, real truncation), `db/explain_layers_integration_test.go` (each layer alone, package `db`; `explainOn` leaves no open transaction), `db/explain_risk_integration_test.go` (what planning runs, who is privileged, the CR bypass), `config/config_explain_test.go`, `tui/app_explain_test.go` (including the confirmation), `views/explain_test.go`. The residual risk is stated in `internal/db/explain.go`, the README and the page footer; keep the three in step.
 
 ## Replication view
 

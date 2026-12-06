@@ -45,6 +45,9 @@ func validateProfiles(cfg *Config) error {
 	if _, err := clipboard.ParseMode(cfg.Clipboard); err != nil {
 		return err
 	}
+	if _, err := ParseExplain(cfg.Explain); err != nil {
+		return err
+	}
 	names := make([]string, 0, len(cfg.Profiles))
 	for name := range cfg.Profiles {
 		names = append(names, name)
@@ -60,6 +63,9 @@ func validateProfiles(cfg *Config) error {
 		if _, err := clipboard.ParseMode(cfg.Profiles[name].Clipboard); err != nil {
 			return fmt.Errorf("profile %q: %w", name, err)
 		}
+		if _, err := ParseExplain(cfg.Profiles[name].Explain); err != nil {
+			return fmt.Errorf("profile %q: %w", name, err)
+		}
 	}
 	return nil
 }
@@ -73,4 +79,27 @@ func ResolveClipboard(cfg *Config, profile string) (clipboard.Mode, error) {
 		raw = cfg.Clipboard
 	}
 	return clipboard.ParseMode(raw)
+}
+
+// ParseExplain reads the explain setting: "" and "on" enable EXPLAIN from the
+// list views, "off" disables it.
+func ParseExplain(s string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "on":
+		return true, nil
+	case "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("invalid explain %q: want on or off", s)
+}
+
+// ResolveExplain reports whether EXPLAIN is enabled: the profile's value, else
+// the top-level one, else on. profile is the raw profile value, which is empty
+// for a connection given on the command line.
+func ResolveExplain(cfg *Config, profile string) (bool, error) {
+	raw := profile
+	if strings.TrimSpace(raw) == "" && cfg != nil {
+		raw = cfg.Explain
+	}
+	return ParseExplain(raw)
 }

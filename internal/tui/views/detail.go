@@ -274,6 +274,8 @@ type DetailView struct {
 	*tview.Flex
 	stop func()
 	copy func(record bool) (CopyPayload, error) // see Copyable; nil when the page has nothing to copy
+	// explain names the page's statement for the e key; nil when it has none.
+	explain func() (ExplainTarget, error)
 }
 
 // Stop ends the page's background refresh, if any.
@@ -356,6 +358,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller snapshot.Feed, history
 	// run on the UI goroutine, as does renderAll.
 	cur := q
 	copyFn := func(record bool) (CopyPayload, error) { return QueryPayload(cur, record) }
+	explainFn := func() (ExplainTarget, error) { return QueryExplainTarget(cur) }
 
 	renderAll := func(q db.Query) {
 		cur = q
@@ -375,7 +378,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller snapshot.Feed, history
 
 	if q.State == "completed" {
 		setupPaneNav(layout, []borderedPrimitive{info, query, activityTable}, app, nil)
-		return &DetailView{Flex: layout, copy: copyFn}
+		return &DetailView{Flex: layout, copy: copyFn, explain: explainFn}
 	}
 
 	pid := q.PID
@@ -443,7 +446,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller snapshot.Feed, history
 		return evt
 	})
 
-	return &DetailView{Flex: layout, stop: stopRefresh, copy: copyFn}
+	return &DetailView{Flex: layout, stop: stopRefresh, copy: copyFn, explain: explainFn}
 }
 
 func renderQueryInfo(tv *tview.TextView, q db.Query, statusMsg string) {
@@ -557,6 +560,7 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller snapshot.F
 	var statusMsg string
 	cur := t
 	copyFn := func(record bool) (CopyPayload, error) { return TransactionPayload(cur, record) }
+	explainFn := func() (ExplainTarget, error) { return TransactionExplainTarget(cur) }
 
 	renderAll := func(t db.Transaction) {
 		cur = t
@@ -651,7 +655,7 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller snapshot.F
 		return evt
 	})
 
-	return &DetailView{Flex: layout, stop: stopRefresh, copy: copyFn}
+	return &DetailView{Flex: layout, stop: stopRefresh, copy: copyFn, explain: explainFn}
 }
 
 func renderTxnInfo(tv *tview.TextView, t db.Transaction, statusMsg string) {
