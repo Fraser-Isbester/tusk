@@ -70,16 +70,27 @@ type world struct {
 	srcs   map[string]*dbtest.Fake
 	mkSess func(name, database string) *session.Session
 
+	// readonly marks profiles whose sessions are readonly (profile and pool,
+	// as Opener.Open builds them).
+	readonly map[string]bool
+
 	openErr   error                // when set, the next open fails with it
 	openBlock chan struct{}        // when set, open waits for this or ctx
 	opened    chan context.Context // receives the ctx of each open
 }
 
-func newWorld() *world {
+func newWorld(opts ...func(*world)) *world {
 	w := &world{ev: &events{}, srcs: map[string]*dbtest.Fake{}, opened: make(chan context.Context, 8), done: make(chan error, 1)}
+	for _, o := range opts {
+		o(w)
+	}
+	started := time.Now().Add(-time.Hour)
 	mkSrc := func(name string, pid int) {
-		f := &dbtest.Fake{Name: name, Databases: []string{"orders", "postgres"}}
-		f.Queries = []db.Query{{ResourceBase: db.ResourceBase{PID: pid, State: "active", App: name}, QueryText: "select " + name}}
+		f := &dbtest.Fake{Name: name, Databases: []string{"orders", "postgres"}, ReadOnlySource: w.readonly[name]}
+		f.Queries = []db.Query{{
+			ResourceBase: db.ResourceBase{PID: pid, State: "active", App: name, User: "app", BackendType: "client backend", BackendStart: started},
+			QueryStart:   started.Add(time.Minute), QueryText: "select " + name,
+		}}
 		w.srcs[name] = f
 	}
 	mkSrc("alpha", 101)
@@ -88,10 +99,13 @@ func newWorld() *world {
 		src := w.srcs[name]
 		built, err := rules.BuildRules([]rules.RuleConfig{{Name: "r-" + name, Resource: "query", When: "true", Action: "log", DryRun: true}}, true)
 		Expect(err).NotTo(HaveOccurred())
+		noConfirm := false
 		return session.New(session.Parts{
 			Name: name, ConnUser: "u-" + name, Database: database, Source: src,
-			Profile: config.Profile{Database: database},
-			Rules:   built, Refresh: config.MinRefreshInterval,
+			Profile: config.Profile{Database: database, Readonly: w.readonly[name], ConfirmKills: &noConfirm},
+			// No protect: limits that need role data the fakes do not have.
+			Safety: &rules.Safety{},
+			Rules:  built, Refresh: config.MinRefreshInterval,
 			CloseDB:     func() { w.ev.add("close-db:" + name + "/" + database) },
 			CloseTunnel: func() error { w.ev.add("close-tunnel:" + name + "/" + database); return nil },
 		})
@@ -352,5 +366,47 @@ var _ = Describe("switching: goroutines", func() {
 		Eventually(gleak.Goroutines, 5*time.Second).ShouldNot(gleak.HaveLeaked(ids,
 			gleak.IgnoringTopFunction("github.com/gdamore/tcell/v2.(*simscreen).SetSize"),
 		))
+	})
+})
+
+// Cancel and terminate belong to the session: after a switch, t on the list
+// signals the new server under the new profile's readonly setting, never the
+// old one's.
+var _ = Describe("killing after a switch", func() {
+	pressT := func(w *world) {
+		w.onUI(func() {
+			tbl := w.a.viewMap["queries"].Table()
+			tbl.Select(1, 0)
+			tbl.GetInputCapture()(tcell.NewEventKey(tcell.KeyRune, 't', tcell.ModNone))
+		})
+	}
+
+	It("refuses on a readonly profile switched to from a writable one", func() {
+		w := newWorld(func(w *world) { w.readonly = map[string]bool{"beta": true} })
+		DeferCleanup(w.stop)
+		Eventually(w.queryPIDs).Should(ContainElement(101))
+
+		w.run("profile beta")
+		Eventually(w.queryPIDs).Should(ConsistOf(202))
+		Expect(w.ui(func() any { return w.a.readonly })).To(BeTrue())
+
+		pressT(w)
+		Consistently(func() []int { return append(w.srcs["alpha"].EndedBackends(), w.srcs["beta"].EndedBackends()...) }).
+			WithTimeout(500 * time.Millisecond).Should(BeEmpty())
+	})
+
+	It("signals the new server, not the old one, on a writable profile switched to from a readonly one", func() {
+		w := newWorld(func(w *world) { w.readonly = map[string]bool{"alpha": true} })
+		DeferCleanup(w.stop)
+		Eventually(w.queryPIDs).Should(ContainElement(101))
+		Expect(w.ui(func() any { return w.a.readonly })).To(BeTrue())
+
+		w.run("profile beta")
+		Eventually(w.queryPIDs).Should(ConsistOf(202))
+		Expect(w.ui(func() any { return w.a.readonly })).To(BeFalse())
+
+		pressT(w)
+		Eventually(w.srcs["beta"].EndedBackends).Should(Equal([]int{202}))
+		Expect(w.srcs["alpha"].EndedBackends()).To(BeEmpty())
 	})
 })

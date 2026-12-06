@@ -319,7 +319,7 @@ func (a *App) Flash(msg string) { a.flashStatus(msg, flashWarn) }
 
 // Post runs f on the UI goroutine (views.KillHost). Call it from another
 // goroutine only: it queues, and queueing from the UI goroutine can deadlock.
-func (a *App) Post(f func()) { a.app.QueueUpdateDraw(f) }
+func (a *App) Post(f func()) { a.ui.QueueUpdateDraw(f) }
 
 func (a *App) buildLayout() {
 	a.header = tview.NewTextView().
@@ -478,7 +478,7 @@ func (a *App) setupKeys() {
 		// something else everywhere below. Only Ctrl-C still quits.
 		if a.modalOpen {
 			if evt.Key() == tcell.KeyCtrlC {
-				a.app.Stop()
+				a.requestQuit()
 				return nil
 			}
 			return evt
