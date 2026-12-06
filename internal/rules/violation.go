@@ -19,6 +19,14 @@ const (
 	EventCooldown EventKind = "cooldown set"
 	EventClosed   EventKind = "violation closed"
 	EventError    EventKind = "error"
+	// EventSkipped records an action that was not sent because the ActionGate
+	// refused it. It is emitted to the EventSink like any other event.
+	EventSkipped EventKind = "action skipped"
+	// EventIntent is the event an ActionGate is asked to authorize. It is
+	// handed to the gate only; the store never appends it to a violation's
+	// log or emits it to the EventSink, so a gate that records it (the audit
+	// sink does) is its only writer.
+	EventIntent EventKind = "action intent"
 )
 
 // ViolationEvent is a timestamped entry in a violation's audit log.
@@ -261,6 +269,54 @@ func (s *ViolationStore) AppendEvents(id uint64, events ...ViolationEvent) bool 
 	s.mu.Unlock()
 	s.emitAll(sink, pending)
 	return found
+}
+
+// get returns a sink-style copy (no Events) of the violation with the given id.
+func (s *ViolationStore) get(id uint64) (Violation, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		if s.violations[i].id == id {
+			return forSink(s.violations[i]), true
+		}
+	}
+	return Violation{}, false
+}
+
+// newIntent stamps an EventIntent with the next sequence number without
+// appending it anywhere, so the intent orders before the action's events.
+func (s *ViolationStore) newIntent(manual bool, msg string) ViolationEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stamp(ViolationEvent{Time: time.Now(), Kind: EventIntent, Manual: manual, Message: msg})
+}
+
+// releaseCooldown forgets that the action of rule+pid last fired, undoing the
+// cooldown consumed by RecordOrUpdate for an action that was never sent. It
+// is exact: RecordOrUpdate only reports "act" when no cooldown was running.
+func (s *ViolationStore) releaseCooldown(ruleName string, pid int) {
+	s.mu.Lock()
+	delete(s.lastAction, violationKey{RuleName: ruleName, PID: pid})
+	s.mu.Unlock()
+}
+
+// appendSkipped appends a skipped event unless the violation's latest event is
+// already a skipped one, so a gate that stays closed adds one event per streak
+// rather than one per tick. A concurrent manual trigger can at worst add a
+// duplicate.
+func (s *ViolationStore) appendSkipped(id uint64, e ViolationEvent) {
+	s.mu.Lock()
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		if s.violations[i].id == id {
+			if n := len(s.violations[i].Events); n > 0 && s.violations[i].Events[n-1].Kind == EventSkipped {
+				s.mu.Unlock()
+				return
+			}
+			break
+		}
+	}
+	s.mu.Unlock()
+	s.AppendEvents(id, e)
 }
 
 // latestID returns the id of the newest violation for rule+PID, active or not.
