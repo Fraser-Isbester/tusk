@@ -7,7 +7,8 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/fraser-isbester/tusk/internal/audit"
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/connect"
 	"github.com/fraser-isbester/tusk/internal/db"
@@ -25,6 +27,7 @@ import (
 func main() {
 	var profileFlag, configFlag string
 	var intervalFlag time.Duration
+	var auditFlag, logFormatFlag string
 
 	rootCmd := &cobra.Command{
 		Use:     "tuskd",
@@ -34,6 +37,9 @@ func main() {
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if intervalFlag <= 0 {
 				return fmt.Errorf("interval must be positive, got %s", intervalFlag)
+			}
+			if err := setupLogger(os.Stderr, logFormatFlag); err != nil {
+				return err
 			}
 
 			config.SetPath(configFlag)
@@ -77,7 +83,18 @@ func main() {
 
 			engine := rules.NewEngine(compiled, database, 5*time.Minute, 1000)
 
-			log.Printf("tuskd %s: profile=%s rules=%d interval=%s", version.String(), profileName, engine.RuleCount(), intervalFlag)
+			auditOut, closeAudit, err := openAudit(auditFlag, os.Stdout)
+			if err != nil {
+				return fmt.Errorf("opening audit log: %w", err)
+			}
+			defer func() {
+				if err := closeAudit(); err != nil {
+					slog.Error("closing audit log", "err", err)
+				}
+			}()
+			engine.SetEventSink(logSink{next: audit.NewJSONSink(auditOut)})
+
+			slog.Info("tuskd started", "version", version.String(), "profile", profileName, "rules", engine.RuleCount(), "interval", intervalFlag.String())
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
@@ -90,9 +107,56 @@ func main() {
 	rootCmd.Flags().StringVarP(&profileFlag, "profile", "P", "", "connection profile name from config file")
 	rootCmd.Flags().DurationVarP(&intervalFlag, "interval", "i", 2*time.Second, "polling interval")
 
+	rootCmd.Flags().StringVar(&auditFlag, "audit-file", "-", "append JSON-lines audit events to this file (created 0600); '-' writes to stdout")
+	rootCmd.Flags().StringVar(&logFormatFlag, "log-format", "text", "operational log format on stderr: text or json")
+
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
 	}
+}
+
+// setupLogger installs the default slog logger writing to w.
+func setupLogger(w io.Writer, format string) error {
+	var h slog.Handler
+	switch format {
+	case "text":
+		h = slog.NewTextHandler(w, nil)
+	case "json":
+		h = slog.NewJSONHandler(w, nil)
+	default:
+		return fmt.Errorf("invalid --log-format %q: want text or json", format)
+	}
+	slog.SetDefault(slog.New(h))
+	return nil
+}
+
+// logSink forwards to the audit sink and mirrors enforcement activity to the
+// operational log, so it stays visible in journald when --audit-file is set.
+type logSink struct{ next rules.EventSink }
+
+func (l logSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
+	l.next.ViolationEvent(v, e)
+	attrs := []any{"rule", v.RuleName, "pid", v.PID, "action", v.ActionName, "manual", e.Manual, "message", e.Message}
+	switch e.Kind {
+	case rules.EventError:
+		slog.Warn("action failed", attrs...)
+	case rules.EventSent:
+		slog.Info("action executed", attrs...)
+	}
+}
+
+// openAudit returns the audit destination and a function that flushes and
+// closes it. "-" selects stdout, which is never closed.
+func openAudit(path string, stdout io.Writer) (io.Writer, func() error, error) {
+	if path == "-" {
+		// Hide any Sync method: fsync on a pipe or tty fails and means nothing.
+		return struct{ io.Writer }{stdout}, func() error { return nil }, nil
+	}
+	f, err := audit.OpenFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, f.Close, nil
 }
 
 // snapshotter fetches the live database state that the engine evaluates against.
@@ -115,7 +179,7 @@ func runDaemon(ctx context.Context, engine *rules.Engine, source snapshotter, in
 	for {
 		select {
 		case <-ctx.Done():
-			log.Println("tuskd: shutting down")
+			slog.Info("tuskd shutting down")
 			return nil
 		case <-ticker.C:
 			evaluate(ctx, engine, source)
@@ -129,15 +193,15 @@ func runDaemon(ctx context.Context, engine *rules.Engine, source snapshotter, in
 func evaluate(ctx context.Context, engine *rules.Engine, source snapshotter) {
 	queries, err := source.GetActiveQueries(ctx)
 	if err != nil {
-		log.Printf("tuskd: fetch queries: %v", err)
+		slog.Error("fetch queries", "err", err)
 	}
 	txns, err := source.GetTransactions(ctx)
 	if err != nil {
-		log.Printf("tuskd: fetch transactions: %v", err)
+		slog.Error("fetch transactions", "err", err)
 	}
 	locks, err := source.GetLocks(ctx)
 	if err != nil {
-		log.Printf("tuskd: fetch locks: %v", err)
+		slog.Error("fetch locks", "err", err)
 	}
 
 	engine.Evaluate(ctx, rules.Snapshot{
