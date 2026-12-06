@@ -22,6 +22,7 @@ A k9s-style terminal UI for real-time PostgreSQL monitoring and management. This
 - **Tab navigation** — Arrow keys cycle views, Tab cycles panes within detail views
 - **Column sorting** — Shift+letter toggles sort on any column
 - **Filtering** — `/` to filter any view, persists visually until cleared with Esc
+- **EXPLAIN from the list** — `e` on a query, transaction or slow statement shows its plan (plain `EXPLAIN`, never `ANALYZE`), with the statement above it, planned in a read-only transaction that is rolled back; read the [risk](#the-risk-that-remains-explain-can-run-code) first
 - **Copy to clipboard** — `y` copies the full SQL of a query, statement or transaction (the selected row elsewhere), `Y` the whole row or page as `Key: value` lines; works over SSH and tmux via OSC 52 (see [Copying](#copying-to-the-clipboard))
 
 ## Install
@@ -580,6 +581,7 @@ profiles:
 |-------|-------------|
 | `refresh_interval` | How often activity views, the header and the rules engine poll. Go duration, default `2s`, minimum `500ms` (tusk refuses to start with a lower value and names the profile). Slower views (tables and indexes every 30s, slow statements and roles every 10s, databases and replication every 5s, maintenance every 10s) keep their own cadence but never poll faster than this. Overridden by `--refresh`. |
 | `color` | A color name (`red`, `darkorange`, ...) or `#RRGGBB`. Draws the profile name in the header and the status-bar view pill in that color, so a production profile is visually distinct. An invalid value is reported once at startup and the default colors are used. |
+| `explain` | Profile-level or top level (a profile overrides the top level): `on` (default) or `off`. `off` removes `e`'s EXPLAIN and its hint. See [EXPLAIN](#explain). An unknown value is refused at startup and names the profile. |
 | `clipboard` | Profile-level or top level (a profile overrides the top level): `auto` (default), `osc52`, `native` or `off`. See [Copying](#copying-to-the-clipboard). An unknown value is refused at startup and names the profile. |
 
 ### Rule fields
@@ -1052,11 +1054,121 @@ modify anything; there are no destructive actions in these three views.
 | `y` / `n` / `Esc` | In the confirmation: yes / no / dismiss. `Enter` presses the focused button (No by default) |
 | `y` | Copy the full SQL (query, statement, transaction, in a list or its detail), else the selected row |
 | `Y` | Copy the whole row or page as `Key: value` lines, DSN-shaped passwords masked |
+| `e` | Explain the statement (queries, transactions, slow statements and their detail pages) |
+| `y` on the explain page | Copy the plan; `Y` copies statement, plan and the role / search_path it was planned under |
 | `n` | New rule (in rules view) |
-| `e` | Edit selected rule (in rules view) |
+| `e` | Edit selected rule (in rules view; elsewhere `e` explains, see above) |
 | `d` | Delete selected rule (in rules view) |
 | `Space` | Toggle rule enabled/disabled (in rules view) |
 | `q` | Quit |
+
+### EXPLAIN
+
+`e` on a query, a transaction, a slow statement, or any of their detail pages
+opens a page with the statement above and its plan below (scrollable; `Tab`
+moves between the panes, `y` copies the plan, `Esc` goes back). A transaction
+explains its current (or, if idle, last) statement.
+
+This is **plain `EXPLAIN` only, never `EXPLAIN ANALYZE`**: the statement is
+planned, not run, so there are no actual times or row counts. The option list is
+a fixed allowlist (`SETTINGS`, `FORMAT TEXT`, and `GENERIC_PLAN` where needed);
+nothing from the statement can add to it.
+
+The statement text comes from the monitored database, so it is treated as
+untrusted. Handing it to `EXPLAIN` must never run it, and no single check is
+trusted to guarantee that. Each of these layers stops execution on its own:
+
+1. **Refusal before any round trip.** Text that is empty, hidden by the server
+   (`<insufficient privilege>`), cut off, made of more than one statement, or not
+   a statement `EXPLAIN` accepts is refused with an explanation. "Cut off" means
+   exactly `track_activity_query_size` minus one bytes long (what
+   `pg_stat_activity` keeps), or text that ends inside a string, quote, comment
+   or parenthesis. "More than one statement" is decided by a lexical scanner
+   that understands strings, `E''` escapes, quoted identifiers, dollar quotes and
+   nested comments (and `standard_conforming_strings`), not a regular expression.
+   `SELECT 1; CREATE TABLE x()` is refused whole, not trimmed to its first half.
+2. **A fixed option list**, chosen by server version, so `ANALYZE` cannot be
+   spelled.
+3. **The extended protocol.** The text goes out as a single Parse message, and
+   the server rejects more than one command in it. (For `$n` placeholders the
+   same text is Parsed that way first, then run with the simple protocol, the
+   only one that leaves `$n` unbound.)
+4. **`BEGIN READ ONLY` ... `ROLLBACK`.** If a second statement reached the server
+   anyway, a write fails with `25006`.
+5. **`SET LOCAL statement_timeout` (5s) and `lock_timeout` (2s)**, so planning
+   behind another session's lock gives up with an error instead of holding a
+   connection.
+6. **A connection of its own, destroyed afterwards.** Once planning has been
+   attempted, success or failure, the connection is closed and never goes back
+   to the pool: `ROLLBACK` ends the transaction but not session state (advisory
+   locks, `set_config`, temporary objects), and code that ran while planning may
+   have left some.
+
+Layers 1 to 5 stop the statement you see from running. They do **not** make
+planning safe: see the next two sections.
+
+Parameter placeholders (`$1`, as in `:slow`, which shows normalized text) are
+found with the same scanner, so `'$1'` in a string or comment does not count. On
+**PostgreSQL 16 and newer** they are planned with `EXPLAIN (GENERIC_PLAN)`, which
+shows the generic plan with the parameters unbound. On 14 and 15 the page says
+"needs Postgres 16+ for parameterized statements"; there is nothing honest to
+show without the values.
+
+Other refusals and warnings:
+
+- **Another database.** A statement that ran in a different database than tusk is
+  connected to is refused (the tables are not there); reconnect to that database.
+- **Role and `search_path`.** The plan is made with tusk's role and `search_path`,
+  which may differ from the session that ran the statement, so names can
+  resolve differently, or fail with "not found" or "permission denied". The
+  footer shows which role and `search_path` the plan used.
+- **Errors** are classified by SQLSTATE (never by message text) and shown in the
+  plan pane, with the code. The server's own message is not shown: it can quote
+  the statement or object names.
+
+**Read-only profiles still allow `e`.** `readonly: true` limits rule actions; it
+does not stop reads, and `EXPLAIN` here cannot write to tables. It is not safe
+for the reason below, which `readonly` does not change.
+
+#### The risk that remains: EXPLAIN can run code
+
+`EXPLAIN` without `ANALYZE` does not run the statement, but it **plans** it, and
+**planning evaluates functions, including ones that are not in the statement
+text.** The planner folds calls to `IMMUTABLE` functions with constant
+arguments (and, for estimates, `STABLE` ones), and it does so for expressions it
+reads from the catalog: partial-index predicates, column defaults, generated
+columns, check constraints, view and row-level-security expressions. Explaining
+an innocent `SELECT * FROM orders WHERE id = 1` can therefore run a function
+somebody attached to `orders`. Such a function can be declared `IMMUTABLE` and
+call anything, including `VOLATILE` code.
+
+A read-only transaction does not stop that code from doing what is not
+transactional: `COPY ... TO PROGRAM`, advisory locks, `set_config`, calls out of
+the database. **So `EXPLAIN` can run arbitrary code with tusk's privileges**: as
+the database server's operating system user when tusk's role is a superuser or
+can execute server programs. Tusk cannot tell a harmless function from a hostile
+one. Planning also takes locks on the tables involved (hence the lock timeout).
+
+What tusk does about it:
+
+- **A privileged role must confirm, every time.** Before planning, tusk checks
+  (`pg_has_role`) whether its role is a superuser or a member of
+  `pg_execute_server_program` or `pg_write_server_files`. If it is, or if the
+  check fails, `e` first shows a confirmation that states the risk; the default
+  button is Cancel, and nothing is planned unless you choose Explain. Each press
+  asks again; nothing is remembered. (The database layer refuses to plan for a
+  privileged role without that confirmation, so a new caller cannot skip it.)
+  A role that is neither keeps the one-key flow, and the footer still states
+  the risk.
+- **The connection is destroyed afterwards** (layer 6), so effects that outlive
+  the transaction do not reach other users of tusk's pool. This limits the
+  damage of leftover state; it does not undo what the code did.
+- **You can turn it off.** `explain: off` (top level, or per profile; a profile
+  overrides the top level; default `on`) removes the key and its hint. Use it
+  for a profile that connects as a superuser to a database whose schema you do
+  not control.
+
+The footer of every plan says the same.
 
 ### Copying to the clipboard
 
