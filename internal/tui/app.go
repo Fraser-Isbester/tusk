@@ -16,12 +16,13 @@ import (
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/snapshot"
+	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 	"github.com/fraser-isbester/tusk/internal/tui/views"
 )
 
-// pollInterval is how often activity snapshots and server info are fetched.
-const pollInterval = 2 * time.Second
+// helpPage is the page name of the help screen.
+const helpPage = "help-detail"
 
 // View is the interface all resource views implement.
 type View interface {
@@ -39,7 +40,12 @@ type App struct {
 	profile  string
 	color    string
 	readonly bool
-	config   *config.Config
+
+	// profileColor is the parsed profile color, ColorDefault when unset or
+	// invalid. colorWarning holds the one-time notice for an invalid value.
+	profileColor tcell.Color
+	colorWarning string
+	config       *config.Config
 
 	layout    *tview.Flex
 	header    *tview.TextView
@@ -57,6 +63,8 @@ type App struct {
 	activeView   string
 	queryHistory *db.QueryHistory
 	poller       *snapshot.Poller
+	refresher    *refresh.Refresher
+	display      *refresh.Display
 	viewStack    []string
 	registry     *CommandRegistry
 
@@ -103,19 +111,42 @@ type App struct {
 	filterText   string
 }
 
-// Option configures an App.
-type Option func(*App)
+// Option customizes an App.
+type Option func(*options)
+
+type options struct {
+	refreshInterval time.Duration
+	safety          rules.Safety
+	confirmKills    bool
+}
 
 // WithSafety sets the protect: limits that cancel and terminate must pass. It
 // should be the profile's, the same the engine runs with. The default is
 // rules.DefaultSafety.
-func WithSafety(s rules.Safety) Option { return func(a *App) { a.safety = s } }
+func WithSafety(s rules.Safety) Option { return func(o *options) { o.safety = s } }
 
 // WithConfirmKills sets whether cancel and terminate ask first. The default is
 // true; false is the profile's confirm_kills: false.
-func WithConfirmKills(confirm bool) Option { return func(a *App) { a.confirmKills = confirm } }
+func WithConfirmKills(confirm bool) Option { return func(o *options) { o.confirmKills = confirm } }
+
+// WithRefreshInterval sets how often the snapshot poller, the fast views and
+// the header refresh. Slow views keep their own, longer cadence. Non-positive
+// values are ignored, leaving the 2s default.
+func WithRefreshInterval(d time.Duration) Option {
+	return func(o *options) {
+		if d > 0 {
+			o.refreshInterval = d
+		}
+	}
+}
 
 func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, connUser string, readonly bool, engine *rules.Engine, opts ...Option) *App {
+	o := options{refreshInterval: config.DefaultRefreshInterval, safety: rules.DefaultSafety(), confirmKills: true}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	refresher := refresh.New(o.refreshInterval)
+	poller := snapshot.NewPoller(database, o.refreshInterval)
 	a := &App{
 		app:          tview.NewApplication(),
 		db:           database,
@@ -130,12 +161,17 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		detailStops:  make(map[string]func()),
 		registry:     NewCommandRegistry(),
 		queryHistory: db.NewQueryHistory(50),
-		poller:       snapshot.NewPoller(database, pollInterval),
-		safety:       rules.DefaultSafety(),
-		confirmKills: true,
+		poller:       poller,
+		refresher:    refresher,
+		display:      refresh.NewDisplay(poller, refresher),
+		safety:       o.safety,
+		confirmKills: o.confirmKills,
 	}
-	for _, o := range opts {
-		o(a)
+
+	if c, err := theme.ParseColor(profileColor); err != nil {
+		a.colorWarning = fmt.Sprintf("Profile %q: %s.\nThe default colors are used instead.", profileName, err)
+	} else {
+		a.profileColor = c
 	}
 	a.setupKiller()
 
@@ -244,7 +280,7 @@ func (a *App) buildLayout() {
 }
 
 func (a *App) registerViews() {
-	qv := views.NewQueriesView(a.db, a.poller)
+	qv := views.NewQueriesView(a.db, a.display)
 	qv.SetNotify(a.flashStatus)
 	qv.SetKiller(a.killer)
 	if a.engine != nil {
@@ -252,7 +288,7 @@ func (a *App) registerViews() {
 	}
 	a.viewMap["queries"] = qv
 
-	tv := views.NewTransactionsView(a.db, a.poller)
+	tv := views.NewTransactionsView(a.db, a.display)
 	tv.SetNotify(a.flashStatus)
 	tv.SetKiller(a.killer)
 	tv.SetQueryHistory(a.queryHistory)
@@ -261,15 +297,15 @@ func (a *App) registerViews() {
 	}
 	a.viewMap["transactions"] = tv
 
-	a.viewMap["sessions"] = views.NewConnectionsView(a.db)
-	a.viewMap["tables"] = views.NewTablesView(a.db)
-	lv := views.NewLocksView(a.db, a.poller)
+	a.viewMap["sessions"] = views.NewConnectionsView(a.db, a.refresher)
+	a.viewMap["tables"] = views.NewTablesView(a.db, a.refresher)
+	lv := views.NewLocksView(a.db, a.display)
 	lv.SetNotify(a.flashStatus)
 	lv.SetKiller(a.killer)
 	a.viewMap["locks"] = lv
-	a.viewMap["indexes"] = views.NewIndexesView(a.db)
-	a.viewMap["rules"] = views.NewRulesView(a.engine)
-	a.viewMap["violations"] = views.NewViolationsView(a.engine)
+	a.viewMap["indexes"] = views.NewIndexesView(a.db, a.refresher)
+	a.viewMap["rules"] = views.NewRulesView(a.engine, a.refresher)
+	a.viewMap["violations"] = views.NewViolationsView(a.engine, a.refresher)
 
 	for name, v := range a.viewMap {
 		a.pages.AddPage(name, v.Table(), true, false)
@@ -340,6 +376,11 @@ func (a *App) setupKeys() {
 		if a.promptActive {
 			return evt
 		}
+		// Typing into a form field must not trigger global keys, but Esc still
+		// closes the page the field is on.
+		if a.textInputFocused() && evt.Key() != tcell.KeyEscape {
+			return evt
+		}
 
 		switch evt.Key() {
 		case tcell.KeyEscape:
@@ -363,8 +404,14 @@ func (a *App) setupKeys() {
 			case '/':
 				a.showFilter()
 				return nil
-			case 'h':
-				a.showHelp()
+			case '?', 'h':
+				a.toggleHelp()
+				return nil
+			case 'p':
+				a.togglePause()
+				return nil
+			case 'r':
+				a.refresher.Refresh()
 				return nil
 			case 'q':
 				a.app.Stop()
@@ -382,6 +429,46 @@ func (a *App) setupKeys() {
 		}
 		return evt
 	})
+}
+
+// textInputFocused reports whether the focused widget takes typed text, so
+// global single-letter keys must type instead of acting.
+func (a *App) textInputFocused() bool {
+	switch a.app.GetFocus().(type) {
+	case *tview.InputField, *tview.TextArea, *tview.DropDown:
+		return true
+	}
+	return false
+}
+
+// togglePause pauses or resumes every periodic refresh on screen. Rules
+// evaluation is deliberately unaffected; see refresh.Display.
+func (a *App) togglePause() {
+	a.refresher.Toggle()
+	a.updateStatus()
+	a.updateHeader()
+}
+
+// pauseBadge is the PAUSED indicator with data age, or "" when running.
+func (a *App) pauseBadge() string {
+	age, paused := a.refresher.Staleness()
+	if !paused {
+		return ""
+	}
+	return fmt.Sprintf("[#000000:#FF5F5F:b] PAUSED %s [-:-:-]", formatAge(age))
+}
+
+// formatAge renders a staleness duration compactly: 12s, 3m05s, 1h02m.
+func formatAge(d time.Duration) string {
+	d = d.Round(time.Second)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+	default:
+		return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+	}
 }
 
 func (a *App) showPrompt(mode string) {
@@ -537,14 +624,14 @@ func (a *App) updateHeader() {
 	}
 
 	infoLines := []string{
-		"",
+		a.headerBadges(),
 		fmt.Sprintf(" %sTusk[-]      %s%s[-]", c, v, a.serverVersion),
-		fmt.Sprintf(" %sProfile:[-] %s%s[-]%s", l, v, a.profile, readonlyBadge(a.readonly)),
+		fmt.Sprintf(" %sProfile:[-] %s%s", l, a.profileLabel(), readonlyBadge(a.readonly)),
 		fmt.Sprintf(" %sUser:[-]    %s%s[-]", l, v, a.connUser),
 		fmt.Sprintf(" %sUptime:[-]  %s%s[-]", l, v, uptimeStr),
 		fmt.Sprintf(" %sConns:[-]   %s (max: %d)", l, connParts, a.connMax),
 		fmt.Sprintf(" %sCache:[-]   %s   %sTPS:[-] %s%s[-]", l, cacheStr, l, v, tpsStr),
-		"",
+		fmt.Sprintf(" %sRefresh:[-] %s%s[-]", l, v, a.refresher.Interval()),
 		"",
 	}
 
@@ -582,6 +669,31 @@ func readonlyBadge(readonly bool) string {
 		return ""
 	}
 	return " [#000000:#FFD700:b] READONLY [-:-:-]"
+}
+
+// profileLabel is the profile name, shown as a chip in the profile's color
+// when it has one so a production profile stands out.
+func (a *App) profileLabel() string {
+	if a.profileColor == tcell.ColorDefault {
+		return fmt.Sprintf("[white]%s[-]", a.profile)
+	}
+	return fmt.Sprintf("[%s:%s:b] %s [-:-:-]", theme.ContrastFg(a.profileColor), theme.Hex(a.profileColor), a.profile)
+}
+
+// takeColorWarning returns the invalid-color notice once, then "".
+func (a *App) takeColorWarning() string {
+	w := a.colorWarning
+	a.colorWarning = ""
+	return w
+}
+
+// headerBadges is the top header row. Status badges (PAUSED today) live here
+// and in the status bar so they cannot be missed.
+func (a *App) headerBadges() string {
+	if b := a.pauseBadge(); b != "" {
+		return " " + b
+	}
+	return ""
 }
 
 func (a *App) cycleTab(dir int) {
@@ -666,7 +778,11 @@ func (a *App) updateStatus() {
 		key, label string
 		disabled   bool
 	}
-	hints := []hint{{key: ":", label: "cmd"}, {key: "/", label: "filter"}, {key: "h", label: "help"}, {key: "p", label: "pause"}}
+	pauseLabel := "pause"
+	if a.refresher.Paused() {
+		pauseLabel = "resume"
+	}
+	hints := []hint{{key: ":", label: "cmd"}, {key: "/", label: "filter"}, {key: "?", label: "help"}, {key: "p", label: pauseLabel}, {key: "r", label: "refresh"}}
 	switch a.activeView {
 	case "queries":
 		hints = append(hints, hint{"c", "cancel", a.readonly}, hint{"t", "terminate", a.readonly})
@@ -691,8 +807,17 @@ func (a *App) updateStatus() {
 		parts = append(parts, fmt.Sprintf("[#00D7FF]<%s>[-][#808080]%s[-]", h.key, h.label))
 	}
 
-	pill := fmt.Sprintf("[#000000:#00D7FF:b] %s [-:-:-]", a.activeView)
-	a.statusText = fmt.Sprintf(" %s          %s", pill, strings.Join(parts, " "))
+	pillBg, pillFg := "#00D7FF", "#000000"
+	if a.profileColor != tcell.ColorDefault {
+		pillBg, pillFg = theme.Hex(a.profileColor), theme.ContrastFg(a.profileColor)
+	}
+	pill := fmt.Sprintf("[%s:%s:b] %s [-:-:-]", pillFg, pillBg, a.activeView)
+	// Badges follow the pill; leave this slot free for further indicators.
+	badges := ""
+	if b := a.pauseBadge(); b != "" {
+		badges = " " + b
+	}
+	a.statusText = fmt.Sprintf(" %s%s          %s", pill, badges, strings.Join(parts, " "))
 	if a.flash == "" {
 		a.status.SetText(a.statusText)
 	}
@@ -715,11 +840,11 @@ func (a *App) flashStatus(msg string) {
 	})
 }
 
-// startServerInfoPoller refreshes the header and tab bar on its own ticker;
-// server stats are not part of the activity snapshot.
+// startServerInfoPoller refreshes the header and tab bar on the shared
+// refresher; server stats are not part of the activity snapshot.
 func (a *App) startServerInfoPoller(ctx context.Context) {
+	ticker := a.refresher.NewTicker(0)
 	go func() {
-		ticker := time.NewTicker(pollInterval)
 		defer ticker.Stop()
 		for {
 			a.fetchServerInfo()
@@ -850,7 +975,7 @@ func (a *App) wireNavigation() {
 	if qv, ok := a.viewMap["queries"].(*views.Queries); ok {
 		qv.Table().SetSelectedFunc(func(row, col int) {
 			if q, ok := qv.SelectedQuery(); ok {
-				detail := views.NewQueryDetailView(q, a.db, a.poller, nil, a.app, a.engine, a.killer, a.showDetail)
+				detail := views.NewQueryDetailView(q, a.db, a.display, nil, a.app, a.engine, a.killer, a.showDetail)
 				a.showDetail("query-detail", detail)
 			}
 		})
@@ -870,7 +995,7 @@ func (a *App) wireNavigation() {
 	if tv, ok := a.viewMap["transactions"].(*views.Transactions); ok {
 		tv.Table().SetSelectedFunc(func(row, col int) {
 			if t, ok := tv.SelectedTransaction(); ok {
-				detail := views.NewTransactionDetailView(t, a.db, a.poller, a.queryHistory, a.app, a.engine, a.killer, a.showDetail)
+				detail := views.NewTransactionDetailView(t, a.db, a.display, a.queryHistory, a.app, a.engine, a.killer, a.showDetail)
 				a.showDetail("txn-detail", detail)
 			}
 		})
@@ -938,16 +1063,8 @@ func (a *App) wireNavigation() {
 	}
 }
 
-func (a *App) showHelp() {
-	help := tview.NewTextView().
-		SetDynamicColors(true).
-		SetTextAlign(tview.AlignLeft)
-	help.SetBackgroundColor(tcell.ColorDefault)
-	help.SetBorder(true).
-		SetBorderColor(theme.ColorBorder).
-		SetTitle(" Help ").
-		SetTitleColor(theme.ColorLogo)
-
+// helpLines is the help screen content, one entry per row.
+func helpLines() []string {
 	k := "[#00D7FF]"
 	d := "[#D0D0D0]"
 	h := "[#D78700]"
@@ -967,7 +1084,12 @@ func (a *App) showHelp() {
 		h + "  Commands" + r,
 		fmt.Sprintf("    %s:%s      %sCommand prompt (type a view name)%s", k, r, d, r),
 		fmt.Sprintf("    %s/%s      %sFilter rows%s", k, r, d, r),
+		fmt.Sprintf("    %s?%s      %sThis help (h also works)%s", k, r, d, r),
 		fmt.Sprintf("    %sq%s      %sQuit%s", k, r, d, r),
+		"",
+		h + "  Refresh" + r,
+		fmt.Sprintf("    %sp%s      %sPause / resume the display (rules keep running)%s", k, r, d, r),
+		fmt.Sprintf("    %sr%s      %sRefresh once, even while paused%s", k, r, d, r),
 		"",
 		h + "  Cancel / Terminate" + r,
 		fmt.Sprintf("    %sc%s      %sCancel the selected query (session stays)%s", k, r, d, r),
@@ -988,9 +1110,32 @@ func (a *App) showHelp() {
 		h + "  Sorting (in table views)" + r,
 		fmt.Sprintf("    %sShift+Column Key%s  %sSort by column (see column headers)%s", k, r, d, r),
 		"",
-		fmt.Sprintf("    %sPress Esc or h to close%s", "[#808080]", r),
+		fmt.Sprintf("    %sPress Esc, ? or h to close%s", "[#808080]", r),
 		"",
 	}
+	return lines
+}
+
+// toggleHelp opens the help page, or closes it if it is already showing.
+func (a *App) toggleHelp() {
+	if a.activeView == helpPage {
+		a.popDetail(helpPage)
+		return
+	}
+	a.showHelp()
+}
+
+func (a *App) showHelp() {
+	help := tview.NewTextView().
+		SetDynamicColors(true).
+		SetTextAlign(tview.AlignLeft)
+	help.SetBackgroundColor(tcell.ColorDefault)
+	help.SetBorder(true).
+		SetBorderColor(theme.ColorBorder).
+		SetTitle(" Help ").
+		SetTitleColor(theme.ColorLogo)
+
+	lines := helpLines()
 	help.SetText(strings.Join(lines, "\n"))
 
 	// Center the help panel
@@ -1004,7 +1149,7 @@ func (a *App) showHelp() {
 		AddItem(nil, 0, 1, false)
 	modal.SetBackgroundColor(tcell.ColorDefault)
 
-	a.showDetail("help-detail", modal)
+	a.showDetail(helpPage, modal)
 }
 
 // rulesEditable reports whether the current session can edit rules — it needs
@@ -1284,13 +1429,13 @@ func (a *App) showDetail(name string, detail tview.Primitive) {
 }
 
 func (a *App) showViolationDetail(v rules.Violation) {
-	snap, _ := a.poller.Latest()
+	snap, _ := a.display.Latest()
 	switch v.ResourceType {
 	case rules.ResourceQuery:
 		if snap.QueriesErr == nil {
 			for _, q := range snap.Queries {
 				if q.ID().Equal(v.Target.Backend) && q.QueryStart.Equal(v.Target.Start) {
-					detail := views.NewQueryDetailView(q, a.db, a.poller, nil, a.app, a.engine, a.killer, a.showDetail)
+					detail := views.NewQueryDetailView(q, a.db, a.display, nil, a.app, a.engine, a.killer, a.showDetail)
 					a.showDetail("violation-query-detail", detail)
 					return
 				}
@@ -1299,14 +1444,14 @@ func (a *App) showViolationDetail(v rules.Violation) {
 		if v.QuerySnap != nil {
 			q := *v.QuerySnap
 			q.State = "completed"
-			detail := views.NewQueryDetailView(q, a.db, a.poller, nil, a.app, a.engine, a.killer, a.showDetail)
+			detail := views.NewQueryDetailView(q, a.db, a.display, nil, a.app, a.engine, a.killer, a.showDetail)
 			a.showDetail("violation-query-detail", detail)
 		}
 	case rules.ResourceTransaction:
 		if snap.TransactionsErr == nil {
 			for _, t := range snap.Transactions {
 				if t.ID().Equal(v.Target.Backend) && t.XactStart.Equal(v.Target.Start) {
-					detail := views.NewTransactionDetailView(t, a.db, a.poller, a.queryHistory, a.app, a.engine, a.killer, a.showDetail)
+					detail := views.NewTransactionDetailView(t, a.db, a.display, a.queryHistory, a.app, a.engine, a.killer, a.showDetail)
 					a.showDetail("violation-txn-detail", detail)
 					return
 				}
@@ -1315,7 +1460,7 @@ func (a *App) showViolationDetail(v rules.Violation) {
 		if v.TransactionSnap != nil {
 			t := *v.TransactionSnap
 			t.State = "completed"
-			detail := views.NewTransactionDetailView(t, a.db, a.poller, a.queryHistory, a.app, a.engine, a.killer, a.showDetail)
+			detail := views.NewTransactionDetailView(t, a.db, a.display, a.queryHistory, a.app, a.engine, a.killer, a.showDetail)
 			a.showDetail("violation-txn-detail", detail)
 		}
 	case rules.ResourceLock:
@@ -1347,14 +1492,48 @@ func (a *App) Run() error {
 		defer close(pollDone)
 		a.poller.Run(ctx)
 	}()
+	displayDone := make(chan struct{})
+	go func() {
+		defer close(displayDone)
+		a.display.Run(ctx)
+	}()
 	// Wait for an in-flight fetch so none outlives the caller's db.Close.
 	defer func() {
 		cancel()
 		<-pollDone
+		<-displayDone
 	}()
 	a.startServerInfoPoller(ctx)
 	a.startCapabilityCheck()
+	a.startPauseClock(ctx)
+
+	if w := a.takeColorWarning(); w != "" {
+		// Queued from a goroutine: QueueUpdate blocks until the loop runs.
+		go a.app.QueueUpdate(func() { a.showMessage("Invalid profile color", w) })
+	}
 
 	a.app.SetRoot(a.layout, true)
 	return a.app.Run()
+}
+
+// startPauseClock repaints the badges once a second while paused so the data
+// age keeps counting. It only redraws; it never fetches.
+func (a *App) startPauseClock(ctx context.Context) {
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				if a.refresher.Paused() {
+					a.app.QueueUpdateDraw(func() {
+						a.updateStatus()
+						a.updateHeader()
+					})
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 }

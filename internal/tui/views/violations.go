@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/rules"
+	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
@@ -21,15 +21,17 @@ type Violations struct {
 	visible    []rules.Violation
 	onSelect   func(rules.Violation)
 	mu         sync.Mutex
-	ticker     *time.Ticker
+	ticker     *refresh.Ticker
+	clock      refresh.Clock
 	done       chan struct{}
 }
 
 // NewViolationsView creates a new Violations view.
-func NewViolationsView(engine *rules.Engine) *Violations {
+func NewViolationsView(engine *rules.Engine, clock refresh.Clock) *Violations {
 	v := &Violations{
 		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		engine: engine,
+		clock:  clock,
 	}
 	v.table.SetBackgroundColor(tcell.ColorDefault)
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
@@ -88,7 +90,7 @@ func (v *Violations) SetFilter(text string) {
 func (v *Violations) Start(app *tview.Application) {
 	v.Stop() // a second Start must not orphan the first loop
 	done := make(chan struct{})
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := v.clock.NewTicker(0)
 	v.done, v.ticker = done, ticker
 	go func() {
 		app.QueueUpdateDraw(func() { v.render() })

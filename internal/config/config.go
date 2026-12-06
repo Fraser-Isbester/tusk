@@ -222,7 +222,7 @@ func profileFromEnv() Profile {
 		Database:        envOrDefault("PGDATABASE", "postgres"),
 		SSLMode:         envOrDefault("PGSSLMODE", "disable"),
 		Port:            5432,
-		RefreshInterval: 2 * time.Second,
+		RefreshInterval: DefaultRefreshInterval,
 	}
 
 	if url := os.Getenv("DATABASE_URL"); url != "" {
@@ -270,7 +270,7 @@ func applyProfileDefaults(cfg *Config) {
 			p.Port = 5432
 		}
 		if p.RefreshInterval == 0 {
-			p.RefreshInterval = 2 * time.Second
+			p.RefreshInterval = DefaultRefreshInterval
 		}
 		cfg.Profiles[name] = p
 	}
@@ -282,18 +282,6 @@ func applyProfileDefaults(cfg *Config) {
 			}
 		}
 	}
-}
-
-// validateProfiles rejects safety settings that cannot work, so a bad protect:
-// block fails at load rather than at the first action. Like the rest of the
-// loader it does not reject unknown keys.
-func validateProfiles(cfg *Config) error {
-	for name, p := range cfg.Profiles {
-		if _, err := p.Safety(); err != nil {
-			return fmt.Errorf("profile %q: %w", name, err)
-		}
-	}
-	return nil
 }
 
 func envOrDefault(key, fallback string) string {
