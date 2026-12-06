@@ -48,6 +48,23 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 	locks := func() ([]db.Lock, error) { return database.GetLocks(ctx) }
 	transactions := func() ([]db.Transaction, error) { return database.GetTransactions(ctx) }
 
+	must := func(l []db.Lock, err error) []db.Lock {
+		GinkgoHelper()
+		Expect(err).NotTo(HaveOccurred())
+		return l
+	}
+
+	drain := func(ch <-chan error) {
+		for range ch {
+		}
+	}
+
+	must2 := func(txns []db.Transaction, err error) []db.Transaction {
+		GinkgoHelper()
+		Expect(err).NotTo(HaveOccurred())
+		return txns
+	}
+
 	queryFor := func(pid int) db.Query {
 		GinkgoHelper()
 		qs, err := database.GetActiveQueries(ctx)
@@ -224,6 +241,15 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 				HaveField("BlockingQuery", ContainSubstring("LOCK TABLE")),
 			)))
 
+			// Lock rows carry the same backend identity the activity view reports.
+			ls := must(locks())
+			i := slices.IndexFunc(ls, func(l db.Lock) bool { return l.BlockedPID == waiterPID })
+			Expect(i).To(BeNumerically(">=", 0))
+			lock := ls[i]
+			Expect(lock.BlockedID().Equal(queryFor(waiterPID).ID())).To(BeTrue())
+			Expect(lock.BlockingID().Equal(queryFor(holderPID).ID())).To(BeTrue())
+			Expect(lock.BlockedStart.IsZero()).To(BeFalse())
+
 			w := queryFor(waiterPID)
 			Expect(w.BlockedBy).To(Equal(holderPID))
 			Expect(w.WaitEventType).To(Equal("Lock"))
@@ -335,10 +361,172 @@ var _ = Describe("DB against PostgreSQL", Label("integration"), Ordered, Continu
 			Expect(err).To(HaveOccurred())
 		})
 
+		Describe("by identity", func() {
+			It("round-trips the scanned backend_start exactly and cancels on a match", func() {
+				c, pid := client(pgtest.UniqueName("cancel_id"))
+				done := pgtest.Background(ctx, c, "SELECT pg_sleep(30)")
+				Eventually(activeQueries).WithTimeout(5 * time.Second).Should(ContainElement(And(
+					HaveField("PID", pid), HaveField("WaitEvent", "PgSleep"),
+				)))
+				id := queryFor(pid).ID()
+
+				Expect(database.CancelQueryByID(ctx, db.BackendTarget(id))).To(Succeed())
+
+				var err error
+				Eventually(done).WithTimeout(5 * time.Second).Should(Receive(&err))
+				var pgErr *pgconn.PgError
+				Expect(errors.As(err, &pgErr)).To(BeTrue())
+				Expect(pgErr.Code).To(Equal("57014"))
+			})
+
+			It("terminates on a match", func() {
+				c, pid := client(pgtest.UniqueName("term_id"))
+				Eventually(activeQueries).Should(ContainElement(HaveField("PID", pid)))
+
+				Expect(database.TerminateBackendByID(ctx, db.BackendTarget(queryFor(pid).ID()))).To(Succeed())
+
+				_, err := c.Exec(ctx, "SELECT 1")
+				Expect(err).To(HaveOccurred())
+			})
+
+			It("signals nothing when the PID is live but backend_start differs", func() {
+				c, pid := client(pgtest.UniqueName("wrong_start"))
+				done := pgtest.Background(ctx, c, "SELECT pg_sleep(30)")
+				DeferCleanup(func() { _ = database.CancelQuery(context.Background(), pid); drain(done) })
+				Eventually(activeQueries).WithTimeout(5 * time.Second).Should(ContainElement(And(
+					HaveField("PID", pid), HaveField("WaitEvent", "PgSleep"),
+				)))
+				id := queryFor(pid).ID()
+				// A microsecond off is a different backend: the match is exact.
+				stale := db.BackendTarget(db.BackendID{PID: pid, BackendStart: id.BackendStart.Add(-time.Microsecond)})
+
+				Expect(database.CancelQueryByID(ctx, stale)).To(MatchError(db.ErrBackendGone))
+				Expect(database.TerminateBackendByID(ctx, stale)).To(MatchError(db.ErrBackendGone))
+
+				// Still running and still connected.
+				Consistently(done).WithTimeout(500 * time.Millisecond).ShouldNot(Receive())
+				Expect(queryFor(pid).WaitEvent).To(Equal("PgSleep"))
+			})
+
+			It("pins a transaction-scoped target to that transaction", func() {
+				c, pid := client(pgtest.UniqueName("xact_scope"))
+				exec(c, "BEGIN; SELECT 1")
+				txnOf := func() db.Transaction {
+					for _, t := range must2(transactions()) {
+						if t.PID == pid {
+							return t
+						}
+					}
+					return db.Transaction{}
+				}
+				Eventually(func() int { return txnOf().PID }).Should(Equal(pid))
+				t1 := txnOf()
+				exec(c, "COMMIT; BEGIN; SELECT 2") // T2 on the same backend
+				Eventually(func() time.Time { return txnOf().XactStart }).ShouldNot(Equal(t1.XactStart))
+
+				stale := db.TransactionTarget(t1.ID(), t1.XactStart)
+				Expect(database.TerminateBackendByID(ctx, stale)).To(MatchError(db.ErrBackendGone))
+				var one int
+				Expect(c.QueryRow(ctx, "SELECT 1").Scan(&one)).To(Succeed()) // T2's session survives
+
+				t2 := txnOf()
+				Expect(database.TerminateBackendByID(ctx, db.TransactionTarget(t2.ID(), t2.XactStart))).To(Succeed())
+			})
+
+			It("pins a query-scoped target to that query", func() {
+				c, pid := client(pgtest.UniqueName("query_scope"))
+				done := pgtest.Background(ctx, c, "SELECT pg_sleep(30)")
+				DeferCleanup(func() { _ = database.CancelQuery(context.Background(), pid); drain(done) })
+				Eventually(activeQueries).WithTimeout(5 * time.Second).Should(ContainElement(And(
+					HaveField("PID", pid), HaveField("WaitEvent", "PgSleep"),
+				)))
+				q := queryFor(pid)
+
+				Expect(database.CancelQueryByID(ctx, db.QueryTarget(q.ID(), q.QueryStart.Add(-time.Microsecond)))).
+					To(MatchError(db.ErrBackendGone))
+				Consistently(done).WithTimeout(500 * time.Millisecond).ShouldNot(Receive())
+
+				Expect(database.CancelQueryByID(ctx, db.QueryTarget(q.ID(), q.QueryStart))).To(Succeed())
+				Eventually(done).WithTimeout(5 * time.Second).Should(Receive())
+			})
+
+			It("treats an unknown start as unverifiable, without touching the database", func() {
+				for _, target := range []db.Target{
+					db.BackendTarget(db.BackendID{PID: 1}),
+					db.BackendTarget(db.BackendID{PID: 1, BackendStart: time.Unix(0, 0)}),
+					db.QueryTarget(db.BackendID{PID: 1, BackendStart: time.Now()}, time.Time{}),
+				} {
+					Expect(database.TerminateBackendByID(ctx, target)).To(MatchError(db.ErrIdentityUnknown))
+				}
+			})
+
+			It("reports a backend that has exited as gone, not as a failed signal", func() {
+				bogus := db.BackendTarget(db.BackendID{PID: 2147483000, BackendStart: time.Now()})
+				err := database.TerminateBackendByID(ctx, bogus)
+				Expect(err).To(MatchError(db.ErrBackendGone))
+				Expect(err).NotTo(MatchError(ContainSubstring("returned false")))
+			})
+		})
+
 		It("reports an error for a PID that is not a backend", func() {
 			const bogus = 2147483000
 			Expect(database.CancelQuery(ctx, bogus)).To(MatchError(ContainSubstring("returned false")))
 			Expect(database.TerminateBackend(ctx, bogus)).To(MatchError(ContainSubstring("returned false")))
+		})
+	})
+
+	Describe("a monitoring role without pg_read_all_stats", func() {
+		// Postgres hides backend_start, xact_start and query_start of other
+		// users' sessions from such a role: they come back NULL.
+		var weak *db.DB
+
+		BeforeAll(func() {
+			dsn, err := tmp.CreateRole(ctx, "tusk_weak", "pg_signal_backend")
+			Expect(err).NotTo(HaveOccurred())
+			weak, err = db.New(dsn)
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(weak.Close)
+		})
+
+		It("still lists queries, transactions and locks, with unknown starts", func() {
+			holder, holderPID := client(pgtest.UniqueName("weak_holder"))
+			waiter, waiterPID := client(pgtest.UniqueName("weak_waiter"))
+			exec(holder, "BEGIN; LOCK TABLE accounts IN ACCESS EXCLUSIVE MODE")
+			done := pgtest.Background(ctx, waiter, "SELECT count(*) FROM accounts")
+			DeferCleanup(func() { exec(holder, "ROLLBACK"); drain(done) })
+
+			Eventually(func() ([]db.Query, error) { return weak.GetActiveQueries(ctx) }).
+				Should(ContainElement(And(HaveField("PID", waiterPID), HaveField("BackendStart", BeZero()))))
+
+			_, err := weak.GetTransactions(ctx)
+			Expect(err).NotTo(HaveOccurred())
+
+			Eventually(func() ([]db.Lock, error) { return weak.GetLocks(ctx) }).WithTimeout(10 * time.Second).
+				Should(ContainElement(And(
+					HaveField("BlockedPID", waiterPID), HaveField("BlockedStart", BeZero()),
+					HaveField("BlockingPID", holderPID), HaveField("BlockingStart", BeZero()),
+				)))
+		})
+
+		It("refuses to signal on an unknown identity rather than reporting the backend gone", func() {
+			c, pid := client(pgtest.UniqueName("weak_victim"))
+			var seen db.Query
+			Eventually(func() bool {
+				qs, err := weak.GetActiveQueries(ctx)
+				Expect(err).NotTo(HaveOccurred())
+				for _, q := range qs {
+					if q.PID == pid {
+						seen = q
+						return true
+					}
+				}
+				return false
+			}).Should(BeTrue())
+
+			err := weak.TerminateBackendByID(ctx, db.BackendTarget(seen.ID()))
+			Expect(err).To(MatchError(db.ErrIdentityUnknown))
+			var one int
+			Expect(c.QueryRow(ctx, "SELECT 1").Scan(&one)).To(Succeed())
 		})
 	})
 

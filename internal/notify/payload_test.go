@@ -61,7 +61,7 @@ var _ = Describe("generic webhook payload", func() {
 	})
 
 	It("carries blocking_pid for lock violations", func() {
-		v := rules.Violation{RuleName: "l", ResourceType: rules.ResourceLock, PID: 7, ActionName: "log",
+		v := rules.Violation{RuleName: "l", ResourceType: rules.ResourceLock, Target: db.BackendTarget(db.BackendID{PID: 7}), ActionName: "log",
 			LockSnap: &db.Lock{BlockedPID: 7, BlockingPID: 9}}
 		req := sendOne("webhook", v, event(rules.EventDetected), "detected")
 		Expect(string(req.Body)).To(ContainSubstring(`"blocking_pid":9`))

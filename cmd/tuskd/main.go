@@ -214,7 +214,7 @@ type logSink struct{ next rules.EventSink }
 
 func (l logSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
 	l.next.ViolationEvent(v, e)
-	attrs := []any{"rule", v.RuleName, "pid", v.PID, "action", v.ActionName, "manual", e.Manual, "message", e.Message}
+	attrs := []any{"rule", v.RuleName, "pid", v.Target.Backend.PID, "action", v.ActionName, "manual", e.Manual, "message", e.Message}
 	switch e.Kind {
 	case rules.EventError:
 		slog.Warn("action failed", attrs...)

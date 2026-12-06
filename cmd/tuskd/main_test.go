@@ -81,7 +81,7 @@ var _ = Describe("evaluate", func() {
 		violations := engine.RecentViolations()
 		Expect(violations).To(HaveLen(1))
 		Expect(violations[0].RuleName).To(Equal("slow-query"))
-		Expect(violations[0].PID).To(Equal(42))
+		Expect(violations[0].Target.Backend.PID).To(Equal(42))
 	})
 
 	It("continues evaluating healthy resources when one fetch errored", func() {
@@ -97,7 +97,7 @@ var _ = Describe("evaluate", func() {
 		violations := engine.RecentViolations()
 		Expect(violations).To(HaveLen(1))
 		Expect(violations[0].RuleName).To(Equal("long-tx"))
-		Expect(violations[0].PID).To(Equal(10))
+		Expect(violations[0].Target.Backend.PID).To(Equal(10))
 	})
 })
 

@@ -737,7 +737,7 @@ func (a *App) wireNavigation() {
 	if lv, ok := a.viewMap["locks"].(*views.Locks); ok {
 		lv.Table().SetSelectedFunc(func(row, col int) {
 			if l, ok := lv.SelectedLock(); ok {
-				detail := views.NewLockDetailView(l, a.db, a.poller)
+				detail := views.NewLockDetailView(l, a.db, a.poller, a.app)
 				a.showDetail("lock-detail", detail)
 			}
 		})
@@ -1134,7 +1134,7 @@ func (a *App) showViolationDetail(v rules.Violation) {
 	case rules.ResourceQuery:
 		if snap.QueriesErr == nil {
 			for _, q := range snap.Queries {
-				if q.PID == v.PID {
+				if q.ID().Equal(v.Target.Backend) && q.QueryStart.Equal(v.Target.Start) {
 					detail := views.NewQueryDetailView(q, a.db, a.poller, nil, a.app, a.engine, a.showDetail)
 					a.showDetail("violation-query-detail", detail)
 					return
@@ -1150,7 +1150,7 @@ func (a *App) showViolationDetail(v rules.Violation) {
 	case rules.ResourceTransaction:
 		if snap.TransactionsErr == nil {
 			for _, t := range snap.Transactions {
-				if t.PID == v.PID {
+				if t.ID().Equal(v.Target.Backend) && t.XactStart.Equal(v.Target.Start) {
 					detail := views.NewTransactionDetailView(t, a.db, a.poller, a.queryHistory, a.app, a.engine, a.showDetail)
 					a.showDetail("violation-txn-detail", detail)
 					return
@@ -1166,15 +1166,15 @@ func (a *App) showViolationDetail(v rules.Violation) {
 	case rules.ResourceLock:
 		if snap.LocksErr == nil {
 			for _, l := range snap.Locks {
-				if l.BlockedPID == v.PID {
-					detail := views.NewLockDetailView(l, a.db, a.poller)
+				if l.BlockedID().Equal(v.Target.Backend) {
+					detail := views.NewLockDetailView(l, a.db, a.poller, a.app)
 					a.showDetail("violation-lock-detail", detail)
 					return
 				}
 			}
 		}
 		if v.LockSnap != nil {
-			detail := views.NewLockDetailView(*v.LockSnap, a.db, a.poller)
+			detail := views.NewLockDetailView(*v.LockSnap, a.db, a.poller, a.app)
 			a.showDetail("violation-lock-detail", detail)
 		}
 	}

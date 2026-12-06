@@ -244,7 +244,7 @@ var evTime = time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
 
 func violation(rule string, pid int, dry bool) rules.Violation {
 	return rules.Violation{
-		RuleName: rule, ResourceType: rules.ResourceQuery, PID: pid, ActionName: "terminate", DryRun: dry,
+		RuleName: rule, ResourceType: rules.ResourceQuery, Target: db.BackendTarget(db.BackendID{PID: pid}), ActionName: "terminate", DryRun: dry,
 		QuerySnap: &db.Query{
 			ResourceBase: db.ResourceBase{PID: pid, User: "app", App: "billing", Database: "prod", State: "idle in transaction"},
 			QueryText:    "SELECT 1",
@@ -276,7 +276,7 @@ func storedViolation(rule string, pid int, dry bool) rules.Violation {
 	v.Events = []rules.ViolationEvent{event(rules.EventDetected)}
 	idStore.RecordOrUpdate(v, 0)
 	out := idSink.v
-	out.PID = pid
+	out.Target = db.BackendTarget(db.BackendID{PID: pid})
 	return out
 }
 

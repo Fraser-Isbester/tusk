@@ -19,8 +19,9 @@ const (
 	EventCooldown EventKind = "cooldown set"
 	EventClosed   EventKind = "violation closed"
 	EventError    EventKind = "error"
-	// EventSkipped records an action that was not sent because the ActionGate
-	// refused it. It is emitted to the EventSink like any other event.
+	// EventSkipped records an action that was not sent: the ActionGate refused
+	// it, its target was gone or could not be verified, or tuskd was shutting
+	// down. It is emitted to the EventSink like any other event.
 	EventSkipped EventKind = "action skipped"
 	// EventIntent is the event an ActionGate is asked to authorize. It is
 	// handed to the gate only; the store never appends it to a violation's
@@ -67,12 +68,16 @@ type emission struct {
 type Violation struct {
 	RuleName     string
 	ResourceType ResourceType
-	PID          int
-	Expression   string
-	ActionName   string
-	Active       bool
-	DryRun       bool
-	Events       []ViolationEvent
+	// Target is what the violation is about: the backend and, for transaction
+	// and query rules, the transaction or query. For lock rules it is the
+	// blocked backend. PIDs are reused and a pooled backend runs many
+	// transactions and queries, so identity includes the starts.
+	Target     db.Target
+	Expression string
+	ActionName string
+	Active     bool
+	DryRun     bool
+	Events     []ViolationEvent
 
 	QuerySnap       *db.Query
 	TransactionSnap *db.Transaction
@@ -84,8 +89,9 @@ type Violation struct {
 	id uint64
 }
 
-// ID identifies the violation within its store (unique per process run).
-func (v *Violation) ID() uint64 { return v.id }
+// ID identifies the violation within its store (unique per process run); pass
+// it to ManualAction.
+func (v Violation) ID() uint64 { return v.id }
 
 // LastEvent returns the most recent event, or a zero event if empty.
 func (v *Violation) LastEvent() ViolationEvent {
@@ -105,7 +111,11 @@ func (v *Violation) CreatedAt() time.Time {
 
 type violationKey struct {
 	RuleName string
-	PID      int
+	Target   db.TargetKey
+}
+
+func (v *Violation) key() violationKey {
+	return violationKey{RuleName: v.RuleName, Target: v.Target.Key()}
 }
 
 // ViolationStore retains violations with TTL eviction and cooldown dedup.
@@ -175,7 +185,7 @@ func (s *ViolationStore) trimLocked() []emission {
 			if time.Since(s.lastWarn) > time.Minute {
 				s.lastWarn = time.Now()
 				slog.Warn("violation cap reached: evicted an active violation; its cooldown state is lost",
-					"rule", v.RuleName, "pid", v.PID, "max_violations", s.maxSize)
+					"rule", v.RuleName, "pid", v.Target.Backend.PID, "max_violations", s.maxSize)
 			}
 		}
 		s.violations = slices.Delete(s.violations, idx, idx+1)
@@ -192,7 +202,8 @@ func NewViolationStore(ttl time.Duration, maxSize int) *ViolationStore {
 	}
 }
 
-// RecordOrUpdate finds an existing active violation for the same rule+PID,
+// RecordOrUpdate finds an existing active violation for the same rule and
+// resource identity (backend, plus transaction for transaction rules),
 // or records v as a new one. It returns the violation's id, for AppendEvents,
 // and whether the action should fire (not in cooldown).
 func (s *ViolationStore) RecordOrUpdate(v Violation, cooldown time.Duration) (uint64, bool) {
@@ -206,12 +217,11 @@ func (s *ViolationStore) RecordOrUpdate(v Violation, cooldown time.Duration) (ui
 
 func (s *ViolationStore) recordOrUpdateLocked(v Violation, cooldown time.Duration) (uint64, bool, []emission) {
 
-	key := violationKey{RuleName: v.RuleName, PID: v.PID}
+	key := v.key()
 
-	// Find existing active violation for this rule+PID
 	for i := len(s.violations) - 1; i >= 0; i-- {
 		existing := &s.violations[i]
-		if existing.RuleName == v.RuleName && existing.PID == v.PID && existing.Active {
+		if existing.Active && existing.key() == key {
 			// Update snapshot
 			existing.QuerySnap = v.QuerySnap
 			existing.TransactionSnap = v.TransactionSnap
@@ -235,7 +245,6 @@ func (s *ViolationStore) recordOrUpdateLocked(v Violation, cooldown time.Duratio
 		v.Events[i] = s.stamp(v.Events[i])
 	}
 	s.violations = append(s.violations, v)
-	s.lastAction[key] = time.Now()
 	var pending []emission
 	if s.sink != nil {
 		for _, e := range v.Events {
@@ -243,6 +252,12 @@ func (s *ViolationStore) recordOrUpdateLocked(v Violation, cooldown time.Duratio
 		}
 	}
 	pending = append(pending, s.trimLocked()...)
+	// A new violation can reuse a key that is still cooling down (its predecessor
+	// was closed by a transient gap); it must not re-fire the action.
+	if last, ok := s.lastAction[key]; ok && cooldown > 0 && time.Since(last) < cooldown {
+		return v.id, false, pending
+	}
+	s.lastAction[key] = time.Now()
 	return v.id, true, pending
 }
 
@@ -294,9 +309,9 @@ func (s *ViolationStore) newIntent(manual bool, msg string) ViolationEvent {
 // releaseCooldown forgets that the action of rule+pid last fired, undoing the
 // cooldown consumed by RecordOrUpdate for an action that was never sent. It
 // is exact: RecordOrUpdate only reports "act" when no cooldown was running.
-func (s *ViolationStore) releaseCooldown(ruleName string, pid int) {
+func (s *ViolationStore) releaseCooldown(key violationKey) {
 	s.mu.Lock()
-	delete(s.lastAction, violationKey{RuleName: ruleName, PID: pid})
+	delete(s.lastAction, key)
 	s.mu.Unlock()
 }
 
@@ -317,19 +332,6 @@ func (s *ViolationStore) appendSkipped(id uint64, e ViolationEvent) {
 	}
 	s.mu.Unlock()
 	s.AppendEvents(id, e)
-}
-
-// latestID returns the id of the newest violation for rule+PID, active or not.
-func (s *ViolationStore) latestID(ruleName string, pid int) (uint64, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for i := len(s.violations) - 1; i >= 0; i-- {
-		if v := &s.violations[i]; v.RuleName == ruleName && v.PID == pid {
-			return v.id, true
-		}
-	}
-	return 0, false
 }
 
 // copyViolation copies v with its own Events, so a caller reading it never shares
@@ -378,27 +380,53 @@ func (s *ViolationStore) Recent() []Violation {
 	return result
 }
 
-// MarkActive closes active violations whose PID is no longer present and
+// LiveSet is what is currently running, per resource type. A violation is
+// live while the exact thing it was about is still in the snapshot of its own
+// resource type: a transaction rule's (backend, xact_start) in Transactions, a
+// query rule's (backend, query_start) in Queries, a lock rule's blocked
+// backend in Locks. A nil map means that resource's fetch failed this tick, so
+// nothing is known and its violations are left as they are; an empty non-nil
+// map means nothing of that type is running.
+type LiveSet struct {
+	Queries      map[db.TargetKey]bool
+	Transactions map[db.TargetKey]bool
+	Locks        map[db.TargetKey]bool
+}
+
+func (l LiveSet) forResource(rt ResourceType) map[db.TargetKey]bool {
+	switch rt {
+	case ResourceQuery:
+		return l.Queries
+	case ResourceTransaction:
+		return l.Transactions
+	case ResourceLock:
+		return l.Locks
+	}
+	return nil
+}
+
+// MarkActive closes active violations whose target is no longer live and
 // appends a closed event. Closing is final: a closed violation is never
-// reactivated, since a PID that reappears may be a different backend, and a
-// fresh match records a new violation instead.
-func (s *ViolationStore) MarkActive(activePIDs map[int]bool) {
+// reactivated, and a fresh match records a new violation instead.
+func (s *ViolationStore) MarkActive(live LiveSet) {
 	s.mu.Lock()
 	var pending []emission
 
 	for i := range s.violations {
 		v := &s.violations[i]
-		if v.Active && !activePIDs[v.PID] {
-			v.Active = false
-			e := s.stamp(ViolationEvent{
-				Time:    time.Now(),
-				Kind:    EventClosed,
-				Message: "target PID gone",
-			})
-			v.Events = append(v.Events, e)
-			if s.sink != nil {
-				pending = append(pending, emission{forSink(*v), e})
-			}
+		set := live.forResource(v.ResourceType)
+		if !v.Active || set == nil || set[v.Target.Key()] {
+			continue
+		}
+		v.Active = false
+		e := s.stamp(ViolationEvent{
+			Time:    time.Now(),
+			Kind:    EventClosed,
+			Message: "target gone",
+		})
+		v.Events = append(v.Events, e)
+		if s.sink != nil {
+			pending = append(pending, emission{forSink(*v), e})
 		}
 	}
 	sink := s.sink
@@ -406,7 +434,8 @@ func (s *ViolationStore) MarkActive(activePIDs map[int]bool) {
 	s.emitAll(sink, pending)
 }
 
-// ViolatedPIDs returns a map of PIDs currently in active violation.
+// ViolatedPIDs returns a map of PIDs currently in active violation. It is for
+// row highlighting only: code that acts on a violation must use its Backend.
 func (s *ViolationStore) ViolatedPIDs() map[int]Violation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -417,8 +446,8 @@ func (s *ViolationStore) ViolatedPIDs() map[int]Violation {
 		if !v.Active {
 			continue
 		}
-		if _, exists := result[v.PID]; !exists {
-			result[v.PID] = copyViolation(v)
+		if _, exists := result[v.Target.Backend.PID]; !exists {
+			result[v.Target.Backend.PID] = copyViolation(v)
 		}
 	}
 	return result
