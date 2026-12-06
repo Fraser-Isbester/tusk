@@ -2,7 +2,6 @@ package views
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -24,20 +23,17 @@ import (
 // Shared helpers
 // ---------------------------------------------------------------------------
 
-// signalStatus formats the outcome of an identity-verified cancel/terminate for
-// the status line. past/gerund are e.g. "Canceled"/"canceling".
-func signalStatus(past, gerund string, pid int, err error) string {
+// requestKill hands a request built from what the pane shows right now to the
+// killer, or shows why it cannot be sent. show receives tview-tagged text and
+// runs on the UI goroutine.
+func requestKill(k *Killer, req KillRequest, err error, show func(string)) {
 	switch {
-	case err == nil:
-		return fmt.Sprintf("[#00D700]%s PID %d[-]", past, pid)
-	case errors.Is(err, db.ErrReadOnly):
-		return "[#FFD700]" + ReadOnlyMessage + "[-]"
-	case errors.Is(err, db.ErrBackendGone):
-		return fmt.Sprintf("[#FFD700]PID %d not signaled: that session or query has ended, or the PID was reused[-]", pid)
-	case errors.Is(err, db.ErrIdentityUnknown):
-		return fmt.Sprintf("[#FFD700]PID %d not signaled: cannot verify its identity (monitoring role needs pg_read_all_stats)[-]", pid)
+	case err != nil:
+		show(KillOutcome{Kind: KillRefused, Message: err.Error()}.Markup())
+	case k == nil:
+		show(KillOutcome{Kind: KillRefused, Message: "cancel and terminate are not available here"}.Markup())
 	default:
-		return fmt.Sprintf("[#FF5F5F]Error %s PID %d: %s[-]", gerund, pid, err.Error())
+		k.Request(req, func(o KillOutcome) { show(o.Markup()) })
 	}
 }
 
@@ -337,7 +333,7 @@ func setupPaneNav(layout *tview.Flex, panes []borderedPrimitive, app *tview.Appl
 // ---------------------------------------------------------------------------
 
 // NewQueryDetailView creates a split-pane detail view for a query.
-func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
+func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, k *Killer, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	query := newTextPane("Query")
 	activityTable := newTablePane("Activity")
@@ -364,7 +360,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, hist
 	}
 
 	activityTable.SetSelectedFunc(func(row, col int) {
-		handleActivitySelect(row, actItems, q.ID(), activityTable, dbConn, poller, app, engine, nav, func(msg string) {
+		handleActivitySelect(row, actItems, q.ID(), activityTable, dbConn, poller, app, engine, k, nav, func(msg string) {
 			statusMsg = msg
 			renderAll(cur)
 		})
@@ -418,44 +414,20 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, hist
 
 	setupPaneNav(layout, []borderedPrimitive{info, query, activityTable}, app, func(evt *tcell.EventKey) *tcell.EventKey {
 		switch evt.Rune() {
-		case 'c':
-			if dbConn.ReadOnly() {
-				statusMsg = signalStatus("", "", pid, db.ErrReadOnly)
+		case 'c', 't':
+			// Built from the query on screen now, on the UI goroutine: the view
+			// re-renders the backend's current query, which may differ from the
+			// one it opened on. Both are pinned to that statement, so a session
+			// that has moved on is neither canceled nor terminated.
+			build := CancelQueryRequest
+			if evt.Rune() == 't' {
+				build = TerminateQueryRequest
+			}
+			req, err := build(cur)
+			requestKill(k, req, err, func(msg string) {
+				statusMsg = msg
 				renderAll(cur)
-				return nil
-			}
-			// Read the query on screen now, on the UI goroutine: the view re-renders
-			// the backend's current query, which may differ from the one it opened
-			// on. Pinned to it, a session that has moved on to a newer query is
-			// not canceled.
-			shown := cur
-			target := db.BackendTarget(shown.ID())
-			if !shown.QueryStart.IsZero() {
-				target = db.QueryTarget(shown.ID(), shown.QueryStart)
-			}
-			go func() {
-				err := dbConn.CancelQueryByID(context.Background(), target)
-				app.QueueUpdateDraw(func() {
-					statusMsg = signalStatus("Canceled", "canceling", pid, err)
-					renderAll(cur)
-				})
-				poller.Refresh()
-			}()
-			return nil
-		case 't':
-			if dbConn.ReadOnly() {
-				statusMsg = signalStatus("", "", pid, db.ErrReadOnly)
-				renderAll(cur)
-				return nil
-			}
-			go func() {
-				err := dbConn.TerminateBackendByID(context.Background(), db.BackendTarget(q.ID()))
-				app.QueueUpdateDraw(func() {
-					statusMsg = signalStatus("Terminated", "terminating", pid, err)
-					renderAll(cur)
-				})
-				poller.Refresh()
-			}()
+			})
 			return nil
 		case 'q':
 			stopRefresh()
@@ -560,7 +532,7 @@ func newTablePane(title string) *tview.Table {
 
 // NewTransactionDetailView creates a split-pane detail view for a transaction.
 // The main pane shows all queries executed in this transaction (from history).
-func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
+func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, k *Killer, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	queriesTable := newTablePane("Queries")
 	activityTable := newTablePane("Activity")
@@ -590,7 +562,7 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.
 	renderAll(t)
 
 	activityTable.SetSelectedFunc(func(row, col int) {
-		handleActivitySelect(row, actItems, t.ID(), activityTable, dbConn, poller, app, engine, nav, func(msg string) {
+		handleActivitySelect(row, actItems, t.ID(), activityTable, dbConn, poller, app, engine, k, nav, func(msg string) {
 			statusMsg = msg
 			renderAll(curTxn)
 		})
@@ -609,7 +581,7 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.
 			},
 			QueryText: e.Query,
 		}
-		detail := NewQueryDetailView(q, dbConn, poller, nil, app, engine, nav)
+		detail := NewQueryDetailView(q, dbConn, poller, nil, app, engine, k, nav)
 		nav("query-detail", detail)
 	})
 
@@ -656,19 +628,13 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.
 	setupPaneNav(layout, []borderedPrimitive{info, queriesTable, activityTable}, app, func(evt *tcell.EventKey) *tcell.EventKey {
 		switch evt.Rune() {
 		case 't':
-			if dbConn.ReadOnly() {
-				statusMsg = signalStatus("", "", pid, db.ErrReadOnly)
+			// Pinned to the transaction on screen now: a session that has begun
+			// another one since is not terminated.
+			req, err := TerminateTransactionRequest(curTxn)
+			requestKill(k, req, err, func(msg string) {
+				statusMsg = msg
 				renderAll(curTxn)
-				return nil
-			}
-			go func() {
-				err := dbConn.TerminateBackendByID(context.Background(), db.TransactionTarget(t.ID(), t.XactStart))
-				poller.Refresh()
-				app.QueueUpdateDraw(func() {
-					statusMsg = signalStatus("Terminated", "terminating", pid, err)
-					renderAll(curTxn)
-				})
-			}()
+			})
 			return nil
 		case 'q':
 			stopRefresh()
@@ -896,7 +862,7 @@ func renderActivityTable(table *tview.Table, id db.BackendID, poller *snapshot.P
 
 // handleActivitySelect processes Enter on an activity table row.
 // report shows ManualAction's result to the user; it runs on the UI goroutine.
-func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, table *tview.Table, dbConn *db.DB, poller *snapshot.Poller, app *tview.Application, engine *rules.Engine, nav Navigator, report func(string)) {
+func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, table *tview.Table, dbConn *db.DB, poller *snapshot.Poller, app *tview.Application, engine *rules.Engine, k *Killer, nav Navigator, report func(string)) {
 	item, ok := items[row]
 	if !ok {
 		return
@@ -913,7 +879,7 @@ func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, 
 		}
 		for _, q := range snap.Queries {
 			if q.PID == item.pid {
-				detail := NewQueryDetailView(q, dbConn, poller, nil, app, engine, nav)
+				detail := NewQueryDetailView(q, dbConn, poller, nil, app, engine, k, nav)
 				nav("query-detail", detail)
 				return
 			}
@@ -922,15 +888,32 @@ func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, 
 		if engine == nil {
 			return
 		}
-		go func() {
-			result := engine.ManualAction(item.violationID)
-			poller.Refresh()
-			app.QueueUpdateDraw(func() {
-				renderActivityTable(table, id, poller, engine)
-				if report != nil {
-					report(result)
+		vid := item.violationID
+		after := func(msg string) {
+			renderActivityTable(table, id, poller, engine)
+			if report != nil {
+				report(msg)
+			}
+		}
+		// A cancel or terminate is shown to the person first, as captured now
+		// from the violation on screen. The engine is then asked to fire
+		// exactly that action on exactly that target.
+		if v, found := engine.Violation(vid); found {
+			if req, kills := ViolationRequest(v); kills {
+				if k == nil {
+					after("cancel and terminate are not available here")
+					return
 				}
-			})
+				k.RequestAction(req, func() string {
+					return engine.ManualActionExpecting(vid, string(req.Action), req.Target)
+				}, after, func(msg string) { engine.NoteSkipped(vid, msg) })
+				return
+			}
+		}
+		go func() {
+			result := engine.ManualAction(vid)
+			poller.Refresh()
+			app.QueueUpdateDraw(func() { after(result) })
 		}()
 	}
 }
@@ -940,7 +923,7 @@ func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, 
 // ---------------------------------------------------------------------------
 
 // NewLockDetailView creates a split-pane detail view for a lock.
-func NewLockDetailView(l db.Lock, dbConn *db.DB, poller *snapshot.Poller, app *tview.Application) *tview.Flex {
+func NewLockDetailView(l db.Lock, k *Killer) *tview.Flex {
 	meta := newTextPane("Lock Info")
 	blocked := newTextPane(fmt.Sprintf("Blocked (PID %d)", l.BlockedPID))
 	blocker := newTextPane(fmt.Sprintf("Blocker (PID %d)", l.BlockingPID))
@@ -980,17 +963,10 @@ func NewLockDetailView(l db.Lock, dbConn *db.DB, poller *snapshot.Poller, app *t
 
 	layout.SetInputCapture(func(evt *tcell.EventKey) *tcell.EventKey {
 		if evt.Rune() == 't' {
-			if dbConn.ReadOnly() {
-				meta.SetText(signalStatus("", "", l.BlockingPID, db.ErrReadOnly) + "\n" + metaText)
-				return nil
-			}
-			go func() {
-				err := dbConn.TerminateBackendByID(context.Background(), db.BackendTarget(l.BlockingID()))
-				poller.Refresh()
-				app.QueueUpdateDraw(func() {
-					meta.SetText(signalStatus("Terminated", "terminating", l.BlockingPID, err) + "\n" + metaText)
-				})
-			}()
+			// The blocker named on screen, pinned to the transaction it held the
+			// lock in when this snapshot was taken.
+			req, err := TerminateBlockerRequest(l)
+			requestKill(k, req, err, func(msg string) { meta.SetText(msg + "\n" + metaText) })
 			return nil
 		}
 		return evt

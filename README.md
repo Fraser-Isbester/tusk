@@ -575,15 +575,58 @@ profiles:
 | `dry_run` | Record violations but don't execute the action |
 | `notify` | `tuskd` only: names of profile `notifiers` to tell about this rule's events ([Notifications](#notifications)) |
 | `readonly` | Profile-level: no cancel or terminate by any path (see [Read-only profiles](#read-only-profiles)) |
+| `confirm_kills` | Profile-level: `false` skips the confirmation for `c` and `t` (default `true`, see [Cancel and terminate from the UI](#cancel-and-terminate-from-the-ui)) |
 
 Actions are verified against the backend's `backend_start` (and the transaction or query's start) before signaling, so the connecting role needs `pg_read_all_stats` (or `pg_monitor`) to see those for other users' sessions, plus `pg_signal_backend` (or superuser) to signal them. Without it, actions are skipped and logged rather than sent.
+
+### Cancel and terminate from the UI
+
+`c` (cancel the query) and `t` (terminate the session) work from the queries, transactions and
+locks views and from every detail view, and pressing Enter on a violation in the Activity pane
+fires its `cancel` or `terminate` action. None of them sends anything until you confirm.
+
+The confirmation shows what will be signaled: the action, PID, user, application, database, client
+address (when the view has it), state, how long the query or transaction has run, and the query on
+one truncated line. A terminate says it ends the session and rolls back its open transaction.
+
+- `y` confirms; `n` and `Esc` dismiss. `Enter` presses the focused button, which starts on **No**, so
+  Enter alone never kills; `Tab` or an arrow moves to **Yes**.
+- What you confirm is what is sent. The target (PID, `backend_start`, and for a query or transaction its
+  start) is captured from the row when you press the key and checked by the database in the same
+  statement as the signal. If the session ran another query or transaction or went away while the dialog
+  was open, nothing is signaled and the status line says the session or query has ended.
+  Cancel and terminate on a queries row are pinned to the statement on the row, terminate on a
+  transactions row to that transaction, and terminate on a locks row to the blocker's transaction (the
+  one holding the lock). A session that has moved on to another statement or transaction is left alone.
+  A row whose identity is hidden from the monitoring role (`pg_read_all_stats`), or that never had one
+  (a history entry, a session that has run nothing), is refused with a message saying which.
+- The guards are checked again when you confirm, and the database re-checks the session's
+  `application_name` in the same statement as the signal: a session that took a protected name while
+  the dialog was open is refused.
+- One request is in flight at a time; another `c` or `t` is refused with a status message until the
+  result is shown (and, with `confirm_kills: false`, for a second after it, so a held key does not
+  walk down the list).
+- The guards below apply to these keys too: a protected role or application, a session that is not a
+  client backend, and tusk's own connections are refused with a message naming the guard, and no
+  dialog opens.
+- The result (sent, session or query ended, cannot verify identity, refused by a guard, insufficient
+  privilege, or an error) appears in the status line and the view refreshes. The signal is sent in the
+  background with a 10 second limit.
+- `confirm_kills: false` on a profile skips the dialog for power users. The guards, the identity check and
+  `readonly` still apply. There is no "don't ask again" prompt.
+
+```yaml
+profiles:
+  staging:
+    confirm_kills: false   # default: true
+```
 
 ### Read-only profiles
 
 `readonly: true` on a profile (or `tusk --readonly` for an ad-hoc connection string) means
 tusk never cancels a query or terminates a backend through that connection, by any path:
 
-- the `c` and `t` keys in the list and detail views show "profile is read-only" instead of signaling, and their hints are dimmed;
+- the `c` and `t` keys in the list and detail views show "profile is read-only" instead of opening a confirmation, and their hints are dimmed;
 - rule actions `cancel` and `terminate` are forced to `dry_run`: violations are recorded and annotated, nothing is sent;
 - firing a `cancel` or `terminate` action by hand from the Activity pane is refused, and the refusal is logged on the violation as `blocked by guard readonly`;
 - the database layer itself refuses to send the signal functions (`db.ErrReadOnly`), so a code path that forgot to check is still blocked;
@@ -648,8 +691,8 @@ refreshed about once a minute; if they cannot be read, cancel and terminate are 
 (sliding window) cancel/terminate actions run across all rules. Over the cap, the least recently
 attempted violations go first (so ones a cancel does not end cannot starve the rest); the rest get an `action skipped` event and a single warning is logged
 per tick. They keep their cooldown free and are retried on later ticks. Manual actions are
-not capped, but are refused on protected sessions (a confirm-to-override flow does not exist
-yet).
+not capped, but are refused on protected sessions (there is no way to override a guard from
+the UI), and `c`/`t` in the views are refused the same way.
 
 Client backend, superuser and replication checks are repeated inside the signal statement itself, so a role altered since its attributes were last read is still not signaled; actions that signal nothing (target gone, guard refused) do not count against the caps.
 
@@ -871,8 +914,9 @@ the tunnel. The default method is `direct`, which uses `url`/fields as-is.
 | `Enter` | Drill into detail / fire action |
 | `Esc` | Back / clear filter |
 | `Shift+letter` | Sort by column |
-| `c` | Cancel query (in query detail) |
-| `t` | Terminate backend (in query/transaction detail) |
+| `c` | Cancel the selected query, after confirming (queries view, query detail) |
+| `t` | Terminate the selected session, after confirming (queries, transactions, locks, details) |
+| `y` / `n` / `Esc` | In the confirmation: yes / no / dismiss. `Enter` presses the focused button (No by default) |
 | `n` | New rule (in rules view) |
 | `e` | Edit selected rule (in rules view) |
 | `d` | Delete selected rule (in rules view) |

@@ -171,10 +171,6 @@ func (c Capabilities) Problems() []Problem {
 	return out
 }
 
-// sqlStateInsufficientPrivilege is the SQLSTATE PostgreSQL raises when a role
-// may not signal a backend.
-const sqlStateInsufficientPrivilege = "42501"
-
 // ErrInsufficientPrivilege is matched by errors.Is for signal failures caused
 // by missing privileges.
 var ErrInsufficientPrivilege = errors.New("insufficient privilege")
@@ -184,7 +180,7 @@ var ErrInsufficientPrivilege = errors.New("insufficient privilege")
 // original context. Classification never inspects message text.
 func signalError(action string, pid int, err error) error {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == sqlStateInsufficientPrivilege {
+	if errors.As(err, &pgErr) && pgErr.Code == sqlInsufficientPrivilege {
 		return fmt.Errorf("%w: cannot %s pid %d; the connecting role needs pg_signal_backend (GRANT pg_signal_backend TO <role>; see `tusk doctor`), which still cannot signal superuser sessions: %w",
 			ErrInsufficientPrivilege, action, pid, err)
 	}

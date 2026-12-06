@@ -351,6 +351,19 @@ func (s *ViolationStore) ReleaseCooldown(id uint64) {
 	}
 }
 
+// lookup returns a full copy (with its own Events) of the violation with the
+// given id.
+func (s *ViolationStore) lookup(id uint64) (Violation, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		if s.violations[i].id == id {
+			return copyViolation(s.violations[i]), true
+		}
+	}
+	return Violation{}, false
+}
+
 // get returns a sink-style copy (no Events) of the violation with the given id.
 func (s *ViolationStore) get(id uint64) (Violation, bool) {
 	s.mu.Lock()

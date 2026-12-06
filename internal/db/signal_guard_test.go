@@ -318,6 +318,51 @@ func repoSources() map[string]*ast.File {
 	return files
 }
 
+// bareSignalers lists exported functions whose name sounds like signaling that
+// take a parameter named pid, and methods of package db among them that do not
+// take a Target. A bare PID names whatever backend holds it when the signal
+// lands, so signaling goes through a verified Target or not at all.
+func bareSignalers(files map[string]*ast.File) (offenders []string, signalers int) {
+	sounds := func(name string) bool {
+		l := strings.ToLower(name)
+		return strings.Contains(l, "cancel") || strings.Contains(l, "terminate") ||
+			strings.Contains(l, "signal") || strings.Contains(l, "kill")
+	}
+	for path, f := range files {
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || !fn.Name.IsExported() || !sounds(fn.Name.Name) {
+				continue
+			}
+			takesTarget, takesPID := false, false
+			for _, field := range fn.Type.Params.List {
+				switch t := field.Type.(type) {
+				case *ast.Ident:
+					takesTarget = takesTarget || t.Name == "Target"
+				case *ast.SelectorExpr:
+					takesTarget = takesTarget || t.Sel.Name == "Target"
+				}
+				for _, n := range field.Names {
+					if l := strings.ToLower(n.Name); l == "pid" || l == "pids" {
+						takesPID = true
+					}
+				}
+			}
+			if strings.Contains(path, "internal/db/") && fn.Recv != nil {
+				signalers++
+				if !takesTarget {
+					offenders = append(offenders, path+": "+fn.Name.Name+" does not take a db.Target")
+				}
+			}
+			if takesPID {
+				offenders = append(offenders, path+": "+fn.Name.Name+" takes a PID")
+			}
+		}
+	}
+	sort.Strings(offenders)
+	return offenders, signalers
+}
+
 const cleanSignal = `package db
 
 import "fmt"
@@ -336,6 +381,24 @@ var _ = Describe("signal call sites", func() {
 
 	It("has one signalRow that checks allowSignal before using the pool", func() {
 		Expect(executorProblems(repoSources())).To(BeEmpty())
+	})
+
+	It("exports no signaling function that takes a bare PID or lacks a Target", func() {
+		offenders, signalers := bareSignalers(repoSources())
+		Expect(signalers).To(BeNumerically(">=", 2))
+		Expect(offenders).To(BeEmpty())
+	})
+
+	Describe("the bare-PID checker", func() {
+		It("flags a PID signaler and a db method without a Target", func() {
+			offenders, _ := bareSignalers(parseSources(map[string]string{"internal/db/x.go": `package db
+
+func (d *DB) CancelQuery(ctx int, pid int) error { return nil }
+func (d *DB) TerminateAll(ctx int) error { return nil }
+func (d *DB) TerminateBackendByID(ctx int, t Target) error { return nil }
+`}))
+			Expect(offenders).To(HaveLen(3)) // CancelQuery twice (no Target, takes PID), TerminateAll once
+		})
 	})
 
 	Describe("the checker itself", func() {

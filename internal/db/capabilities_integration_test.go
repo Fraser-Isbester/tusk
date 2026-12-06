@@ -55,6 +55,15 @@ var _ = Describe("Capabilities against PostgreSQL", Label("integration"), Ordere
 	// plainVictim opens a session owned by an ordinary role: pg_signal_backend
 	// can never signal superuser sessions, so a superuser victim would make
 	// the "granted" case fail for reasons unrelated to the grant.
+	// backendID identifies c's backend, as the signal methods require.
+	backendID := func(c *pgx.Conn) db.BackendID {
+		GinkgoHelper()
+		pid := int(c.PgConn().PID())
+		var start time.Time
+		Expect(c.QueryRow(ctx, "SELECT backend_start FROM pg_stat_activity WHERE pid = $1", pid).Scan(&start)).To(Succeed())
+		return db.BackendID{PID: pid, BackendStart: start}
+	}
+
 	plainVictim := func() *pgx.Conn {
 		GinkgoHelper()
 		role, _ := connectAs()
@@ -147,13 +156,13 @@ var _ = Describe("Capabilities against PostgreSQL", Label("integration"), Ordere
 		_, d := connectAs("GRANT pg_monitor")
 
 		victim := plainVictim()
-		pid := int(victim.PgConn().PID())
+		target := db.BackendTarget(backendID(victim))
 
-		for name, fn := range map[string]func(context.Context, int) error{
-			"cancel":    d.CancelQuery,
-			"terminate": d.TerminateBackend,
+		for name, fn := range map[string]func(context.Context, db.Target) error{
+			"cancel":    d.CancelQueryByID,
+			"terminate": d.TerminateBackendByID,
 		} {
-			err := fn(ctx, pid)
+			err := fn(ctx, target)
 			Expect(err).To(HaveOccurred(), name)
 			Expect(errors.Is(err, db.ErrInsufficientPrivilege)).To(BeTrue(), name)
 			var pgErr *pgconn.PgError
@@ -168,6 +177,6 @@ var _ = Describe("Capabilities against PostgreSQL", Label("integration"), Ordere
 	It("can signal other users' sessions once pg_signal_backend is granted", func() {
 		_, d := connectAs("GRANT pg_monitor", "GRANT pg_signal_backend")
 		victim := plainVictim()
-		Expect(d.TerminateBackend(ctx, int(victim.PgConn().PID()))).To(Succeed())
+		Expect(d.TerminateBackendByID(ctx, db.BackendTarget(backendID(victim)))).To(Succeed())
 	})
 })

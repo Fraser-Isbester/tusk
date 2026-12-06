@@ -67,8 +67,8 @@ type DB struct {
 }
 
 // WithReadOnly makes the DB refuse to cancel queries or terminate backends:
-// CancelQuery, TerminateBackend, CancelQueryByID and TerminateBackendByID return
-// ErrReadOnly without contacting the server. Use it for readonly profiles.
+// CancelQueryByID and TerminateBackendByID return ErrReadOnly without
+// contacting the server. Use it for readonly profiles.
 func WithReadOnly() Option { return func(o *options) { o.readOnly = true } }
 
 // New creates a new connection pool to the PostgreSQL instance identified by

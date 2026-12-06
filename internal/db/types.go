@@ -52,6 +52,13 @@ type Guard struct {
 	ClientBackendOnly bool // backend_type must be 'client backend'
 	NotSuperuser      bool // the session's role must not be rolsuper
 	NotReplication    bool // the session's role must not be rolreplication
+	// ExpectApp, when set, is the application_name the session had when the
+	// caller checked it against protect.apps and protect.self. A session that
+	// has changed it since (SET application_name) is refused: the patterns
+	// were matched against a name it no longer has. A hidden (NULL) name never
+	// matches. A role cannot change for a backend's lifetime, so protect.users
+	// needs no signal-time check beyond the pinned backend identity.
+	ExpectApp *string
 }
 
 // BackendTarget targets the session itself.
@@ -207,10 +214,13 @@ type Lock struct {
 	BlockingPID   int
 	BlockedStart  time.Time // backend_start of the blocked session
 	BlockingStart time.Time // backend_start of the blocking session
-	BlockedUser   string
-	BlockingUser  string
-	BlockedApp    string
-	BlockingApp   string
+	// BlockingXactStart is xact_start of the blocking session's transaction,
+	// the one holding the lock; zero when hidden from the monitoring role.
+	BlockingXactStart time.Time
+	BlockedUser       string
+	BlockingUser      string
+	BlockedApp        string
+	BlockingApp       string
 	// pg_stat_activity.backend_type of each side.
 	BlockedBackendType  string
 	BlockingBackendType string

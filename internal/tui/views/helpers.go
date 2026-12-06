@@ -17,6 +17,26 @@ import (
 // what the user sees.
 const ReadOnlyMessage = "profile is read-only: cancel and terminate are disabled"
 
+// restoreRow returns the table row to select after a redraw of n data rows: the
+// row now holding the identity that was selected before (want, when have),
+// and only when that is gone the old row index clamped to the table. Selecting
+// by index would leave the cursor on whatever row slid into that place, which
+// is how a key pressed a moment later could signal a different session than
+// the one the user was looking at. 0 means select nothing.
+func restoreRow[K comparable](old int, have bool, want K, n int, key func(i int) K) int {
+	if have {
+		for i := 0; i < n; i++ {
+			if key(i) == want {
+				return i + 1
+			}
+		}
+	}
+	if n == 0 || old < 1 {
+		return 0
+	}
+	return min(old, n)
+}
+
 // formatSize converts bytes to a human-readable string (B, KB, MB, GB, TB).
 func formatSize(bytes int64) string {
 	const (

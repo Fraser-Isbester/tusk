@@ -72,7 +72,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 	sleeping := func(app string) (int, <-chan error) {
 		c, pid := client(app)
 		done := pgtest.Background(ctx, c, "SELECT pg_sleep(30)")
-		DeferCleanup(func() { _ = database.CancelQuery(context.Background(), pid); <-done })
+		DeferCleanup(func() { cancelPID(database, pid); <-done })
 		Eventually(func() ([]db.Query, error) { return database.GetActiveQueries(ctx) }).
 			WithTimeout(5 * time.Second).
 			Should(ContainElement(And(HaveField("PID", pid), HaveField("WaitEvent", "PgSleep"))))
@@ -252,7 +252,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 		c, pid := client(app)
 		first := pgtest.Background(ctx, c, "SELECT pg_sleep(30)")
 		DeferCleanup(func() {
-			_ = database.CancelQuery(context.Background(), pid)
+			cancelPID(database, pid)
 			for range first {
 			}
 		})
@@ -274,11 +274,11 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 		engine.Evaluate(ctx, snapshot())
 		q1 := engine.ViolatedPIDs()[pid]
 
-		Expect(database.CancelQuery(ctx, pid)).To(Succeed()) // query 1 ends
+		Expect(database.CancelQueryByID(ctx, q1.Target)).To(Succeed()) // query 1 ends
 		Eventually(first).WithTimeout(5 * time.Second).Should(Receive())
 		second := pgtest.Background(ctx, c, "SELECT pg_sleep(30)")
 		DeferCleanup(func() {
-			_ = database.CancelQuery(context.Background(), pid)
+			cancelPID(database, pid)
 			for range second {
 			}
 		})

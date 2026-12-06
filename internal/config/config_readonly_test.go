@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -29,7 +30,7 @@ var _ = Describe("readonly wiring", func() {
 		Expect(yaml.Unmarshal([]byte("url: "+dsn+"\nreadonly: true\n"), &p)).To(Succeed())
 		d := newDB(p)
 		Expect(d.ReadOnly()).To(BeTrue())
-		Expect(d.TerminateBackend(context.Background(), 1)).To(MatchError(db.ErrReadOnly))
+		Expect(d.TerminateBackendByID(context.Background(), db.BackendTarget(db.BackendID{PID: 1, BackendStart: time.Now()}))).To(MatchError(db.ErrReadOnly))
 	})
 
 	It("builds a normal DB otherwise", func() {

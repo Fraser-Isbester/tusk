@@ -26,6 +26,7 @@ type session struct {
 	color       string
 	connUser    string
 	readonly    bool
+	confirm     bool // ask before cancel and terminate (profile confirm_kills, default true)
 	ruleConfigs []rules.RuleConfig
 	safety      rules.Safety
 }
@@ -68,6 +69,7 @@ func main() {
 					color:       res.Profile.Color,
 					connUser:    res.Profile.User,
 					readonly:    res.Profile.Readonly,
+					confirm:     res.Profile.ConfirmKillsEnabled(),
 					ruleConfigs: res.Profile.Rules,
 				}
 			}
@@ -95,7 +97,8 @@ func main() {
 				}
 			}
 
-			app := tui.NewApp(sess.db, cfg, sess.profileName, sess.color, sess.connUser, sess.readonly, engine)
+			app := tui.NewApp(sess.db, cfg, sess.profileName, sess.color, sess.connUser, sess.readonly, engine,
+				tui.WithSafety(sess.safety), tui.WithConfirmKills(sess.confirm))
 			if err := app.Run(); err != nil {
 				return fmt.Errorf("running tusk: %w", err)
 			}
@@ -171,6 +174,7 @@ func connectProfile(profile config.Profile, name string) (*session, string) {
 		color:       profile.Color,
 		connUser:    profile.User,
 		readonly:    profile.Readonly,
+		confirm:     profile.ConfirmKillsEnabled(),
 		ruleConfigs: profile.Rules,
 	}, ""
 }

@@ -19,6 +19,7 @@ type Connections struct {
 	table      *tview.Table
 	db         *db.DB
 	conns      []db.ConnectionGroup
+	visible    []db.ConnectionGroup // the rows drawn, in order, after filtering
 	filterText string
 	mu         sync.Mutex
 	ticker     *time.Ticker
@@ -87,10 +88,10 @@ func (v *Connections) SelectedUser() (string, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	idx := row - 1
-	if idx < 0 || idx >= len(v.conns) {
+	if idx < 0 || idx >= len(v.visible) {
 		return "", false
 	}
-	return v.conns[idx].User, true
+	return v.visible[idx].User, true
 }
 
 // SetFilter sets the filter text for searching across all columns.
@@ -132,6 +133,7 @@ func (v *Connections) render() {
 		v.table.SetCell(0, i, cell)
 	}
 
+	v.visible = v.visible[:0]
 	row := 1
 	for _, c := range v.conns {
 		count := fmt.Sprintf("%d", c.Count)
@@ -150,6 +152,7 @@ func (v *Connections) render() {
 			}
 		}
 
+		v.visible = append(v.visible, c)
 		color := tcell.ColorWhite
 		v.table.SetCell(row, 0, tview.NewTableCell(c.User).SetTextColor(color))
 		v.table.SetCell(row, 1, tview.NewTableCell(c.App).SetTextColor(color).SetExpansion(1))

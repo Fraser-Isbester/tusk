@@ -77,10 +77,8 @@ var _ = Describe("read-only DB against PostgreSQL", Label("integration"), Ordere
 		queryTarget := db.QueryTarget(v.id, time.Now())
 
 		for name, err := range map[string]error{
-			"CancelQuery":          readonly.CancelQuery(ctx, v.pid),
 			"CancelQueryByID":      readonly.CancelQueryByID(ctx, target),
 			"CancelQueryByID/qry":  readonly.CancelQueryByID(ctx, queryTarget),
-			"TerminateBackend":     readonly.TerminateBackend(ctx, v.pid),
 			"TerminateBackendByID": readonly.TerminateBackendByID(ctx, target),
 		} {
 			Expect(errors.Is(err, db.ErrReadOnly)).To(BeTrue(), name)
@@ -93,7 +91,7 @@ var _ = Describe("read-only DB against PostgreSQL", Label("integration"), Ordere
 
 		// The same victim is signalable by a DB that is not read-only, so the
 		// refusals above are down to the option and not to the setup.
-		Expect(normal.CancelQuery(ctx, v.pid)).To(Succeed())
+		Expect(normal.CancelQueryByID(ctx, db.BackendTarget(v.id))).To(Succeed())
 		Eventually(v.done).WithTimeout(5 * time.Second).Should(Receive(HaveOccurred()))
 	})
 
