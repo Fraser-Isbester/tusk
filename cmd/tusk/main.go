@@ -27,7 +27,8 @@ type session struct {
 	refresh     time.Duration // the profile's refresh_interval; 0 when unset
 	connUser    string
 	readonly    bool
-	confirm     bool // ask before cancel and terminate (profile confirm_kills, default true)
+	confirm     bool   // ask before cancel and terminate (profile confirm_kills, default true)
+	clipboard   string // the profile's raw clipboard setting; "" falls back to the top-level one
 	ruleConfigs []rules.RuleConfig
 	safety      rules.Safety
 }
@@ -77,6 +78,7 @@ func main() {
 					connUser:    res.Profile.User,
 					readonly:    res.Profile.Readonly,
 					confirm:     res.Profile.ConfirmKillsEnabled(),
+					clipboard:   res.Profile.Clipboard,
 					ruleConfigs: res.Profile.Rules,
 				}
 			}
@@ -109,8 +111,13 @@ func main() {
 				return fmt.Errorf("profile %q: %w", sess.profileName, err)
 			}
 
+			clipMode, err := config.ResolveClipboard(cfg, sess.clipboard)
+			if err != nil {
+				return fmt.Errorf("profile %q: %w", sess.profileName, err)
+			}
+
 			app := tui.NewApp(sess.db, cfg, sess.profileName, sess.color, sess.connUser, sess.readonly, engine,
-				tui.WithSafety(sess.safety), tui.WithConfirmKills(sess.confirm), tui.WithRefreshInterval(refresh))
+				tui.WithSafety(sess.safety), tui.WithConfirmKills(sess.confirm), tui.WithRefreshInterval(refresh), tui.WithClipboardMode(clipMode))
 			if err := app.Run(); err != nil {
 				return fmt.Errorf("running tusk: %w", err)
 			}
@@ -192,6 +199,7 @@ func connectProfile(profile config.Profile, name string) (*session, string) {
 		connUser:    profile.User,
 		readonly:    profile.Readonly,
 		confirm:     profile.ConfirmKillsEnabled(),
+		clipboard:   profile.Clipboard,
 		ruleConfigs: profile.Rules,
 	}, ""
 }
