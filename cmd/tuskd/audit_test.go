@@ -21,7 +21,7 @@ import (
 var _ = Describe("audit output", func() {
 	It("writes one JSON line per event to --audit-file and flushes on close", func() {
 		path := filepath.Join(GinkgoT().TempDir(), "audit.jsonl")
-		out, closeAudit, err := openAudit(path, io.Discard)
+		out, closeAudit, _, err := openAudit(path, io.Discard)
 		Expect(err).NotTo(HaveOccurred())
 
 		engine := rules.NewEngine(nil, nil, 5*time.Minute, 100)
@@ -48,7 +48,7 @@ var _ = Describe("audit output", func() {
 
 	It("uses stdout for '-' and never closes it", func() {
 		var buf bytes.Buffer
-		out, closeAudit, err := openAudit("-", &buf)
+		out, closeAudit, _, err := openAudit("-", &buf)
 		Expect(err).NotTo(HaveOccurred())
 		_, err = out.Write([]byte("x"))
 		Expect(err).NotTo(HaveOccurred())
@@ -60,7 +60,7 @@ var _ = Describe("audit output", func() {
 	})
 
 	It("fails when the audit file cannot be opened", func() {
-		_, _, err := openAudit(filepath.Join(GinkgoT().TempDir(), "missing", "a.jsonl"), io.Discard)
+		_, _, _, err := openAudit(filepath.Join(GinkgoT().TempDir(), "missing", "a.jsonl"), io.Discard)
 		Expect(err).To(HaveOccurred())
 	})
 
