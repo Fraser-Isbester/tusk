@@ -219,6 +219,10 @@
                 <td><code>readonly</code></td>
                 <td>Profile-level: forces all rules to dry-run</td>
               </tr>
+              <tr>
+                <td><code>confirm_kills</code></td>
+                <td>Profile-level: <code>false</code> skips the confirmation for <code>c</code> and <code>t</code> (default <code>true</code>)</td>
+              </tr>
             </tbody>
           </table>
           <p class="muted">
@@ -250,8 +254,9 @@
               <tr><td><code>Enter</code></td><td>Drill into detail / fire action</td></tr>
               <tr><td><code>Esc</code></td><td>Back / clear filter</td></tr>
               <tr><td><code>Shift+letter</code></td><td>Sort by column</td></tr>
-              <tr><td><code>c</code></td><td>Cancel query (in query detail)</td></tr>
-              <tr><td><code>t</code></td><td>Terminate backend (in query/transaction detail)</td></tr>
+              <tr><td><code>c</code></td><td>Cancel the selected query, after confirming (queries view, query detail)</td></tr>
+              <tr><td><code>t</code></td><td>Terminate the selected session while it still runs what is shown, after confirming (queries, transactions, locks, details)</td></tr>
+              <tr><td><code>y</code> / <code>n</code> / <code>Esc</code></td><td>In the confirmation: yes / no / dismiss. <code>Enter</code> presses the focused button (No by default)</td></tr>
               <tr><td><code>q</code></td><td>Quit</td></tr>
             </tbody>
           </table>

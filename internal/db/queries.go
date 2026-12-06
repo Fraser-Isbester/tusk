@@ -136,7 +136,7 @@ ORDER BY a.xact_start ASC
 
 const queryLocks = `
 SELECT blocked.pid, blocking.pid,
-       ba.backend_start, bka.backend_start,
+       ba.backend_start, bka.backend_start, bka.xact_start,
        COALESCE(ba.usename, ''), COALESCE(bka.usename, ''),
        COALESCE(ba.application_name, ''), COALESCE(bka.application_name, ''),
        COALESCE(ba.backend_type, ''), COALESCE(bka.backend_type, ''),
@@ -525,13 +525,14 @@ func (d *DB) GetLocks(ctx context.Context) ([]Lock, error) {
 			l       Lock
 			waitSec float64
 			// NULL when the role may not see the sessions' details.
-			blockedStart, blockingStart sql.NullTime
+			blockedStart, blockingStart, blockingXact sql.NullTime
 		)
 		if err := rows.Scan(
 			&l.BlockedPID,
 			&l.BlockingPID,
 			&blockedStart,
 			&blockingStart,
+			&blockingXact,
 			&l.BlockedUser,
 			&l.BlockingUser,
 			&l.BlockedApp,
@@ -547,6 +548,7 @@ func (d *DB) GetLocks(ctx context.Context) ([]Lock, error) {
 			return nil, fmt.Errorf("scanning lock row: %w", err)
 		}
 		l.BlockedStart, l.BlockingStart = blockedStart.Time, blockingStart.Time
+		l.BlockingXactStart = blockingXact.Time
 		l.WaitDuration = time.Duration(waitSec * float64(time.Second))
 		locks = append(locks, l)
 	}

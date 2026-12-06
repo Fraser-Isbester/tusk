@@ -14,7 +14,26 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// There is deliberately no way to signal a bare PID: Postgres reuses PIDs, and
+// a pooled backend runs a different statement every few milliseconds, so a PID
+// names whatever happens to live there when the signal lands. Every exported
+// signaling method takes a Target, which the signal statement verifies; a spec
+// fails if one that does not is added.
+
+// sqlInsufficientPrivilege is SQLSTATE 42501: pg_cancel_backend and
+// pg_terminate_backend raise it for a session the role may not signal.
+const sqlInsufficientPrivilege = "42501"
+
+// IsInsufficientPrivilege reports whether err is Postgres refusing the signal
+// for lack of privilege (pg_signal_backend, or membership in the target's
+// role). It goes by SQLSTATE, never by message text, which is localized.
+func IsInsufficientPrivilege(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == sqlInsufficientPrivilege
+}
 
 // ErrReadOnly is returned, with nothing sent to the server, by every method
 // that would cancel a query or terminate a backend on a DB created with
@@ -43,8 +62,8 @@ const (
 )
 
 // signalRow is the one place that sends a signal. It checks allowSignal first,
-// then runs the signal as pid (a bare PID, when t is nil) or against t, whose
-// identity and guards are verified in the same statement. It returns the name
+// then runs the signal against t, whose identity and guards are verified in the
+// same statement. There is no bare-PID form. It returns the name
 // of the function it called, for messages, and the row to Scan.
 //
 // By target, the identity check, the guard check and the signal are one
@@ -54,16 +73,13 @@ const (
 // same pg_stat_activity row and pg_roles snapshot as the signal, and a hidden
 // backend_type or usesysid counts as a refusal. CASE evaluates the signal only
 // when no guard refused. refused is NULL when the signal was sent.
-func (d *DB) signalRow(ctx context.Context, op signalOp, pid int, t *Target) (string, pgx.Row, error) {
+func (d *DB) signalRow(ctx context.Context, op signalOp, t *Target) (string, pgx.Row, error) {
 	if err := d.allowSignal(); err != nil {
 		return "", nil, err
 	}
 	fn := "pg_cancel_backend"
 	if op == opTerminate {
 		fn = "pg_terminate_backend"
-	}
-	if t == nil {
-		return fn, d.pool.QueryRow(ctx, "SELECT "+fn+"($1)", pid), nil
 	}
 	if !t.Known() {
 		return fn, nil, fmt.Errorf("pid %d: %w", t.Backend.PID, ErrIdentityUnknown)
@@ -77,6 +93,7 @@ FROM (
   SELECT a.pid,
     CASE
       WHEN $5::boolean AND a.backend_type IS DISTINCT FROM 'client backend' THEN 'backend_type'
+      WHEN $8::text IS NOT NULL AND a.application_name IS DISTINCT FROM $8::text THEN 'app_changed'
       WHEN ($6::boolean OR $7::boolean) AND r.oid IS NULL THEN 'role_unknown'
       WHEN $6::boolean AND r.rolsuper THEN 'superuser'
       WHEN $7::boolean AND r.rolreplication THEN 'replication'
@@ -88,37 +105,7 @@ FROM (
     AND ($3::text <> 'query' OR a.query_start = $4::timestamptz)
 ) g`
 	return fn, d.pool.QueryRow(ctx, fmt.Sprintf(byTarget, fn), t.Backend.PID, t.Backend.BackendStart,
-		string(t.Scope), start, t.Guard.ClientBackendOnly, t.Guard.NotSuperuser, t.Guard.NotReplication), nil
-}
-
-// signalPID cancels or terminates a bare PID, with no identity check.
-func (d *DB) signalPID(ctx context.Context, op signalOp, pid int) error {
-	fn, row, err := d.signalRow(ctx, op, pid, nil)
-	if err != nil {
-		return err
-	}
-	var ok bool
-	if err := row.Scan(&ok); err != nil {
-		action := "terminate"
-		if op == opCancel {
-			action = "cancel query for"
-		}
-		return signalError(action, pid, err)
-	}
-	if !ok {
-		return fmt.Errorf("%s(%d) returned false", fn, pid)
-	}
-	return nil
-}
-
-// CancelQuery cancels the current query of the given PID.
-func (d *DB) CancelQuery(ctx context.Context, pid int) error {
-	return d.signalPID(ctx, opCancel, pid)
-}
-
-// TerminateBackend terminates the given PID.
-func (d *DB) TerminateBackend(ctx context.Context, pid int) error {
-	return d.signalPID(ctx, opTerminate, pid)
+		string(t.Scope), start, t.Guard.ClientBackendOnly, t.Guard.NotSuperuser, t.Guard.NotReplication, t.Guard.ExpectApp), nil
 }
 
 // CancelQueryByID cancels the current query of the target, which must match
@@ -135,7 +122,7 @@ func (d *DB) TerminateBackendByID(ctx context.Context, t Target) error {
 }
 
 func (d *DB) signalByTarget(ctx context.Context, op signalOp, t Target) error {
-	fn, row, err := d.signalRow(ctx, op, t.Backend.PID, &t)
+	fn, row, err := d.signalRow(ctx, op, &t)
 	if err != nil {
 		return err
 	}
@@ -148,7 +135,12 @@ func (d *DB) signalByTarget(ctx context.Context, op signalOp, t Target) error {
 		return fmt.Errorf("pid %d (started %s): %w", t.Backend.PID, t.Backend.BackendStart.Format(time.RFC3339Nano), ErrBackendGone)
 	}
 	if err != nil {
-		return fmt.Errorf("%s for pid %d: %w", fn, t.Backend.PID, err)
+		action := "terminate"
+		if op == opCancel {
+			action = "cancel query for"
+		}
+		// A missing privilege (42501) becomes an actionable message.
+		return signalError(action, t.Backend.PID, err)
 	}
 	if refused != nil {
 		return &GuardedError{PID: t.Backend.PID, Reason: *refused}
