@@ -1,0 +1,79 @@
+# Example: run tuskd in a cluster against a database it can reach directly.
+# The config contains the database password, so it lives in a Secret.
+# Edit the profile, then: kubectl apply -f tuskd.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tuskd-config
+  labels:
+    app.kubernetes.io/name: tuskd
+type: Opaque
+stringData:
+  config.yaml: |
+    default_profile: production
+    profiles:
+      production:
+        host: postgres.databases.svc.cluster.local
+        port: 5432
+        user: monitor
+        password: change-me
+        database: appdb
+        sslmode: require
+        rules:
+          - name: kill-idle-in-txn
+            resource: transaction
+            when: "state == 'idle in transaction' && xact_duration > duration('5m')"
+            action: terminate
+            cooldown: 5m
+            dry_run: true # review the logs, then set to false to enforce
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tuskd
+  labels:
+    app.kubernetes.io/name: tuskd
+spec:
+  replicas: 1 # one evaluator per database; more replicas would act twice
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tuskd
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tuskd
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tuskd
+          image: ghcr.io/fraser-isbester/tuskd:latest # pin a version in production
+          args: ["-P", "production"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/tusk
+              readOnly: true
+      volumes:
+        - name: config
+          secret:
+            secretName: tuskd-config
+            defaultMode: 0440

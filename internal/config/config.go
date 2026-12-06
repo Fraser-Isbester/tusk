@@ -102,8 +102,32 @@ func (p Profile) DSN(host string, port int) string {
 	return u.String()
 }
 
-// configPath returns the default configuration file path (~/.config/tusk/config.yaml).
+// EnvConfig is the environment variable that overrides the config file path.
+const EnvConfig = "TUSK_CONFIG"
+
+// pathOverride is set from the --config flag by SetPath.
+var pathOverride string
+
+// SetPath sets the config file path from the --config flag. It takes
+// precedence over TUSK_CONFIG, which takes precedence over the default
+// ~/.config/tusk/config.yaml. An empty path leaves the override unset.
+// Load, SaveProfile and SaveProfileRules all use the resolved path.
+func SetPath(path string) { pathOverride = path }
+
+// explicitPath returns the path chosen by --config or TUSK_CONFIG, if any.
+func explicitPath() string {
+	if pathOverride != "" {
+		return pathOverride
+	}
+	return os.Getenv(EnvConfig)
+}
+
+// configPath resolves the config file path: --config flag, then TUSK_CONFIG,
+// then ~/.config/tusk/config.yaml.
 func configPath() (string, error) {
+	if p := explicitPath(); p != "" {
+		return p, nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("determining home directory: %w", err)
@@ -112,12 +136,15 @@ func configPath() (string, error) {
 }
 
 // Load reads the Tusk configuration. It tries, in order:
-//  1. ~/.config/tusk/config.yaml
+//  1. the --config flag (see SetPath), else TUSK_CONFIG, else
+//     ~/.config/tusk/config.yaml
 //  2. DATABASE_URL environment variable
 //  3. PG* environment variables (PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE)
 //  4. Sensible defaults (localhost:5432, user postgres)
+//
+// A missing default file falls through to 2-4, but a file named explicitly via
+// --config or TUSK_CONFIG that cannot be read is an error.
 func Load() (*Config, error) {
-	// Try config file first.
 	cfgPath, err := configPath()
 	if err == nil {
 		data, readErr := os.ReadFile(cfgPath) //nolint:gosec // path from configPath(), not user input
@@ -128,6 +155,9 @@ func Load() (*Config, error) {
 			}
 			applyProfileDefaults(cfg)
 			return cfg, nil
+		}
+		if explicitPath() != "" {
+			return nil, fmt.Errorf("reading config %s: %w", cfgPath, readErr)
 		}
 	}
 
@@ -216,7 +246,7 @@ func envOrDefault(key, fallback string) string {
 }
 
 // SaveProfileRules writes ruleConfigs back to the given profile in
-// ~/.config/tusk/config.yaml, replacing only that profile's `rules:` sequence.
+// the resolved config file (see SetPath), replacing only that profile's `rules:` sequence.
 //
 // It edits the file's YAML node tree in place rather than re-marshaling the
 // whole Config, so comments, key ordering, and every other field (other
@@ -251,7 +281,7 @@ func SaveProfileRules(profileName string, ruleConfigs []rules.RuleConfig) error 
 	return writeConfigRoot(path, root)
 }
 
-// SaveProfile writes p to profiles.<name> in ~/.config/tusk/config.yaml,
+// SaveProfile writes p to profiles.<name> in the resolved config file (see SetPath),
 // preserving comments and every other profile (same node-edit approach as
 // SaveProfileRules). An existing profile's rules: node is carried over when p
 // has no rules, so saving connection details from the setup screen never drops

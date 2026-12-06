@@ -74,6 +74,33 @@ nfpms:
     scripts:
       preinstall: packaging/preinstall.sh
 
+# Container image for the daemon only, pushed to GHCR on tagged releases.
+# `dockers_v2` builds and pushes the multi-arch manifest in one buildx step;
+# under --snapshot it builds per-arch local images and pushes nothing. Needs a
+# prior `docker login ghcr.io` (done in the release workflow).
+dockers_v2:
+  - id: tuskd
+    ids: [tuskd]
+    dockerfile: Dockerfile
+    images:
+      - ghcr.io/fraser-isbester/tuskd
+    tags:
+      - "{{ .Version }}"
+      # Floating tags only move for stable releases.
+      - '{{ if not .Prerelease }}{{ .Major }}.{{ .Minor }}{{ end }}'
+      - '{{ if not .Prerelease }}latest{{ end }}'
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      "org.opencontainers.image.title": tuskd
+      "org.opencontainers.image.description": Headless rules daemon for PostgreSQL monitoring
+      "org.opencontainers.image.source": https://github.com/Fraser-Isbester/tusk
+      "org.opencontainers.image.version": "{{ .Version }}"
+      "org.opencontainers.image.revision": "{{ .FullCommit }}"
+      "org.opencontainers.image.created": "{{ .Date }}"
+      "org.opencontainers.image.licenses": MIT
+
 # Homebrew cask (GoReleaser deprecated `brews` for prebuilt binaries). Uploads
 # to the tap only when HOMEBREW_TAP_TOKEN is set and the tag is not a
 # prerelease; otherwise the cask is only written to dist/.

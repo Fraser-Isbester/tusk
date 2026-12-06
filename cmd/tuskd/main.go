@@ -23,7 +23,7 @@ import (
 )
 
 func main() {
-	var profileFlag string
+	var profileFlag, configFlag string
 	var intervalFlag time.Duration
 
 	rootCmd := &cobra.Command{
@@ -36,6 +36,7 @@ func main() {
 				return fmt.Errorf("interval must be positive, got %s", intervalFlag)
 			}
 
+			config.SetPath(configFlag)
 			cfg, err := config.Load()
 			if err != nil {
 				return fmt.Errorf("loading config: %w", err)
@@ -85,6 +86,7 @@ func main() {
 	}
 
 	rootCmd.SetVersionTemplate("tuskd {{.Version}}\n")
+	rootCmd.Flags().StringVar(&configFlag, "config", "", "config file path (default $TUSK_CONFIG, else ~/.config/tusk/config.yaml)")
 	rootCmd.Flags().StringVarP(&profileFlag, "profile", "P", "", "connection profile name from config file")
 	rootCmd.Flags().DurationVarP(&intervalFlag, "interval", "i", 2*time.Second, "polling interval")
 
