@@ -17,8 +17,8 @@ import (
 // Exit codes for the `tusk rules` subcommands.
 const (
 	exitOK       = 0 // success; for validate: no error findings (and no warnings under --strict)
-	exitFindings = 1 // validate: error findings (or warnings under --strict); init: refused, profile already has rules
-	exitUsage    = 2 // bad flags/arguments, unknown profile, or the config could not be loaded or written
+	exitFindings = 1 // validate: error findings (or warnings under --strict); init: refused, profile already has rules; test: invalid rule or CEL evaluation errors
+	exitUsage    = 2 // bad flags/arguments, unknown profile or rule, config could not be loaded or written, or (test) the database was unreachable
 )
 
 // exitError carries a process exit code out of a cobra RunE. The message has
@@ -44,18 +44,24 @@ func exitCodeFor(err error) int {
 	return 1
 }
 
-// newRulesCmd builds the `tusk rules` command tree. Everything under it works
-// offline: it reads and writes the config file but never connects to Postgres.
+// newRulesCmd builds the `tusk rules` command tree against a real database.
 func newRulesCmd() *cobra.Command {
+	return newRulesCmdWith(productionRulesTestDeps())
+}
+
+// newRulesCmdWith builds the command tree with injected `rules test`
+// dependencies. validate and init work offline (they read and write the config
+// file but never connect to Postgres); test only reads database state.
+func newRulesCmdWith(testDeps rulesTestDeps) *cobra.Command {
 	rulesCmd := &cobra.Command{
 		Use:   "rules",
-		Short: "Validate and bootstrap rules (offline, no database connection)",
+		Short: "Validate, bootstrap and test rules (only `test` connects, read-only)",
 		Args:  noArgs,
 	}
 	rulesCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return &exitError{code: exitUsage, err: err}
 	})
-	rulesCmd.AddCommand(newRulesValidateCmd(), newRulesInitCmd())
+	rulesCmd.AddCommand(newRulesValidateCmd(), newRulesInitCmd(), newRulesTestCmd(testDeps))
 	return rulesCmd
 }
 
