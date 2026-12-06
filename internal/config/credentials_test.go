@@ -59,7 +59,7 @@ func isolateLibpqEnv(home string) {
 func writeFile(path, body string, mode os.FileMode) {
 	GinkgoHelper()
 	Expect(os.MkdirAll(filepath.Dir(path), 0o750)).To(Succeed())
-	Expect(os.WriteFile(path, []byte(body), mode)).To(Succeed())
+	Expect(os.WriteFile(path, []byte(body), mode)).To(Succeed()) //nolint:gosec // test-controlled temp path
 	Expect(os.Chmod(path, mode)).To(Succeed())
 }
 

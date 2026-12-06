@@ -84,7 +84,7 @@ func main() {
 			}
 			defer func() { _ = closeTunnel() }()
 
-			database, err := db.New(target.DSN, target.Options()...)
+			database, err := db.New(target.DSN, append(target.Options(), profile.DBOptions()...)...)
 			if err != nil {
 				return fmt.Errorf("connecting to database: %w", err)
 			}
@@ -112,7 +112,7 @@ func main() {
 			if err != nil {
 				return fmt.Errorf("profile %q: %w", profileName, err)
 			}
-			engineOpts := []rules.Option{rules.WithSafety(safety)}
+			engineOpts := rules.EngineOptions(safety, profile.Readonly)
 			if aw.gate != nil {
 				engineOpts = append(engineOpts, rules.WithActionGate(aw.gate))
 			}
@@ -141,6 +141,9 @@ func main() {
 
 			slog.Info("tuskd started", "version", version.String(), "profile", profileName, "rules", engine.RuleCount(), "notifiers", len(plan.Specs), "interval", intervalFlag.String())
 			slog.Info("tuskd safety", "limits", safety.Summary())
+			if profile.Readonly {
+				slog.Info("profile is readonly: every rule action is a dry-run annotation, and cancel and terminate are refused by the database layer", "profile", profileName)
+			}
 			logCapabilities(context.Background(), database, profile.Rules)
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

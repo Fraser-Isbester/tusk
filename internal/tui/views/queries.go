@@ -31,9 +31,13 @@ type Queries struct {
 	sortCol     string           // column name to sort by, "" for default
 	sortAsc     bool             // true=ascending, false=descending
 	poller      *snapshot.Poller
+	notify      func(string) // shows a one-line message; called on the UI goroutine
 	mu          sync.Mutex
 	done        chan struct{}
 }
+
+// SetNotify sets where one-line messages (such as the read-only refusal) go.
+func (v *Queries) SetNotify(f func(string)) { v.notify = f }
 
 // NewQueriesView creates a new Queries view.
 func NewQueriesView(database *db.DB, poller *snapshot.Poller) *Queries {
@@ -81,6 +85,12 @@ func NewQueriesView(database *db.DB, poller *snapshot.Poller) *Queries {
 			pid := v.pidAtRow(row)
 			if pid != 0 {
 				ctx := context.Background()
+				if r := event.Rune(); (r == 'c' || r == 't') && v.db.ReadOnly() {
+					if v.notify != nil {
+						v.notify(ReadOnlyMessage)
+					}
+					return nil
+				}
 				switch event.Rune() {
 				case 'c':
 					_ = v.db.CancelQuery(ctx, pid)
