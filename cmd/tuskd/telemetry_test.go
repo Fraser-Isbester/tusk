@@ -285,7 +285,7 @@ var _ = Describe("telemetry", func() {
 			engine.SetEventSink(tel)
 			tel.SetRules(engine.Rules())
 			tel.MarkConfigLoaded()
-			rl = &reloader{load: config.Load, profileFlag: "p", engine: engine, conn: connectionOf(p), obs: tel}
+			rl = &reloader{load: config.Load, profile: "p", engine: engine, conn: connectionOf(p), obs: tel}
 		})
 
 		It("exports the initial rule counts and config timestamp", func() {
