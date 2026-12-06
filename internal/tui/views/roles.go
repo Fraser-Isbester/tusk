@@ -22,6 +22,7 @@ type Roles struct {
 	db         *db.DB
 	fetch      func(context.Context) ([]db.RoleInfo, error)
 	roles      []db.RoleInfo
+	shown      []db.RoleInfo // rows on screen: roles through the filter
 	filterText string
 	status     fetchStatus
 	health     health.Reporter
@@ -102,11 +103,25 @@ func (v *Roles) SelectedRole() (string, bool) {
 	row, _ := v.table.GetSelection()
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	idx := row - 1
-	if idx < 0 || idx >= len(v.roles) {
+	if row < 1 || row > len(v.shown) {
 		return "", false
 	}
-	return v.roles[idx].Name, true
+	return v.shown[row-1].Name, true
+}
+
+// SetFetch replaces the row source, for specs that run the view without a
+// database. Call it before Start.
+func (v *Roles) SetFetch(f func(context.Context) ([]db.RoleInfo, error)) { v.fetch = f }
+
+// Load replaces the rows as a successful fetch would and redraws. It lets a
+// caller that already holds the rows (and the specs) fill the view without a
+// database; call it on the UI goroutine.
+func (v *Roles) Load(rows []db.RoleInfo) {
+	v.mu.Lock()
+	v.roles = rows
+	v.status.succeeded(time.Now())
+	v.mu.Unlock()
+	v.render()
 }
 
 // SetFilter sets the filter text for searching across all columns.
@@ -135,6 +150,10 @@ func (v *Roles) render() {
 	defer v.mu.Unlock()
 
 	selectedRow, _ := v.table.GetSelection()
+	var prevKey string
+	if selectedRow >= 1 && selectedRow <= len(v.shown) {
+		prevKey = v.shown[selectedRow-1].Name
+	}
 
 	v.table.Clear()
 	v.status.decorate(v.table)
@@ -153,9 +172,11 @@ func (v *Roles) render() {
 
 	v.status.placeholder(v.table)
 
+	v.shown = v.shown[:0]
+	var keys []string
 	row := 1
 	for _, r := range v.roles {
-		color := tcell.ColorWhite
+		color := theme.ColorFg
 
 		connLimit := fmt.Sprintf("%d", r.ConnLimit)
 		if r.ConnLimit == -1 {
@@ -181,16 +202,16 @@ func (v *Roles) render() {
 			}
 		}
 
-		v.table.SetCell(row, 0, tview.NewTableCell(r.Name).SetTextColor(color).SetExpansion(1))
+		v.table.SetCell(row, 0, tview.NewTableCell(escapeTags(r.Name)).SetTextColor(color).SetExpansion(1))
 		v.table.SetCell(row, 1, tview.NewTableCell(superuser).SetTextColor(color))
 		v.table.SetCell(row, 2, tview.NewTableCell(createrole).SetTextColor(color))
 		v.table.SetCell(row, 3, tview.NewTableCell(createdb).SetTextColor(color))
 		v.table.SetCell(row, 4, tview.NewTableCell(login).SetTextColor(color))
 		v.table.SetCell(row, 5, tview.NewTableCell(connLimit).SetTextColor(color))
+		v.shown = append(v.shown, r)
+		keys = append(keys, r.Name)
 		row++
 	}
 
-	if selectedRow > 0 && selectedRow < v.table.GetRowCount() {
-		v.table.Select(selectedRow, 0)
-	}
+	reselect(v.table, selectedRow, prevKey, keys)
 }
