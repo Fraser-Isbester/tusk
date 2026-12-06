@@ -47,6 +47,20 @@ func (f *faultyAudit) Sync() error {
 func (f *faultyAudit) fail(err error) { f.mu.Lock(); f.writeErr = err; f.mu.Unlock() }
 func (f *faultyAudit) text() string   { f.mu.Lock(); defer f.mu.Unlock(); return f.buf.String() }
 
+// plainRoles is a rules.Directory in which every listed role is an ordinary
+// one (not superuser, not replication), so the blast-radius guards allow it.
+type plainRoles []string
+
+func (p plainRoles) RoleAttributes(context.Context) ([]db.RoleAttr, error) {
+	attrs := make([]db.RoleAttr, len(p))
+	for i, name := range p {
+		attrs[i] = db.RoleAttr{Name: name}
+	}
+	return attrs, nil
+}
+
+func (plainRoles) OwnBackend(int) bool { return false }
+
 // execCounter stands in for terminate: it counts what would have been sent.
 type execCounter struct {
 	mu sync.Mutex
@@ -94,13 +108,14 @@ var _ = Describe("--audit-required", func() {
 		r := mustRule("kill", "query", "true", "log")
 		r.DryRun = false
 		r.Action = exec
-		engine := rules.NewEngine([]rules.Rule{r}, nil, time.Minute, 100, opts...)
+		opts = append(opts, rules.WithRetention(time.Minute, 100), rules.WithDirectory(plainRoles{"app_user"}))
+		engine := rules.NewEngine([]rules.Rule{r}, nil, opts...)
 		engine.SetEventSink(multiSink{aw.sink, tel})
 		tel.SetRules(engine.Rules())
 		return engine, aw
 	}
 	tick := func(engine *rules.Engine) {
-		evaluate(context.Background(), engine, fetch(&fakeSource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 5, State: "active"}}}}))
+		evaluate(context.Background(), engine, fetch(&fakeSource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 5, State: "active", BackendType: "client backend", User: "app_user"}}}}))
 	}
 	readyz := func() *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
@@ -243,7 +258,7 @@ var _ = Describe("--audit-required", func() {
 			})
 			rl := &reloader{
 				load:        func() (*config.Config, error) { return nil, errors.New("no config") },
-				engine:      rules.NewEngine(nil, nil, time.Minute, 10),
+				engine:      rules.NewEngine(nil, nil, rules.WithRetention(time.Minute, 10)),
 				reopenAudit: aw.reopen,
 			}
 			Expect(rl.Reload()).To(HaveOccurred())

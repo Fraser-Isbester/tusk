@@ -217,7 +217,7 @@ var _ = Describe("JSONSink", func() {
 
 	It("receives every event of a real engine run", func() {
 		var buf bytes.Buffer
-		engine := rules.NewEngine(nil, nil, time.Minute, 10)
+		engine := rules.NewEngine(nil, nil, rules.WithRetention(time.Minute, 10))
 		built, err := rules.BuildRules([]rules.RuleConfig{{Name: "r", Resource: "query", When: "true", Action: "log"}}, false)
 		Expect(err).NotTo(HaveOccurred())
 		engine.UpdateRules(built)

@@ -87,6 +87,9 @@ type Violation struct {
 	// rather than through a pointer into the store's slice, which Prune and the
 	// maxSize trim move out from under them.
 	id uint64
+	// attempt orders attempts across violations: 0 until the engine first
+	// tried the violation's action, then the engine's attempt counter.
+	attempt uint64
 }
 
 // ID identifies the violation within its store (unique per process run); pass
@@ -94,7 +97,7 @@ type Violation struct {
 func (v Violation) ID() uint64 { return v.id }
 
 // LastEvent returns the most recent event, or a zero event if empty.
-func (v *Violation) LastEvent() ViolationEvent {
+func (v Violation) LastEvent() ViolationEvent {
 	if len(v.Events) == 0 {
 		return ViolationEvent{}
 	}
@@ -102,7 +105,7 @@ func (v *Violation) LastEvent() ViolationEvent {
 }
 
 // CreatedAt returns the timestamp of the first event.
-func (v *Violation) CreatedAt() time.Time {
+func (v Violation) CreatedAt() time.Time {
 	if len(v.Events) == 0 {
 		return time.Time{}
 	}
@@ -286,6 +289,68 @@ func (s *ViolationStore) AppendEvents(id uint64, events ...ViolationEvent) bool 
 	return found
 }
 
+// AppendSkipOnce appends a skipped event unless the violation's latest event
+// is already that same skip, so a session that stays blocked for many ticks is
+// not logged on every one, while a block that returns after an action does.
+//
+// The event goes through AppendEvents, so it is stamped and reaches the sink
+// like any other. A concurrent append can at worst add a duplicate.
+func (s *ViolationStore) AppendSkipOnce(id uint64, msg string) {
+	s.mu.Lock()
+	dup := false
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		if s.violations[i].id == id {
+			last := s.violations[i].LastEvent()
+			dup = last.Kind == EventSkipped && last.Message == msg
+			break
+		}
+	}
+	s.mu.Unlock()
+	if !dup {
+		s.AppendEvents(id, ViolationEvent{Time: time.Now(), Kind: EventSkipped, Message: msg})
+	}
+}
+
+// flushOrder returns what the engine orders pending actions by: the
+// violation's last attempt and its creation time.
+func (s *ViolationStore) flushOrder(id uint64) (attempt uint64, created time.Time, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		if s.violations[i].id == id {
+			return s.violations[i].attempt, s.violations[i].CreatedAt(), true
+		}
+	}
+	return 0, time.Time{}, false
+}
+
+// MarkAttempted records that the violation's action was tried as attempt seq.
+func (s *ViolationStore) MarkAttempted(id, seq uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		if s.violations[i].id == id {
+			s.violations[i].attempt = seq
+			return
+		}
+	}
+}
+
+// ReleaseCooldown forgets that the violation's action fired, for an action
+// that was deferred and so must stay eligible on the next tick.
+func (s *ViolationStore) ReleaseCooldown(id uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i := len(s.violations) - 1; i >= 0; i-- {
+		if s.violations[i].id == id {
+			delete(s.lastAction, s.violations[i].key())
+			return
+		}
+	}
+}
+
 // get returns a sink-style copy (no Events) of the violation with the given id.
 func (s *ViolationStore) get(id uint64) (Violation, bool) {
 	s.mu.Lock()
@@ -304,15 +369,6 @@ func (s *ViolationStore) newIntent(manual bool, msg string) ViolationEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.stamp(ViolationEvent{Time: time.Now(), Kind: EventIntent, Manual: manual, Message: msg})
-}
-
-// releaseCooldown forgets that the action of rule+pid last fired, undoing the
-// cooldown consumed by RecordOrUpdate for an action that was never sent. It
-// is exact: RecordOrUpdate only reports "act" when no cooldown was running.
-func (s *ViolationStore) releaseCooldown(key violationKey) {
-	s.mu.Lock()
-	delete(s.lastAction, key)
-	s.mu.Unlock()
 }
 
 // appendSkipped appends a skipped event unless the violation's latest event is

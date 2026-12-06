@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fraser-isbester/tusk/internal/db"
@@ -29,22 +32,75 @@ type Engine struct {
 	gate       ActionGate // immutable after NewEngine
 	mu         sync.RWMutex
 
+	safety Safety
+	dir    Directory
+	roles  *roleCache
+	window actionWindow
+	// attempts numbers action attempts, to rotate through violations whose
+	// action does not end them.
+	attempts atomic.Uint64
+	now      func() time.Time
+
 	actionTimeout time.Duration
 }
 
-// NewEngine creates a new rules engine.
-func NewEngine(rules []Rule, database *db.DB, violationTTL time.Duration, maxViolations int, opts ...Option) *Engine {
-	e := &Engine{
-		rules:      rules,
-		database:   database,
-		violations: NewViolationStore(violationTTL, maxViolations),
+// Option configures an Engine.
+type Option func(*Engine, *engineSettings)
 
+type engineSettings struct {
+	ttl time.Duration
+	max int
+}
+
+// WithRetention sets how long violations are kept and how many are retained.
+// The default is 5 minutes and 1000 violations.
+func WithRetention(ttl time.Duration, maxViolations int) Option {
+	return func(_ *Engine, s *engineSettings) { s.ttl, s.max = ttl, maxViolations }
+}
+
+// WithSafety sets the blast-radius limits. Without it the engine uses
+// DefaultSafety.
+func WithSafety(s Safety) Option { return func(e *Engine, _ *engineSettings) { e.safety = s } }
+
+// WithDirectory sets where role attributes and tusk's own backends come from.
+// By default it is the engine's database, when there is one.
+func WithDirectory(d Directory) Option { return func(e *Engine, _ *engineSettings) { e.dir = d } }
+
+// WithClock replaces time.Now for the per-minute cap and the role cache.
+func WithClock(now func() time.Time) Option {
+	return func(e *Engine, _ *engineSettings) { e.now = now }
+}
+
+// NewEngine creates a new rules engine.
+func NewEngine(rules []Rule, database *db.DB, opts ...Option) *Engine {
+	e := &Engine{
+		rules:         rules,
+		database:      database,
+		safety:        DefaultSafety(),
+		now:           time.Now,
 		actionTimeout: actionTimeout,
 	}
-	for _, o := range opts {
-		o(e)
+	if database != nil {
+		e.dir = database
 	}
+	st := engineSettings{ttl: 5 * time.Minute, max: 1000}
+	for _, o := range opts {
+		o(e, &st)
+	}
+	e.violations = NewViolationStore(st.ttl, st.max)
+	e.roles = &roleCache{dir: e.dir, now: e.now}
 	return e
+}
+
+// Safety returns the engine's blast-radius limits.
+func (e *Engine) Safety() Safety { return e.safety }
+
+// pendingAction is a cancel or terminate that passed the guards and waits for
+// the per-tick and per-minute caps at the end of the tick.
+type pendingAction struct {
+	vid    uint64
+	rule   *Rule
+	target db.Target
 }
 
 // authorize asks the gate to permit the action of violation id. A nil error
@@ -90,6 +146,17 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 	rules := e.rules
 	e.mu.RUnlock()
 
+	var pending []pendingAction
+	needsRoles := false
+	for i := range rules {
+		if rules[i].Enabled && signals(rules[i].Action.Name()) {
+			needsRoles = true
+		}
+	}
+	if needsRoles && e.needsRoles() {
+		e.roles.refresh(ctx, e.actionTimeout)
+	}
+
 	for i := range rules {
 		rule := &rules[i]
 		if !rule.Enabled {
@@ -106,7 +173,7 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
 					if b, ok := matched.Value().(bool); ok && b {
 						qCopy := q
-						e.recordViolation(ctx, rule, db.QueryTarget(q.ID(), q.QueryStart), &qCopy, nil, nil)
+						e.recordViolation(ctx, &pending, rule, db.QueryTarget(q.ID(), q.QueryStart), &qCopy, nil, nil)
 					}
 				}
 			}
@@ -119,7 +186,7 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
 					if b, ok := matched.Value().(bool); ok && b {
 						tCopy := t
-						e.recordViolation(ctx, rule, db.TransactionTarget(t.ID(), t.XactStart), nil, &tCopy, nil)
+						e.recordViolation(ctx, &pending, rule, db.TransactionTarget(t.ID(), t.XactStart), nil, &tCopy, nil)
 					}
 				}
 			}
@@ -132,19 +199,21 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
 					if b, ok := matched.Value().(bool); ok && b {
 						lCopy := l
-						e.recordViolation(ctx, rule, db.BackendTarget(l.BlockedID()), nil, nil, &lCopy)
+						e.recordViolation(ctx, &pending, rule, db.BackendTarget(l.BlockedID()), nil, nil, &lCopy)
 					}
 				}
 			}
 		}
 	}
 
+	e.flush(ctx, pending)
+
 	live := liveSet(snap)
 	e.violations.MarkActive(live)
 	e.violations.Prune()
 }
 
-func (e *Engine) recordViolation(ctx context.Context, rule *Rule, target db.Target, qSnap *db.Query, tSnap *db.Transaction, lSnap *db.Lock) {
+func (e *Engine) recordViolation(ctx context.Context, pending *[]pendingAction, rule *Rule, target db.Target, qSnap *db.Query, tSnap *db.Transaction, lSnap *db.Lock) {
 	now := time.Now()
 
 	v := Violation{
@@ -176,17 +245,39 @@ func (e *Engine) recordViolation(ctx context.Context, rule *Rule, target db.Targ
 		return
 	}
 
-	// A dry run sends nothing, so only a real action needs authorization. On
-	// refusal the cooldown RecordOrUpdate just consumed is given back, so the
-	// next tick asks again instead of waiting out a cooldown for an action
-	// that never happened.
-	if !rule.DryRun {
-		if err := e.authorize(ctx, rule, vid, false); err != nil {
-			e.violations.releaseCooldown(v.key())
-			return
-		}
+	var blocked *block
+	if signals(rule.Action.Name()) {
+		blocked = e.check(subjectOf(v))
+	}
+	if blocked != nil && !rule.DryRun {
+		// Skipped without a "triggering" event: nothing is sent, and the
+		// block is the whole story.
+		e.violations.AppendSkipOnce(vid, blocked.skipMessage())
+		// A block is not an attempt: once it clears, the action must be free to run.
+		e.violations.ReleaseCooldown(vid)
+		return
 	}
 
+	if rule.DryRun {
+		e.appendActionEvents(vid, rule)
+		if blocked != nil {
+			e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSkipped, Message: blocked.dryRunMessage()})
+		}
+		return
+	}
+	if signals(rule.Action.Name()) {
+		// Deferred to flush, which applies the caps. Its action and cooldown
+		// events are written there, once the action is actually going out.
+		*pending = append(*pending, pendingAction{vid: vid, rule: rule, target: target})
+		return
+	}
+
+	e.appendActionEvents(vid, rule)
+	// Execute outside the store lock: the action is a database round trip.
+	e.execute(ctx, rule, target, vid, false)
+}
+
+func (e *Engine) appendActionEvents(vid uint64, rule *Rule) {
 	dryRunStr := ""
 	if rule.DryRun {
 		dryRunStr = " dry-run=true"
@@ -204,38 +295,133 @@ func (e *Engine) recordViolation(ctx context.Context, rule *Rule, target db.Targ
 		})
 	}
 	e.violations.AppendEvents(vid, events...)
+}
 
-	if rule.DryRun {
+// flush executes the pending actions until a cap is reached, least recently
+// attempted violation first (never attempted first, then oldest). Oldest-first
+// alone would let violations whose action does not end them, such as a cancel
+// of an idle-in-transaction session, take the whole budget every tick. A
+// suppressed action releases its cooldown so it is retried on a later tick, and
+// gets a skipped event; one warning covers the whole tick.
+func (e *Engine) flush(ctx context.Context, pending []pendingAction) {
+	if len(pending) == 0 {
 		return
 	}
+	type order struct {
+		attempt uint64
+		created time.Time
+	}
+	ord := make(map[uint64]order, len(pending))
+	for _, p := range pending {
+		if attempt, created, ok := e.violations.flushOrder(p.vid); ok {
+			ord[p.vid] = order{attempt, created}
+		}
+	}
+	sort.SliceStable(pending, func(i, j int) bool {
+		a, b := ord[pending[i].vid], ord[pending[j].vid]
+		if a.attempt != b.attempt {
+			return a.attempt < b.attempt
+		}
+		if !a.created.Equal(b.created) {
+			return a.created.Before(b.created)
+		}
+		return pending[i].vid < pending[j].vid
+	})
 
-	// Execute outside the store lock: the action is a database round trip.
-	e.execute(ctx, rule, target, vid, false)
+	now := e.now()
+	sent := 0
+	inWindow := e.window.count(now)
+	var overTick, overMinute int
+	for _, p := range pending {
+		if ctx.Err() != nil {
+			// Shutting down: nothing further starts, and the cooldown stays free.
+			e.violations.ReleaseCooldown(p.vid)
+			e.skip(p.vid, "action skipped: shutting down")
+			continue
+		}
+		var g *block
+		switch {
+		case e.safety.MaxActionsPerTick > 0 && sent >= e.safety.MaxActionsPerTick:
+			g = &block{guardMaxPerTick, fmt.Sprintf("limit of %d actions per tick reached; will retry on a later tick", e.safety.MaxActionsPerTick)}
+			overTick++
+		case e.safety.MaxActionsPerMinute > 0 && inWindow >= e.safety.MaxActionsPerMinute:
+			g = &block{guardMaxPerMinute, fmt.Sprintf("limit of %d actions per minute reached; will retry on a later tick", e.safety.MaxActionsPerMinute)}
+			overMinute++
+		}
+		if g != nil {
+			e.violations.ReleaseCooldown(p.vid)
+			e.violations.AppendSkipOnce(p.vid, g.skipMessage())
+			continue
+		}
+		// The gate (e.g. --audit-required) has the last word before a signal
+		// goes out. A refusal is not an attempt: the cooldown is given back.
+		if err := e.authorize(ctx, p.rule, p.vid, false); err != nil {
+			e.violations.ReleaseCooldown(p.vid)
+			continue
+		}
+		e.appendActionEvents(p.vid, p.rule)
+		e.violations.MarkAttempted(p.vid, e.attempts.Add(1))
+		if _, signaled := e.run(ctx, p.rule, p.target, p.vid, false); signaled {
+			sent++
+			inWindow++
+			e.window.add(now)
+		}
+	}
+	if overTick+overMinute > 0 {
+		slog.Warn("rules: action cap suppressed actions; they will be retried on later ticks",
+			"suppressed_by_max_actions_per_tick", overTick,
+			"suppressed_by_max_actions_per_minute", overMinute,
+			"max_actions_per_tick", e.safety.MaxActionsPerTick,
+			"max_actions_per_minute", e.safety.MaxActionsPerMinute)
+	}
 }
 
 // execute runs the rule's action against the target and appends the outcome
 // to the violation's log. It returns the message for display.
 func (e *Engine) execute(ctx context.Context, rule *Rule, target db.Target, vid uint64, manual bool) string {
+	msg, _ := e.run(ctx, rule, target, vid, manual)
+	return msg
+}
+
+// run is execute that also reports whether the action counts against the
+// caps: false when nothing was signaled because the target was gone, could not
+// be verified, or a guard refused it at signal time.
+func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint64, manual bool) (string, bool) {
 	pid := target.Backend.PID
+	if signals(rule.Action.Name()) {
+		// The same checks again, atomically with the signal: the role cache
+		// can be a minute stale.
+		target.Guard = db.Guard{
+			ClientBackendOnly: true,
+			NotSuperuser:      e.safety.Superusers,
+			NotReplication:    e.safety.Replication,
+		}
+	}
 	// Detached from the caller's cancellation: a shutdown arriving after the
 	// signal was sent must not turn a successful kill into a recorded failure,
 	// or abort one in flight. The timeout still bounds how long it can take.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.actionTimeout)
 	defer cancel()
 	err := rule.Action.Execute(ctx, e.database, target)
+	var guarded *db.GuardedError
 	switch {
+	case errors.As(err, &guarded):
+		b := guardedBlock(guarded)
+		e.violations.AppendSkipOnce(vid, b.skipMessage())
+		e.violations.ReleaseCooldown(vid)
+		return b.skipMessage(), false
 	case errors.Is(err, db.ErrBackendGone):
-		return e.skip(vid, fmt.Sprintf("action skipped: target on PID %d is gone or was reused by another backend, transaction or query", pid))
+		return e.skip(vid, fmt.Sprintf("action skipped: target on PID %d is gone or was reused by another backend, transaction or query", pid)), false
 	case errors.Is(err, db.ErrIdentityUnknown):
-		return e.skip(vid, fmt.Sprintf("action skipped: cannot verify the identity of PID %d (its start times are hidden from the monitoring role; grant it pg_read_all_stats or pg_monitor)", pid))
+		return e.skip(vid, fmt.Sprintf("action skipped: cannot verify the identity of PID %d (its start times are hidden from the monitoring role; grant it pg_read_all_stats or pg_monitor)", pid)), false
 	case err != nil:
 		msg := fmt.Sprintf("action failed: %s", err.Error())
 		e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventError, Manual: manual, Message: msg})
-		return msg
+		return msg, true
 	}
 	msg := fmt.Sprintf("executed %s on PID %d", rule.Action.Name(), pid)
 	e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSent, Manual: manual, Message: msg})
-	return msg
+	return msg, true
 }
 
 func (e *Engine) skip(vid uint64, msg string) string {
@@ -286,6 +472,17 @@ func (e *Engine) ManualAction(id uint64) string {
 		Manual:  true,
 		Message: fmt.Sprintf("manual trigger of `%s`", rule.Action.Name()),
 	})
+	// Not subject to the caps (a person is deciding), but never past the
+	// guards: a protected session needs an explicit confirmation that does not
+	// exist yet, so it is refused.
+	if signals(rule.Action.Name()) {
+		if e.needsRoles() {
+			e.roles.refresh(context.Background(), e.actionTimeout)
+		}
+		if b := e.check(subjectOf(v)); b != nil {
+			return e.skip(id, b.skipMessage())
+		}
+	}
 	return e.execute(context.Background(), rule, v.Target, id, true)
 }
 
@@ -363,6 +560,7 @@ func queryActivation(q db.Query) map[string]any {
 		"database":        q.Database,
 		"client_addr":     q.ClientAddr,
 		"state":           q.State,
+		"backend_type":    q.BackendType,
 		"duration":        q.Duration,
 		"wait_event_type": q.WaitEventType,
 		"wait_event":      q.WaitEvent,
@@ -383,6 +581,7 @@ func transactionActivation(t db.Transaction) map[string]any {
 		"app":            t.App,
 		"database":       t.Database,
 		"state":          t.State,
+		"backend_type":   t.BackendType,
 		"xact_duration":  t.XactDuration,
 		"query_duration": t.QueryDuration,
 		"query":          t.QueryText,
@@ -392,14 +591,16 @@ func transactionActivation(t db.Transaction) map[string]any {
 
 func lockActivation(l db.Lock) map[string]any {
 	return map[string]any{
-		"blocked_pid":   int64(l.BlockedPID),
-		"blocking_pid":  int64(l.BlockingPID),
-		"blocked_user":  l.BlockedUser,
-		"blocking_user": l.BlockingUser,
-		"blocked_app":   l.BlockedApp,
-		"blocking_app":  l.BlockingApp,
-		"lock_type":     l.LockType,
-		"mode":          l.Mode,
-		"wait_duration": l.WaitDuration,
+		"blocked_pid":           int64(l.BlockedPID),
+		"blocking_pid":          int64(l.BlockingPID),
+		"blocked_user":          l.BlockedUser,
+		"blocking_user":         l.BlockingUser,
+		"blocked_app":           l.BlockedApp,
+		"blocking_app":          l.BlockingApp,
+		"blocked_backend_type":  l.BlockedBackendType,
+		"blocking_backend_type": l.BlockingBackendType,
+		"lock_type":             l.LockType,
+		"mode":                  l.Mode,
+		"wait_duration":         l.WaitDuration,
 	}
 }
