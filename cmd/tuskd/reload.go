@@ -54,7 +54,7 @@ func connectionOf(p config.Profile) connSettings {
 // running daemon. Reloads are serialized.
 type reloader struct {
 	load        func() (*config.Config, error)
-	profileFlag string // as passed to --profile; "" selects the config's default
+	profile     string // resolved at startup; never re-derived from default_profile
 	engine      ruleStore
 	reopenAudit func() error // nil when there is nothing to reopen
 	conn        connSettings // connection settings the daemon started with
@@ -91,7 +91,7 @@ func (r *reloader) reloadRules() error {
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-	profile, err := cfg.ResolveProfile(r.profileFlag)
+	profile, err := cfg.ResolveProfile(r.profile)
 	if err != nil {
 		return fmt.Errorf("resolving profile: %w", err)
 	}
@@ -150,6 +150,20 @@ func diffRules(before, after []rules.Rule) (added, removed, changed []string) {
 
 func ruleSignature(r rules.Rule) string {
 	return fmt.Sprintf("%s|%q|%s|%s|%t|%t", r.Resource, r.Expression, r.Action.Name(), r.Cooldown, r.DryRun, r.Enabled)
+}
+
+// resolvedProfileName is the profile tuskd runs: --profile, else the config's
+// default_profile, else "default". It is fixed at startup so a reload never
+// switches a running daemon to another profile's rules when default_profile
+// is edited.
+func resolvedProfileName(cfg *config.Config, flag string) string {
+	switch {
+	case flag != "":
+		return flag
+	case cfg.DefaultProfile != "":
+		return cfg.DefaultProfile
+	}
+	return "default"
 }
 
 // reloadLoop calls Reload for every value received on sigs until ctx is done.

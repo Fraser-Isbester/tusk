@@ -66,7 +66,7 @@ var _ = Describe("reloader", func() {
 		built, err := rules.BuildRules(p.Rules, p.Readonly)
 		Expect(err).NotTo(HaveOccurred())
 		engine = rules.NewEngine(built, nil, 5*time.Minute, 100)
-		return &reloader{load: config.Load, profileFlag: profile, engine: engine, reopenAudit: reopen, conn: connectionOf(p)}
+		return &reloader{load: config.Load, profile: resolvedProfileName(cfg, profile), engine: engine, reopenAudit: reopen, conn: connectionOf(p)}
 	}
 
 	BeforeEach(func() {
@@ -108,6 +108,16 @@ var _ = Describe("reloader", func() {
 		Expect(out).To(ContainSubstring("removed=long-tx"))
 		Expect(out).To(ContainSubstring("changed=slow-query"))
 		Expect(out).NotTo(ContainSubstring("restart"))
+	})
+
+	It("stays on the profile it started with when default_profile changes", func() {
+		writeConfig(profileYAML("postgres://u:pw@db/x", baseRules))
+		rl = newReloader("", nil)
+
+		writeConfig("default_profile: q\nprofiles:\n  p:\n    url: \"postgres://u:pw@db/x\"\n" + baseRules +
+			"  q:\n    url: \"postgres://u:pw@db/x\"\n    rules:\n      - name: other\n        resource: query\n        when: \"true\"\n        action: terminate\n")
+		Expect(rl.Reload()).To(Succeed())
+		Expect(ruleNames()).To(ConsistOf("slow-query", "long-tx"))
 	})
 
 	It("treats cooldown, dry-run, action and enabled changes as changes", func() {

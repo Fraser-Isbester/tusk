@@ -53,10 +53,7 @@ func main() {
 				return fmt.Errorf("resolving profile: %w", err)
 			}
 
-			profileName := profileFlag
-			if profileName == "" {
-				profileName = cfg.DefaultProfile
-			}
+			profileName := resolvedProfileName(cfg, profileFlag)
 
 			if len(profile.Rules) == 0 {
 				return fmt.Errorf("no rules configured in profile %q", profileName)
@@ -105,7 +102,7 @@ func main() {
 			defer signal.Stop(hup)
 			rl := &reloader{
 				load:        config.Load,
-				profileFlag: profileFlag,
+				profile:     profileName,
 				engine:      engine,
 				reopenAudit: reopenAudit,
 				conn:        connectionOf(profile),
