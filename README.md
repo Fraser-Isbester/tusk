@@ -550,6 +550,74 @@ Actions are verified against the backend's `backend_start` (and the transaction 
 
 **Lock**: `blocked_pid`, `blocking_pid`, `blocked_user`, `blocking_user`, `blocked_app`, `blocking_app`, `lock_type`, `mode`, `wait_duration`
 
+### Rules quick start
+
+The `tusk rules` commands work offline: they read and write the config file but never connect to Postgres.
+
+```bash
+# 1. Add the commented starter pack to a profile that has no rules yet
+tusk rules init -P dev          # or: tusk rules init --print   (just print the YAML)
+
+# 2. Check it (and any rules you edit later) compiles
+tusk rules validate -P dev      # or --all for every profile
+
+# 3. Run with the pack in dry-run mode and watch :rules for a few days
+tusk -P dev
+
+# 4. Happy with a rule? Delete its `dry_run: true` line to let it act.
+```
+
+`rules init` refuses to touch a profile that already has rules; use `--print` and merge by hand. Every starter rule ships with `dry_run: true` and a non-zero cooldown.
+
+`rules validate` compiles every rule with the same CEL environments the engine uses and reports unknown resources or actions, CEL syntax/type errors (with position), non-bool expressions, bad or negative cooldowns and duplicate names as errors; a live `terminate` rule with no cooldown and constant `true`/`false` expressions as warnings; and disabled rules as info. Use it in CI:
+
+```bash
+tusk rules validate --all --strict --format json
+```
+
+| Flag | Meaning |
+|------|---------|
+| `-P, --profile` | Profile to validate (default: the default profile) |
+| `--all` | Validate every profile |
+| `--strict` | Warnings also fail the run |
+| `--format human\|json` | Output format (default `human`) |
+
+Exit codes: `0` no errors (and no warnings under `--strict`); `1` error findings (for `rules init`: refused because the profile already has rules); `2` usage error, unknown profile, or the config could not be loaded.
+
+JSON output:
+
+```json
+{
+  "ok": false,
+  "strict": false,
+  "profiles": [
+    {
+      "profile": "prod",
+      "rules": 1,
+      "findings": [
+        {"rule": "broken", "severity": "error", "field": "when", "message": "ERROR: <input>:1:1: undeclared reference to 'nope' ..."}
+      ]
+    }
+  ],
+  "summary": {"errors": 1, "warnings": 0, "infos": 0}
+}
+```
+
+#### Starter rules
+
+All starter rules are `dry_run: true`. The `user != '(system)'` clauses keep background workers (autovacuum, WAL senders) out of the rules. Lock rules act on the blocked PID, so they only log.
+
+| Rule | Resource | Action | Cooldown | Why this threshold |
+|------|----------|--------|----------|--------------------|
+| `idle-in-transaction-5m` | transaction | terminate | 5m | Idle-in-transaction pins the xmin horizon (blocking vacuum) and holds locks. Five minutes is far beyond healthy think-time; only terminate ends an idle session. |
+| `idle-in-transaction-holding-locks-1m` | transaction | log | 1m | Same state, but others may queue behind its locks, so flag it earlier. Log only; the 5m rule owns remediation. |
+| `slow-query-30s` | query | log | 1m | Long for OLTP, normal for reports and migrations, so it only warns. |
+| `long-running-query-5m` | query | cancel | 5m | Ten times the warning threshold. Cancel aborts the statement but keeps the connection. |
+| `long-transaction-holding-locks-10m` | transaction | log | 10m | Busy long transactions with locks cause lock queues and bloat. Killing one rolls back its work, so log only. |
+| `lock-wait-30s` | lock | log | 1m | Typical `lock_timeout` values are seconds; a 30s wait means no timeout is set or the blocker is long-lived. |
+
+The pack is embedded in the binary from `internal/rules/starter.yaml`; it is also covered by a test that requires zero validation findings of any severity.
+
 ## Connecting to remote / VPC databases
 
 Production and staging databases usually aren't reachable directly — they live

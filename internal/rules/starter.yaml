@@ -1,0 +1,81 @@
+# Tusk starter rule pack.
+#
+# Every rule ships with dry_run: true: violations are recorded and shown in the
+# :rules view, but nothing is cancelled or terminated. Watch the pack for a few
+# days, tune thresholds to your workload, then remove dry_run from the rules you
+# trust. Validate edits offline with:  tusk rules validate
+#
+# Notes on the CEL fields used here:
+#   * user == '(system)' is how tusk reports background workers (autovacuum,
+#     WAL senders, ...). The rules exclude them so they are never acted on.
+#   * Lock rules act on the *blocked* PID, so they use `log`: cancelling or
+#     terminating the waiter is rarely what you want.
+#
+# Not included because it needs your application names - a template for a
+# per-app runaway rule:
+#
+#   - name: reporting-runaway-2m
+#     resource: query
+#     when: "app == 'reporting' && state == 'active' && duration > duration('2m')"
+#     action: cancel
+#     cooldown: 2m
+#     dry_run: true
+rules:
+  # Idle-in-transaction sessions pin the xmin horizon (blocking vacuum) and keep
+  # their locks. 5 minutes is well past any healthy think-time; a connection
+  # pool or app bug is the usual cause. Terminate is the only action that ends
+  # an idle session. The prefix match also covers "... (aborted)".
+  - name: idle-in-transaction-5m
+    resource: transaction
+    when: "state.startsWith('idle in transaction') && xact_duration > duration('5m') && user != '(system)'"
+    action: terminate
+    cooldown: 5m
+    dry_run: true
+
+  # Same state, but holding locks other sessions may queue behind: flag it much
+  # earlier. Log only - the 5m rule above owns remediation.
+  - name: idle-in-transaction-holding-locks-1m
+    resource: transaction
+    when: "state.startsWith('idle in transaction') && lock_count > 0 && xact_duration > duration('1m') && user != '(system)'"
+    action: log
+    cooldown: 1m
+    dry_run: true
+
+  # Early warning for slow statements. 30s is long for OLTP traffic but normal
+  # for reports and migrations, so this only logs.
+  - name: slow-query-30s
+    resource: query
+    when: "state == 'active' && duration > duration('30s') && user != '(system)' && !query.startsWith('autovacuum:') && !query.startsWith('START_REPLICATION')"
+    action: log
+    cooldown: 1m
+    dry_run: true
+
+  # Runaway statements: cancel (pg_cancel_backend) aborts the statement but
+  # keeps the connection. 5m is ten times the log threshold, which leaves room
+  # for legitimate batch work to be tuned in or excluded by app/user.
+  - name: long-running-query-5m
+    resource: query
+    when: "state == 'active' && duration > duration('5m') && user != '(system)' && !query.startsWith('autovacuum:') && !query.startsWith('START_REPLICATION')"
+    action: cancel
+    cooldown: 5m
+    dry_run: true
+
+  # Long transactions that hold locks cause lock queues and bloat even when
+  # they are busy rather than idle. 10m catches them before they become
+  # incidents; log only because killing a busy transaction rolls back its work.
+  - name: long-transaction-holding-locks-10m
+    resource: transaction
+    when: "xact_duration > duration('10m') && lock_count > 0 && user != '(system)'"
+    action: log
+    cooldown: 10m
+    dry_run: true
+
+  # A lock wait this long means someone is stuck behind a blocker. Typical
+  # lock_timeout settings are a few seconds, so 30s suggests no timeout is set
+  # or the blocker is long-lived. Log only: the action would target the waiter.
+  - name: lock-wait-30s
+    resource: lock
+    when: "wait_duration > duration('30s')"
+    action: log
+    cooldown: 1m
+    dry_run: true
