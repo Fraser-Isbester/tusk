@@ -61,8 +61,9 @@ type health struct {
 
 	mu          sync.Mutex
 	seen        bool
-	lastFailed  []string  // resources that failed on the last tick
-	lastSuccess time.Time // completion time of the last fully successful tick
+	lastFailed  []string     // resources that failed on the last tick
+	lastSuccess time.Time    // completion time of the last fully successful tick
+	auditErr    func() error // non-nil with --audit-required: reports the audit log's health
 }
 
 func (h *health) ObserveTick(t tickResult) {
@@ -82,6 +83,11 @@ func (h *health) ObserveTick(t tickResult) {
 func (h *health) Ready() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.auditErr != nil {
+		if err := h.auditErr(); err != nil {
+			return fmt.Errorf("audit log unhealthy, actions are blocked: %w", err)
+		}
+	}
 	if !h.seen {
 		return errors.New("no evaluation has completed yet")
 	}
@@ -116,6 +122,8 @@ type telemetry struct {
 	reloads       *metrics.CounterVec
 	reloadSuccess metrics.Gauge
 	auditErrors   metrics.Counter
+	auditHealthy  metrics.Gauge
+	auditRequired bool
 	notifications *metrics.CounterVec
 	notifyQueue   *metrics.GaugeVec
 }
@@ -150,11 +158,14 @@ func newTelemetry(clock func() time.Time, interval time.Duration) *telemetry {
 	t.snapshotRows = reg.NewGaugeVec("tuskd_snapshot_resources", "Rows seen by the last successful fetch of each resource.", "resource")
 	t.detected = reg.NewCounterVec("tuskd_violations_detected_total", "Violations detected, by rule and resource type.", "rule", "resource")
 	t.active = reg.NewGaugeVec("tuskd_violations_active", "Violations currently open, by rule.", "rule")
-	t.actions = reg.NewCounterVec("tuskd_actions_total", "Actions by rule, action and result: executed, failed, or dry_run (suppressed by dry-run).", "rule", "action", "result")
+	t.actions = reg.NewCounterVec("tuskd_actions_total", "Actions by rule, action and result: executed, failed, dry_run (suppressed by dry-run), or blocked_audit (refused because --audit-required could not record the intent; counted per attempt).", "rule", "action", "result")
 	t.rulesGauge = reg.NewGaugeVec("tuskd_rules", "Configured rules by state.", "state")
 	t.reloads = reg.NewCounterVec("tuskd_config_reloads_total", "Config reload attempts on SIGHUP, by result.", "result")
 	t.reloadSuccess = reg.NewGauge("tuskd_config_last_reload_success_timestamp_seconds", "Unix time the configuration was last loaded successfully (startup counts).")
 	t.auditErrors = reg.NewCounter("tuskd_audit_write_errors_total", "Failed audit writes and syncs; each failed write is a lost audit event.")
+
+	t.auditHealthy = reg.NewGauge("tuskd_audit_healthy", "1 while the last audit write and fsync succeeded, 0 while the audit log is failing.")
+	t.auditHealthy.Set(1)
 
 	t.notifications = reg.NewCounterVec("tuskd_notifications_total", "Notifications by notifier and result: delivered, failed (after retries), dropped (queue overflow or lost at shutdown), or suppressed (dedupe or min_interval).", "notifier", "result")
 	t.notifyQueue = reg.NewGaugeVec("tuskd_notification_queue_length", "Notifications waiting for delivery, by notifier.", "notifier")
@@ -274,10 +285,31 @@ func (t *telemetry) SetRules(rs []rules.Rule) {
 		} else {
 			t.actions.With(r.Name, r.Action.Name(), "executed")
 			t.actions.With(r.Name, r.Action.Name(), "failed")
+			if t.auditRequired && r.Action.Name() != "log" {
+				t.actions.With(r.Name, r.Action.Name(), resultBlockedAudit)
+			}
 		}
 	}
 	t.rulesGauge.With("enabled").Set(enabled)
 	t.rulesGauge.With("disabled").Set(disabled)
+}
+
+// RequireAudit makes /readyz fail while healthy returns an error, and exports
+// the blocked_audit series of every gated rule. Call it before SetRules.
+func (t *telemetry) RequireAudit(healthy func() error) {
+	t.health.mu.Lock()
+	t.health.auditErr = healthy
+	t.health.mu.Unlock()
+	t.auditRequired = true
+}
+
+// ObserveAuditHealth is the audit sink's health observer.
+func (t *telemetry) ObserveAuditHealth(healthy bool, _ error) {
+	if healthy {
+		t.auditHealthy.Set(1)
+	} else {
+		t.auditHealthy.Set(0)
+	}
 }
 
 // MarkConfigLoaded records a successful initial config load.
