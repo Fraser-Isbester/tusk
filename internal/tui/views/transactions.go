@@ -19,7 +19,7 @@ import (
 // Transactions is the transaction monitor view.
 type Transactions struct {
 	table        *tview.Table
-	db           *db.DB
+	db           db.Source
 	data         []db.Transaction
 	completed    []db.Transaction
 	visibleData  []db.Transaction
@@ -32,7 +32,7 @@ type Transactions struct {
 	poller       snapshot.Feed
 	notify       func(string) // shows a one-line message; called on the UI goroutine
 	killer       *Killer
-	app          *tview.Application
+	app          UI
 	status       fetchStatus
 	mu           sync.Mutex
 	done         chan struct{}
@@ -56,7 +56,7 @@ func (v *Transactions) SetEngine(e *rules.Engine) {
 }
 
 // NewTransactionsView creates a new Transactions view.
-func NewTransactionsView(database *db.DB, poller snapshot.Feed) *Transactions {
+func NewTransactionsView(database db.Source, poller snapshot.Feed) *Transactions {
 	v := &Transactions{
 		table:   tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:      database,
@@ -106,7 +106,7 @@ func (v *Transactions) Table() *tview.Table { return v.table }
 func (v *Transactions) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v.data) }
 
 // Start subscribes to the shared snapshot stream.
-func (v *Transactions) Start(app *tview.Application) {
+func (v *Transactions) Start(app UI) {
 	v.Stop() // a second Start must not orphan the first subscription
 	snaps, unsubscribe := v.poller.Subscribe()
 	done := make(chan struct{})

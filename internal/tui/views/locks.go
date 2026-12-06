@@ -16,14 +16,14 @@ import (
 // Locks is the lock contention view.
 type Locks struct {
 	table      *tview.Table
-	db         *db.DB
+	db         db.Source
 	data       []db.Lock
 	visible    []db.Lock // the rows drawn, in order, after filtering
 	filterText string
 	poller     snapshot.Feed
 	notify     func(string) // shows a one-line message; called on the UI goroutine
 	killer     *Killer
-	app        *tview.Application
+	app        UI
 	status     fetchStatus
 	mu         sync.Mutex
 	done       chan struct{}
@@ -36,7 +36,7 @@ func (v *Locks) SetNotify(f func(string)) { v.notify = f }
 func (v *Locks) SetKiller(k *Killer) { v.killer = k }
 
 // NewLocksView creates a new Locks view.
-func NewLocksView(database *db.DB, poller snapshot.Feed) *Locks {
+func NewLocksView(database db.Source, poller snapshot.Feed) *Locks {
 	v := &Locks{
 		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:     database,
@@ -61,7 +61,7 @@ func (v *Locks) Table() *tview.Table { return v.table }
 func (v *Locks) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v.data) }
 
 // Start subscribes to the shared snapshot stream.
-func (v *Locks) Start(app *tview.Application) {
+func (v *Locks) Start(app UI) {
 	v.Stop() // a second Start must not orphan the first subscription
 	snaps, unsubscribe := v.poller.Subscribe()
 	done := make(chan struct{})

@@ -71,7 +71,7 @@ func (v *Rules) SelectedRule() (string, bool) {
 func (v *Rules) SetFilter(_ string) {}
 
 // Start begins the periodic refresh loop.
-func (v *Rules) Start(app *tview.Application) {
+func (v *Rules) Start(app UI) {
 	v.Stop() // a second Start must not orphan the first loop
 	done := make(chan struct{})
 	ticker := v.clock.NewTicker(0)

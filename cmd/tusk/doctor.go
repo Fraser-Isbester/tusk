@@ -12,6 +12,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/session"
 )
 
 // Exit codes for `tusk doctor`.
@@ -52,20 +53,25 @@ func runDoctor(ctx context.Context, args []string, profileFlag, format string, s
 		_, _ = fmt.Fprintf(stderr, "tusk doctor: loading config: %v\n", err)
 		return doctorFailed
 	}
-	sess, reason := establish(cfg, profileFlag, args, false)
+	// Doctor only reads: the session is opened readonly and never started.
+	opener := session.Opener{Config: cfg, ForceReadonly: true}
+	sess, reason, err := establish(opener, cfg, profileFlag, args)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "tusk doctor: %v\n", err)
+		return doctorFailed
+	}
 	if sess == nil {
 		_, _ = fmt.Fprintf(stderr, "tusk doctor: %s\n", reason)
 		return doctorFailed
 	}
-	defer func() { _ = sess.closeTunnel() }()
-	defer sess.db.Close()
+	defer func() { _ = sess.Close() }()
 
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	caps, err := sess.db.Capabilities(ctx)
+	caps, err := sess.Source.Capabilities(ctx)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "tusk doctor: %v\n", err)
 		return doctorFailed

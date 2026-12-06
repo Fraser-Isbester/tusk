@@ -3,6 +3,8 @@ package tui
 import (
 	"time"
 
+	"github.com/fraser-isbester/tusk/internal/session"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -17,7 +19,7 @@ var _ = Describe("refresh interval", func() {
 	}
 
 	It("defaults to 2s everywhere", func() {
-		a := NewApp(nil, nil, "test", "", "tester", false, nil)
+		a := NewApp(testSession("test", ""), nil)
 		stop(a)
 		Expect(a.refresher.Interval()).To(Equal(2 * time.Second))
 		Expect(a.poller.Interval()).To(Equal(2 * time.Second))
@@ -26,7 +28,7 @@ var _ = Describe("refresh interval", func() {
 	})
 
 	It("drives the poller, the refresher and the header", func() {
-		a := NewApp(nil, nil, "test", "", "tester", false, nil, WithRefreshInterval(time.Second))
+		a := NewApp(testSessionWith(func(p *session.Parts) { p.Refresh = time.Second }), nil)
 		stop(a)
 		Expect(a.refresher.Interval()).To(Equal(time.Second))
 		Expect(a.poller.Interval()).To(Equal(time.Second))
@@ -35,7 +37,7 @@ var _ = Describe("refresh interval", func() {
 	})
 
 	It("ignores a non-positive interval", func() {
-		a := NewApp(nil, nil, "test", "", "tester", false, nil, WithRefreshInterval(0))
+		a := NewApp(testSessionWith(func(p *session.Parts) { p.Refresh = 0 }), nil)
 		stop(a)
 		Expect(a.refresher.Interval()).To(Equal(2 * time.Second))
 	})

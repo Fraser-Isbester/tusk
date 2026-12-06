@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/db/dbtest"
 )
 
 var _ = Describe("CommandRegistry.Match", func() {
@@ -66,7 +67,7 @@ var _ = Describe("CommandRegistry.Match", func() {
 
 	It("maps every command to a view the app registers", func() {
 		// A typo in a ViewName silently breaks :command navigation.
-		a := &App{app: tview.NewApplication(), viewMap: map[string]View{}, queryHistory: db.NewQueryHistory(1)}
+		a := &App{app: tview.NewApplication(), viewMap: map[string]View{}, queryHistory: db.NewQueryHistory(1), db: &dbtest.Fake{}}
 		a.buildLayout()
 		a.registerViews() // constructors only; nothing is started or queried
 		for _, c := range r.commands {

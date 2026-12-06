@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/rules"
+	"github.com/fraser-isbester/tusk/internal/session"
 	"github.com/fraser-isbester/tusk/internal/snapshot"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
@@ -30,19 +30,28 @@ const helpPage = "help-detail"
 // View is the interface all resource views implement.
 type View interface {
 	Table() *tview.Table
-	Start(app *tview.Application)
+	Start(app views.UI)
 	Stop()
 	ItemCount() int
 	SetFilter(text string)
 }
 
 // App is the root TUI application.
+//
+// Everything bound to a server comes from one session.Session (a), and a
+// switch of profile or database replaces it whole (see switch.go). The fields
+// marked "from the session" are copies of its parts that exist so the code
+// reads naturally; they are assigned in exactly one place, bind, together with
+// the views built over them, so nothing keeps pointing at a closed session.
 type App struct {
-	app      *tview.Application
-	db       *db.DB
-	profile  string
-	color    string
-	readonly bool
+	app  *tview.Application
+	ui   *poster          // what goroutines other than the event loop call to reach it
+	sess *session.Session // the live session; swapped as a whole
+
+	db       db.Source // from the session
+	profile  string    // from the session
+	color    string    // from the session
+	readonly bool      // from the session
 
 	// profileColor is the parsed profile color, ColorDefault when unset or
 	// invalid. colorWarning holds the one-time notice for an invalid value.
@@ -64,13 +73,28 @@ type App struct {
 
 	viewMap      map[string]View
 	activeView   string
-	queryHistory *db.QueryHistory
-	poller       *snapshot.Poller
+	queryHistory *db.QueryHistory // from the session
+	poller       *snapshot.Poller // from the session
 	refresher    *refresh.Refresher
 	display      *refresh.Display
-	health       *health.Tracker
+	health       *health.Tracker // from the session
 	viewStack    []string
 	registry     *CommandRegistry
+
+	// Switching (switch.go). open builds the next session; switching is the
+	// attempt in flight, if any; rt is the running session's UI-side
+	// goroutines; closeWG covers sessions being closed in the background; quit
+	// closes when the event loop has stopped. gen counts bindings so a slow
+	// header fetch from the previous session cannot write into the next.
+	open      func(ctx context.Context, spec session.Spec) (*session.Session, error)
+	switching *switchAttempt
+	rt        *sessionRuntime
+	quitOnce  sync.Once
+	closeWG   sync.WaitGroup
+	quit      chan struct{}
+	gen       uint64
+	dbNames   []string // databases on the current server, for :db completion
+	dbTried   bool     // dbNames was requested for this session
 
 	// detailStops tracks every page opened through showDetail. The value stops
 	// the page's background refresh (nil for pages that have none).
@@ -89,7 +113,7 @@ type App struct {
 	prevXactTotal int64
 	prevTime      time.Time
 
-	engine *rules.Engine
+	engine *rules.Engine // from the session
 
 	// snapshots holds the latest poller snapshot for the rule editor's live preview.
 	snapshots *views.SnapshotCache
@@ -104,8 +128,11 @@ type App struct {
 	// Clipboard (see copy.go). clip is chosen at startup; tty writes OSC 52
 	// sequences and post runs a function on the event loop, both replaceable
 	// by specs. flash is the status-bar message shown in place of the hints.
-	explainer       views.Explainer // plans statements for the e key (see explain.go)
-	explainDisabled bool            // explain: off
+	explainer         views.Explainer // plans statements for the e key (see explain.go)
+	explainerOverride views.Explainer
+	explainOffForced  bool // WithExplain(false): off whatever the session says
+	explainDisabled   bool // explain: off, from the session or WithExplain(false)
+	clipOverride      clipboard.Clipboard
 
 	clip     clipboard.Clipboard
 	clipSel  clipboard.Selection
@@ -128,19 +155,18 @@ type App struct {
 type Option func(*options)
 
 type options struct {
-	refreshInterval time.Duration
-	safety          rules.Safety
-	confirmKills    bool
-	clipMode        clipboard.Mode
-	clip            clipboard.Clipboard
-	explainer       views.Explainer
-	explainOff      bool
+	clip      clipboard.Clipboard
+	explainer views.Explainer
+	open      func(ctx context.Context, spec session.Spec) (*session.Session, error)
+
+	explainOff bool
 }
 
-// WithClipboardMode picks the clipboard mechanism (the `clipboard:` setting).
-// The default is clipboard.Auto.
-func WithClipboardMode(m clipboard.Mode) Option {
-	return func(o *options) { o.clipMode = m }
+// WithOpener sets how :profile and :db build the next session. cmd/tusk
+// passes the same session.Opener it started with, so a switch inherits the
+// --refresh override and the clipboard default; specs pass a fake.
+func WithOpener(open func(ctx context.Context, spec session.Spec) (*session.Session, error)) Option {
+	return func(o *options) { o.open = open }
 }
 
 // WithClipboard replaces the clipboard outright, for specs.
@@ -148,92 +174,107 @@ func WithClipboard(c clipboard.Clipboard) Option {
 	return func(o *options) { o.clip = c }
 }
 
-// WithSafety sets the protect: limits that cancel and terminate must pass. It
-// should be the profile's, the same the engine runs with. The default is
-// rules.DefaultSafety.
-func WithSafety(s rules.Safety) Option { return func(o *options) { o.safety = s } }
-
-// WithConfirmKills sets whether cancel and terminate ask first. The default is
-// true; false is the profile's confirm_kills: false.
-func WithConfirmKills(confirm bool) Option { return func(o *options) { o.confirmKills = confirm } }
-
-// WithRefreshInterval sets how often the snapshot poller, the fast views and
-// the header refresh. Slow views keep their own, longer cadence. Non-positive
-// values are ignored, leaving the 2s default.
-func WithRefreshInterval(d time.Duration) Option {
-	return func(o *options) {
-		if d > 0 {
-			o.refreshInterval = d
-		}
-	}
-}
-
-func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, connUser string, readonly bool, engine *rules.Engine, opts ...Option) *App {
-	o := options{refreshInterval: config.DefaultRefreshInterval, safety: rules.DefaultSafety(), confirmKills: true}
+// NewApp builds the TUI over sess. It starts nothing: Run starts the session
+// and takes over closing it, and every session a switch brings in after it.
+func NewApp(sess *session.Session, cfg *config.Config, opts ...Option) *App {
+	var o options
 	for _, opt := range opts {
 		opt(&o)
 	}
-	refresher := refresh.New(o.refreshInterval)
-	// Slow views fetch every 30s at the least; a report must outlive that.
-	tracker := health.NewTracker(health.WithTTL(max(health.DefaultTTL, 4*o.refreshInterval)))
-	poller := snapshot.NewPoller(database, o.refreshInterval, snapshot.WithHealth(tracker))
 	a := &App{
-		app:          tview.NewApplication(),
-		db:           database,
-		profile:      profileName,
-		color:        profileColor,
-		readonly:     readonly || (database != nil && database.ReadOnly()),
-		config:       cfg,
-		connUser:     connUser,
-		engine:       engine,
-		snapshots:    views.NewSnapshotCache(),
-		viewMap:      make(map[string]View),
-		detailStops:  make(map[string]func()),
-		registry:     NewCommandRegistry(),
-		queryHistory: db.NewQueryHistory(50),
-		poller:       poller,
-		refresher:    refresher,
-		display:      refresh.NewDisplay(poller, refresher),
-		safety:       o.safety,
-		confirmKills: o.confirmKills,
-		health:       tracker,
-		tty:          clipboard.DevTTY(),
-		now:          time.Now,
+		app:               tview.NewApplication(),
+		config:            cfg,
+		viewMap:           make(map[string]View),
+		detailStops:       make(map[string]func()),
+		registry:          NewCommandRegistry(),
+		tty:               clipboard.DevTTY(),
+		now:               time.Now,
+		quit:              make(chan struct{}),
+		open:              o.open,
+		explainerOverride: o.explainer,
+		explainOffForced:  o.explainOff,
+		clipOverride:      o.clip,
 	}
-	a.post = func(f func()) { a.app.QueueUpdateDraw(f) }
-	a.explainDisabled = o.explainOff
+	if a.open == nil {
+		a.open = session.Opener{Config: cfg}.Open
+	}
+	a.ui = newPoster(a.app)
+	a.post = func(f func()) { a.ui.QueueUpdateDraw(f) }
+
+	a.buildLayout()
+	a.bind(sess)
+	a.activeView = "queries"
+	a.switchView("queries")
+	a.setupKeys()
+
+	return a
+}
+
+// bind makes sess the session the App shows: it copies the session's parts
+// into the App, builds the refresher, the display and every view over them,
+// and resets what belonged to the previous server (header stats, the profile
+// color notice). It is the single place those fields are assigned. It runs on
+// the UI goroutine, or before the App runs.
+func (a *App) bind(sess *session.Session) {
+	a.sess = sess
+	a.db = sess.Source
+	a.profile = sess.Name
+	a.color = sess.Profile.Color
+	a.readonly = sess.Readonly
+	a.connUser = sess.ConnUser
+	a.engine = sess.Engine()
+	a.queryHistory = sess.History
+	a.poller = sess.Poller
+	a.health = sess.Health
+	// Cancel and terminate follow the session's profile: its protect: limits
+	// and confirm_kills (setupKiller, below, builds guards and Killer on them).
+	a.safety = sess.Safety
+	a.confirmKills = sess.ConfirmKills
+	// The rule editor's preview shows this server's snapshots, never the last.
+	a.snapshots = views.NewSnapshotCache()
+
+	// The pause state is per session: a screen frozen on the old server says
+	// nothing about the new one.
+	a.refresher = refresh.New(sess.Refresh)
+	a.display = refresh.NewDisplay(sess.Poller, a.refresher)
+
 	switch {
-	case o.explainer != nil:
-		a.explainer = o.explainer
-	case database != nil:
-		a.explainer = database
+	case a.explainerOverride != nil:
+		a.explainer = a.explainerOverride
+	default:
+		a.explainer = sess.Source
 	}
-	a.clipMode = o.clipMode
+	a.explainDisabled = sess.ExplainOff || a.explainOffForced
+	a.clipMode = sess.Clipboard
 	if a.clipMode == "" {
 		a.clipMode = clipboard.Auto
 	}
-	if o.clip != nil {
-		a.clip = o.clip
+	if a.clipOverride != nil {
+		a.clip = a.clipOverride
 	} else {
 		a.clipSel = clipboard.Select(a.clipMode, clipboard.OSEnv(), a.writeTerminal)
 		a.clip = a.clipSel.Clipboard
 	}
 
-	if c, err := theme.ParseColor(profileColor); err != nil {
-		a.colorWarning = fmt.Sprintf("Profile %q: %s.\nThe default colors are used instead.", profileName, err)
+	a.profileColor, a.colorWarning = tcell.ColorDefault, ""
+	if c, err := theme.ParseColor(sess.Profile.Color); err != nil {
+		a.colorWarning = fmt.Sprintf("Profile %q: %s.\nThe default colors are used instead.", sess.Name, err)
 	} else {
 		a.profileColor = c
 	}
 	a.setupKiller()
 
-	a.buildLayout()
-	a.registerViews()
-	a.activeView = "queries"
-	a.switchView("queries")
-	a.setupKeys()
-	a.wireNavigation()
+	a.mu.Lock()
+	a.gen++
+	a.serverVersion, a.serverUptime = "", 0
+	a.connCount, a.connMax, a.activeConns, a.idleConns, a.idleTxnConns = 0, 0, 0, 0, 0
+	a.cacheHitRatio, a.tps, a.prevXactTotal, a.prevTime = 0, 0, 0, time.Time{}
+	a.mu.Unlock()
+	a.dbNames, a.dbTried = nil, false
 
-	return a
+	a.viewMap = make(map[string]View)
+	a.registerViews()
+	a.wireNavigation()
 }
 
 // setupKiller builds the guards and the Killer every view shares. With an
@@ -425,7 +466,7 @@ func (a *App) switchView(name string) {
 	a.activeView = name
 	a.pages.SwitchToPage(name)
 	v := a.viewMap[name]
-	v.Start(a.app)
+	v.Start(a.ui)
 	a.app.SetFocus(v.Table())
 	a.updateTabBar()
 	a.updateStatus()
@@ -441,6 +482,9 @@ func (a *App) setupKeys() {
 				return nil
 			}
 			return evt
+		}
+		if a.switching != nil {
+			return a.blockKeysWhileConnecting(evt)
 		}
 		// When filter input has focus, handle Esc/Enter
 		if a.filterActive {
@@ -512,7 +556,7 @@ func (a *App) setupKeys() {
 					return nil
 				}
 			case 'q':
-				a.app.Stop()
+				a.requestQuit()
 				return nil
 			}
 		case tcell.KeyLeft:
@@ -522,7 +566,7 @@ func (a *App) setupKeys() {
 			a.cycleTab(1)
 			return nil
 		case tcell.KeyCtrlC:
-			a.app.Stop()
+			a.requestQuit()
 			return nil
 		}
 		return evt
@@ -585,11 +629,10 @@ func (a *App) showPrompt(mode string) {
 		text := a.cmdPrompt.GetText()
 		a.hidePrompt()
 		if key == tcell.KeyEnter && text != "" {
-			if viewName, ok := a.registry.Match(text); ok {
-				a.switchView(viewName)
-			}
+			a.runCommand(text)
 		}
 	})
+	a.prepareCompletion()
 }
 
 func (a *App) hidePrompt() {
@@ -737,7 +780,7 @@ func (a *App) updateHeader() {
 	infoLines := []string{
 		a.headerBadges(),
 		fmt.Sprintf(" %sTusk[-]      %s%s[-]", c, v, a.serverVersion),
-		fmt.Sprintf(" %sProfile:[-] %s%s", l, a.profileLabel(), readonlyBadge(a.readonly)),
+		fmt.Sprintf(" %sProfile:[-] %s%s%s", l, a.profileLabel(), a.databaseLabel(), readonlyBadge(a.readonly)),
 		fmt.Sprintf(" %sUser:[-]    %s%s[-]", l, v, a.connUser),
 		fmt.Sprintf(" %sUptime:[-]  %s%s[-]", l, v, uptimeStr),
 		fmt.Sprintf(" %sConns:[-]   %s (max: %d)", l, connParts, a.connMax),
@@ -988,87 +1031,16 @@ func (a *App) updateStatus() {
 	a.status.SetText(fmt.Sprintf(" %s%s          %s", pill, badges, right))
 }
 
-// startServerInfoPoller refreshes the header and tab bar on the shared
-// refresher; server stats are not part of the activity snapshot.
-func (a *App) startServerInfoPoller(ctx context.Context) {
-	ticker := a.refresher.NewTicker(0)
-	go func() {
-		defer ticker.Stop()
-		for {
-			a.fetchServerInfo()
-			a.refreshGuards()
-			a.app.QueueUpdateDraw(func() {
-				a.updateHeader()
-				a.updateTabBar()
-			})
-			select {
-			case <-ticker.C:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-}
-
-// consumeSnapshots handles the per-snapshot work that is not tied to a view:
-// query history and rules evaluation each run exactly once per snapshot,
-// however many views are subscribed.
-func (a *App) consumeSnapshots(ctx context.Context) {
-	snaps, unsubscribe := a.poller.Subscribe()
-	go func() {
-		defer unsubscribe()
-		for {
-			select {
-			case snap, ok := <-snaps:
-				if !ok {
-					return
-				}
-				a.recordHistory(snap)
-				a.snapshots.Set(snap) // the rule editor's live preview
-				a.evaluateRules(ctx, snap)
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-}
-
-// recordHistory feeds the shared query history. A failed fetch records nothing
-// for that resource.
-func (a *App) recordHistory(snap snapshot.Snapshot) {
-	if snap.QueriesErr == nil {
-		a.queryHistory.RecordAll(snap.Queries)
-	}
-	if snap.TransactionsErr == nil {
-		a.queryHistory.RecordTransactions(snap.Transactions)
-	}
-}
-
-// refreshGuards keeps the role list the kill guards read up to date. It queries
-// the database, so it runs off the UI goroutine.
-func (a *App) refreshGuards() {
-	if a.guards != nil {
-		a.guards.Refresh(context.Background())
-	}
-}
-
-func (a *App) evaluateRules(ctx context.Context, snap snapshot.Snapshot) {
-	a.mu.Lock()
-	engine := a.engine
-	a.mu.Unlock()
-	if engine == nil {
-		return
-	}
-	engine.Evaluate(ctx, snap)
-}
-
-// fetchServerInfo reads the header's server stats. On failure the header keeps
-// its last values and the failure is reported as source "server-info".
-func (a *App) fetchServerInfo() {
+// fetchServerInfo reads the header's server stats from src. On failure the
+// header keeps its last values and the failure is reported to tracker as
+// source "server-info". The result is dropped when the App has since moved to
+// another session (gen no longer matches), so a slow fetch against the old
+// server cannot write into the new one's header.
+func (a *App) fetchServerInfo(src db.Source, tracker *health.Tracker, gen uint64) {
 	ctx, cancel := context.WithTimeout(context.Background(), snapshot.DefaultFetchTimeout)
 	defer cancel()
-	info, stats, conns, err := a.readServerInfo(ctx)
-	a.health.Report("server-info", err)
+	info, stats, conns, err := readServerInfo(ctx, src)
+	tracker.Report("server-info", err)
 	if err != nil {
 		return
 	}
@@ -1093,6 +1065,9 @@ func (a *App) fetchServerInfo() {
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.gen != gen {
+		return
+	}
 	a.serverVersion = ver
 	a.serverUptime = info.Uptime
 	a.connCount = total
@@ -1114,16 +1089,16 @@ func (a *App) fetchServerInfo() {
 	a.prevTime = now
 }
 
-func (a *App) readServerInfo(ctx context.Context) (*db.ServerInfo, *db.DatabaseStats, []db.ConnectionGroup, error) {
-	info, err := a.db.GetServerInfo(ctx)
+func readServerInfo(ctx context.Context, src db.Source) (*db.ServerInfo, *db.DatabaseStats, []db.ConnectionGroup, error) {
+	info, err := src.GetServerInfo(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	stats, err := a.db.GetDatabaseStats(ctx)
+	stats, err := src.GetDatabaseStats(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	conns, err := a.db.GetConnections(ctx)
+	conns, err := src.GetConnections(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1135,7 +1110,7 @@ func (a *App) wireNavigation() {
 	if qv, ok := a.viewMap["queries"].(*views.Queries); ok {
 		qv.Table().SetSelectedFunc(func(row, col int) {
 			if q, ok := qv.SelectedQuery(); ok {
-				detail := views.NewQueryDetailView(q, a.db, a.display, nil, a.app, a.engine, a.killer, a.showDetail)
+				detail := views.NewQueryDetailView(q, a.db, a.display, nil, a.ui, a.engine, a.killer, a.showDetail)
 				a.showDetail("query-detail", detail)
 			}
 		})
@@ -1155,7 +1130,7 @@ func (a *App) wireNavigation() {
 	if tv, ok := a.viewMap["transactions"].(*views.Transactions); ok {
 		tv.Table().SetSelectedFunc(func(row, col int) {
 			if t, ok := tv.SelectedTransaction(); ok {
-				detail := views.NewTransactionDetailView(t, a.db, a.display, a.queryHistory, a.app, a.engine, a.killer, a.showDetail)
+				detail := views.NewTransactionDetailView(t, a.db, a.display, a.queryHistory, a.ui, a.engine, a.killer, a.showDetail)
 				a.showDetail("txn-detail", detail)
 			}
 		})
@@ -1180,9 +1155,9 @@ func (a *App) wireNavigation() {
 			case t.Node.Link != nil:
 				a.showDetail("lock-detail", views.NewLockDetailView(*t.Node.Link, a.killer))
 			case t.Txn != nil:
-				a.showDetail("txn-detail", views.NewTransactionDetailView(*t.Txn, a.db, a.display, a.queryHistory, a.app, a.engine, a.killer, a.showDetail))
+				a.showDetail("txn-detail", views.NewTransactionDetailView(*t.Txn, a.db, a.display, a.queryHistory, a.ui, a.engine, a.killer, a.showDetail))
 			case t.Query != nil:
-				a.showDetail("query-detail", views.NewQueryDetailView(*t.Query, a.db, a.display, nil, a.app, a.engine, a.killer, a.showDetail))
+				a.showDetail("query-detail", views.NewQueryDetailView(*t.Query, a.db, a.display, nil, a.ui, a.engine, a.killer, a.showDetail))
 			}
 		})
 	}
@@ -1232,7 +1207,7 @@ func (a *App) wireNavigation() {
 	if sv, ok := a.viewMap["slow"].(*views.SlowQueries); ok {
 		sv.Table().SetSelectedFunc(func(row, col int) {
 			if q, ok := sv.SelectedQuery(); ok {
-				a.showDetail("slow-detail", views.NewSlowQueryDetailView(q, a.app, time.Now()))
+				a.showDetail("slow-detail", views.NewSlowQueryDetailView(q, a.ui, time.Now()))
 			}
 		})
 	}
@@ -1259,7 +1234,7 @@ func (a *App) wireNavigation() {
 	// Maintenance: Enter on a table -> Table Detail
 	if mv, ok := a.viewMap["maintenance"].(*views.Maintenance); ok {
 		mv.OnSelectTable(func(schema, name string) {
-			a.showDetail("maintenance-table-detail", views.NewTableDetailView(schema, name, a.db, a.app))
+			a.showDetail("maintenance-table-detail", views.NewTableDetailView(schema, name, a.db, a.ui))
 		})
 	}
 
@@ -1267,7 +1242,7 @@ func (a *App) wireNavigation() {
 	if tv, ok := a.viewMap["tables"].(*views.Tables); ok {
 		tv.Table().SetSelectedFunc(func(row, col int) {
 			if t, ok := tv.SelectedTable(); ok {
-				detail := views.NewTableDetailView(t.Schema, t.Name, a.db, a.app)
+				detail := views.NewTableDetailView(t.Schema, t.Name, a.db, a.ui)
 				a.showDetail("table-detail", detail)
 			}
 		})
@@ -1295,7 +1270,10 @@ func helpLines() []string {
 		h + "  Commands" + r,
 		fmt.Sprintf("    %s:%s      %sCommand prompt (type a view name)%s", k, r, d, r),
 		fmt.Sprintf("    %s:slow%s  %sStatements from pg_stat_statements (also :statements)%s", k, r, d, r),
-		fmt.Sprintf("    %s:db%s    %sDatabases, with sizes (also :databases)%s", k, r, d, r),
+		fmt.Sprintf("    %s:dbs%s   %sDatabases, with sizes (also :databases)%s", k, r, d, r),
+		fmt.Sprintf("    %s:profile%s %sPick a profile and reconnect to it (also :ctx); :profile <name> goes straight there%s", k, r, d, r),
+		fmt.Sprintf("    %s:db%s    %sPick a database on this server and reconnect (also :database); :db <name> goes straight there.%s", k, r, d, r),
+		fmt.Sprintf("           %sThe profile's rules and readonly follow it and restart on the new database%s", d, r),
 		fmt.Sprintf("    %s:blocking%s %sTree of root blockers and who waits behind them (also :tree, :blockers)%s", k, r, d, r),
 		fmt.Sprintf("    %s:roles%s %sRoles and their privileges%s", k, r, d, r),
 		fmt.Sprintf("    %s:repl%s  %sReplication: standbys, slots, lag, retained WAL (also :replication, :wal)%s", k, r, d, r),
@@ -1449,7 +1427,7 @@ func (a *App) showRuleForm(existing *rules.RuleConfig) {
 			"Rule editing requires a config profile.\nLaunch tusk with -P <profile> and a ~/.config/tusk/config.yaml.")
 		return
 	}
-	form := views.NewRuleForm(a.app, a.readonly, existing, func(cfg rules.RuleConfig) {
+	form := views.NewRuleForm(a.ui, a.readonly, existing, func(cfg rules.RuleConfig) {
 		if a.saveRule(cfg, existing) {
 			a.popDetail("rule-form-detail")
 		}
@@ -1583,16 +1561,7 @@ func (a *App) recompileAndSwap() {
 		return
 	}
 	if a.engine == nil {
-		safety, err := profile.Safety()
-		if err != nil {
-			a.showMessage("Config error", err.Error())
-			return
-		}
-		engine := rules.NewEngine(compiled, a.db, rules.EngineOptions(safety, a.readonly)...)
-		a.mu.Lock()
-		a.engine = engine
-		a.mu.Unlock()
-		log.Print("tusk: ", safety.Summary())
+		a.engine = a.sess.EnsureEngine(compiled)
 		if qv, ok := a.viewMap["queries"].(*views.Queries); ok {
 			qv.SetEngine(a.engine)
 		}
@@ -1677,7 +1646,7 @@ func (a *App) showViolationDetail(v rules.Violation) {
 		if snap.QueriesErr == nil {
 			for _, q := range snap.Queries {
 				if q.ID().Equal(v.Target.Backend) && q.QueryStart.Equal(v.Target.Start) {
-					detail := views.NewQueryDetailView(q, a.db, a.display, nil, a.app, a.engine, a.killer, a.showDetail)
+					detail := views.NewQueryDetailView(q, a.db, a.display, nil, a.ui, a.engine, a.killer, a.showDetail)
 					a.showDetail("violation-query-detail", detail)
 					return
 				}
@@ -1686,14 +1655,14 @@ func (a *App) showViolationDetail(v rules.Violation) {
 		if v.QuerySnap != nil {
 			q := *v.QuerySnap
 			q.State = "completed"
-			detail := views.NewQueryDetailView(q, a.db, a.display, nil, a.app, a.engine, a.killer, a.showDetail)
+			detail := views.NewQueryDetailView(q, a.db, a.display, nil, a.ui, a.engine, a.killer, a.showDetail)
 			a.showDetail("violation-query-detail", detail)
 		}
 	case rules.ResourceTransaction:
 		if snap.TransactionsErr == nil {
 			for _, t := range snap.Transactions {
 				if t.ID().Equal(v.Target.Backend) && t.XactStart.Equal(v.Target.Start) {
-					detail := views.NewTransactionDetailView(t, a.db, a.display, a.queryHistory, a.app, a.engine, a.killer, a.showDetail)
+					detail := views.NewTransactionDetailView(t, a.db, a.display, a.queryHistory, a.ui, a.engine, a.killer, a.showDetail)
 					a.showDetail("violation-txn-detail", detail)
 					return
 				}
@@ -1702,7 +1671,7 @@ func (a *App) showViolationDetail(v rules.Violation) {
 		if v.TransactionSnap != nil {
 			t := *v.TransactionSnap
 			t.State = "completed"
-			detail := views.NewTransactionDetailView(t, a.db, a.display, a.queryHistory, a.app, a.engine, a.killer, a.showDetail)
+			detail := views.NewTransactionDetailView(t, a.db, a.display, a.queryHistory, a.ui, a.engine, a.killer, a.showDetail)
 			a.showDetail("violation-txn-detail", detail)
 		}
 	case rules.ResourceLock:
@@ -1722,66 +1691,48 @@ func (a *App) showViolationDetail(v rules.Violation) {
 	}
 }
 
-// Run starts the shared snapshot poller and its consumers, then blocks in the
-// TUI event loop. Everything stops when the TUI exits.
+// Run starts the session and its UI-side goroutines, then blocks in the TUI
+// event loop. When the loop ends it stops everything and closes the session
+// that is current by then, so the caller does not (it may still Close the
+// session it passed in; Close is idempotent).
 func (a *App) Run() error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	a.consumeSnapshots(ctx)
-	pollDone := make(chan struct{})
-	go func() {
-		defer close(pollDone)
-		a.poller.Run(ctx)
-	}()
-	displayDone := make(chan struct{})
-	go func() {
-		defer close(displayDone)
-		a.display.Run(ctx)
-	}()
-	// Wait for an in-flight fetch so none outlives the caller's db.Close.
-	defer func() {
-		cancel()
-		<-pollDone
-		<-displayDone
-	}()
-	a.startServerInfoPoller(ctx)
-	a.startCapabilityCheck()
-	a.startStatusClock(ctx)
+	a.sess.Start()
+	a.startRuntime()
 
 	if w := a.takeColorWarning(); w != "" {
 		// Queued from a goroutine: QueueUpdate blocks until the loop runs.
-		go a.app.QueueUpdate(func() { a.showMessage("Invalid profile color", w) })
+		go a.ui.QueueUpdate(func() { a.showMessage("Invalid profile color", w) })
 	}
 
 	a.app.SetRoot(a.layout, true)
-	return a.app.Run()
+	err := a.app.Run()
+	a.shutdown()
+	return err
 }
 
-// startStatusClock repaints the badges once a second while the display is
-// paused or the connection is unhealthy, so the data ages keep counting and a
-// state change shows within a second. While healthy and running nothing
-// changes, so it does not redraw. It only redraws; it never fetches.
-func (a *App) startStatusClock(ctx context.Context) {
-	go func() {
-		t := time.NewTicker(time.Second)
-		defer t.Stop()
-		lastBadge := ""
-		for {
-			select {
-			case <-t.C:
-				badge := a.healthBadge(a.health.Status(), time.Now())
-				expired := a.flashExpired()
-				if a.refresher.Paused() || badge != lastBadge || expired {
-					lastBadge = badge
-					a.app.QueueUpdateDraw(func() {
-						a.updateStatus()
-						a.updateHeader()
-					})
-				}
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
+// requestQuit quits the application. It is safe from any goroutine, the UI
+// goroutine included, and it returns at once: the poster is closed and drained
+// in a goroutine of its own, and only then is the event loop stopped, so no
+// goroutine is left waiting on a loop that has ended (see poster).
+func (a *App) requestQuit() {
+	a.quitOnce.Do(func() {
+		go func() {
+			a.ui.closeAndWait()
+			a.app.Stop()
+		}()
+	})
+}
+
+// shutdown runs after the event loop has stopped: it releases a connection
+// attempt still in flight, stops the UI-side goroutines, closes the current
+// session and waits for sessions already being closed in the background.
+func (a *App) shutdown() {
+	a.ui.close() // a stop that did not come through requestQuit still refuses new hand-offs
+	close(a.quit)
+	if a.switching != nil {
+		a.switching.cancel()
+	}
+	a.rt.stopAndWait()
+	_ = a.sess.Close()
+	a.closeWG.Wait()
 }
