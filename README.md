@@ -22,6 +22,7 @@ A k9s-style terminal UI for real-time PostgreSQL monitoring and management. This
 - **Tab navigation** — Arrow keys cycle views, Tab cycles panes within detail views
 - **Column sorting** — Shift+letter toggles sort on any column
 - **Filtering** — `/` to filter any view, persists visually until cleared with Esc
+- **Copy to clipboard** — `y` copies the full SQL of a query, statement or transaction (the selected row elsewhere), `Y` the whole row or page as `Key: value` lines; works over SSH and tmux via OSC 52 (see [Copying](#copying-to-the-clipboard))
 
 ## Install
 
@@ -579,6 +580,7 @@ profiles:
 |-------|-------------|
 | `refresh_interval` | How often activity views, the header and the rules engine poll. Go duration, default `2s`, minimum `500ms` (tusk refuses to start with a lower value and names the profile). Slower views (tables and indexes every 30s, slow statements and roles every 10s, databases and replication every 5s, maintenance every 10s) keep their own cadence but never poll faster than this. Overridden by `--refresh`. |
 | `color` | A color name (`red`, `darkorange`, ...) or `#RRGGBB`. Draws the profile name in the header and the status-bar view pill in that color, so a production profile is visually distinct. An invalid value is reported once at startup and the default colors are used. |
+| `clipboard` | Profile-level or top level (a profile overrides the top level): `auto` (default), `osc52`, `native` or `off`. See [Copying](#copying-to-the-clipboard). An unknown value is refused at startup and names the profile. |
 
 ### Rule fields
 
@@ -1048,11 +1050,42 @@ modify anything; there are no destructive actions in these three views.
 | `c` | Cancel the selected query, after confirming (queries view, query detail) |
 | `t` | Terminate the selected session, after confirming (queries, transactions, locks, details) |
 | `y` / `n` / `Esc` | In the confirmation: yes / no / dismiss. `Enter` presses the focused button (No by default) |
+| `y` | Copy the full SQL (query, statement, transaction, in a list or its detail), else the selected row |
+| `Y` | Copy the whole row or page as `Key: value` lines, DSN-shaped passwords masked |
 | `n` | New rule (in rules view) |
 | `e` | Edit selected rule (in rules view) |
 | `d` | Delete selected rule (in rules view) |
 | `Space` | Toggle rule enabled/disabled (in rules view) |
 | `q` | Quit |
+
+### Copying to the clipboard
+
+`y` copies the most useful thing on screen and flashes `Copied N chars` in the
+status bar:
+
+| Where | `y` copies | `Y` copies |
+|-------|-----------|-----------|
+| Queries, transactions, slow statements (row or detail) | the full SQL, exactly as the server reports it (unformatted; for `:slow` the normalized text with `$1` placeholders) | the whole row or page as `Key: value` lines, SQL last and indented, ready for an incident channel |
+| Lock detail | both sessions and their statements | the same |
+| Any other view | the selected row as `Column: value` lines | the same |
+
+How the text reaches the clipboard is the `clipboard` setting (top level of the
+config, or per profile, which wins):
+
+| Value | Behavior |
+|-------|----------|
+| `auto` (default) | The OSC 52 escape sequence, which your terminal turns into a clipboard write. This works over SSH, so it is the right default on a bastion. When tusk runs locally (no `SSH_*` variables) and a display is evident (`pbcopy` on macOS; `wl-copy` with `WAYLAND_DISPLAY`; `xclip` or `xsel` with `DISPLAY`) the native tool is run as well, because a terminal that ignores OSC 52 (GNOME Terminal) gives no sign of it. |
+| `osc52` | OSC 52 only. |
+| `native` | The first of `pbcopy`, `wl-copy`, `xclip`, `xsel` found on `PATH`, run directly (no shell) with the text on stdin and a 2s timeout. |
+| `off` | No copying; `y` says so, and the hint is hidden. |
+
+Things worth knowing:
+
+- **tmux** needs `set -g set-clipboard on`; the default (`external`) refuses OSC 52 from programs inside tmux. Your outer terminal must allow it too (iTerm2: "Applications in terminal may access clipboard"; kitty `clipboard_control`; most others by default). GNU screen and terminals without OSC 52 support cannot receive it: use `native` locally.
+- OSC 52 gives no acknowledgment, so a `Copied` message means tusk wrote the sequence, not that the terminal accepted it.
+- Terminals cap the sequence (around 75 KB of base64). Longer text is cut at a character boundary, ends in a visible `-- [truncated by tusk: ...]` line, and the status bar says `truncated`. Nothing is dropped silently. Native tools copy everything.
+- The text comes from the database, so it is untrusted: control characters (ESC, BEL and the other C0 controls except tab and newline, DEL, the C1 controls, carriage returns, bidi overrides) are removed before copying, so pasting into a shell cannot run an escape sequence.
+- `y` copies SQL verbatim, which can contain whatever the application put in it. `Y` is meant to be shared and masks DSN-shaped passwords (`password=...`, `scheme://user:secret@host`). Tusk never copies its own connection string or profile password.
 
 ### Pausing
 

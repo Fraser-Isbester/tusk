@@ -15,7 +15,7 @@ import (
 // pg_stat_statements row: the statement's counters and shared-block stats above
 // the full normalized query text. The page is a snapshot of the row as it was
 // when it was opened; it does not refresh.
-func NewSlowQueryDetailView(q db.SlowQuery, app *tview.Application, capturedAt time.Time) *tview.Flex {
+func NewSlowQueryDetailView(q db.SlowQuery, app *tview.Application, capturedAt time.Time) *DetailView {
 	info := newTextPane("Statement")
 	blocks := newTextPane("Shared Blocks")
 	query := newTextPane("Query")
@@ -35,7 +35,7 @@ func NewSlowQueryDetailView(q db.SlowQuery, app *tview.Application, capturedAt t
 	layout.SetBackgroundColor(tcell.ColorDefault)
 
 	setupPaneNav(layout, []borderedPrimitive{query, info, blocks}, app, nil)
-	return layout
+	return &DetailView{Flex: layout, copy: func(record bool) (CopyPayload, error) { return SlowQueryPayload(q, record) }}
 }
 
 // slowQueryText is the query pane's content: the full normalized text, formatted

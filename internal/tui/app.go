@@ -13,6 +13,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/blocking"
+	"github.com/fraser-isbester/tusk/internal/clipboard"
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/health"
@@ -100,11 +101,17 @@ type App struct {
 	modalOpen    bool            // a kill confirmation is on screen
 	modalFocus   tview.Primitive // what had focus before it opened
 
-	// statusText is the status bar without a flash message; flash is the
-	// transient message while one is shown. UI goroutine only.
-	statusText string
-	flash      string
-	flashTimer *time.Timer
+	// Clipboard (see copy.go). clip is chosen at startup; tty writes OSC 52
+	// sequences and post runs a function on the event loop, both replaceable
+	// by specs. flash is the status-bar message shown in place of the hints.
+	clip     clipboard.Clipboard
+	clipSel  clipboard.Selection
+	clipMode clipboard.Mode
+	tty      func(seq string) error
+	post     func(func())
+	now      func() time.Time
+	flashMu  sync.Mutex
+	flash    flash
 
 	connUser string
 
@@ -121,6 +128,19 @@ type options struct {
 	refreshInterval time.Duration
 	safety          rules.Safety
 	confirmKills    bool
+	clipMode        clipboard.Mode
+	clip            clipboard.Clipboard
+}
+
+// WithClipboardMode picks the clipboard mechanism (the `clipboard:` setting).
+// The default is clipboard.Auto.
+func WithClipboardMode(m clipboard.Mode) Option {
+	return func(o *options) { o.clipMode = m }
+}
+
+// WithClipboard replaces the clipboard outright, for specs.
+func WithClipboard(c clipboard.Clipboard) Option {
+	return func(o *options) { o.clip = c }
 }
 
 // WithSafety sets the protect: limits that cancel and terminate must pass. It
@@ -172,6 +192,19 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		safety:       o.safety,
 		confirmKills: o.confirmKills,
 		health:       tracker,
+		tty:          clipboard.DevTTY(),
+		now:          time.Now,
+	}
+	a.post = func(f func()) { a.app.QueueUpdateDraw(f) }
+	a.clipMode = o.clipMode
+	if a.clipMode == "" {
+		a.clipMode = clipboard.Auto
+	}
+	if o.clip != nil {
+		a.clip = o.clip
+	} else {
+		a.clipSel = clipboard.Select(a.clipMode, clipboard.OSEnv(), a.writeTerminal)
+		a.clip = a.clipSel.Clipboard
 	}
 
 	if c, err := theme.ParseColor(profileColor); err != nil {
@@ -224,8 +257,12 @@ func (a *App) CloseModal() {
 	}
 }
 
+// notify shows a view's one-line message (a refusal, a read-only notice) in
+// the status bar. Call it on the event loop.
+func (a *App) notify(msg string) { a.flashStatus(msg, flashWarn) }
+
 // Flash shows msg in the status area (views.KillHost).
-func (a *App) Flash(msg string) { a.flashStatus(msg) }
+func (a *App) Flash(msg string) { a.flashStatus(msg, flashWarn) }
 
 // Post runs f on the UI goroutine (views.KillHost). Call it from another
 // goroutine only: it queues, and queueing from the UI goroutine can deadlock.
@@ -287,7 +324,7 @@ func (a *App) buildLayout() {
 
 func (a *App) registerViews() {
 	qv := views.NewQueriesView(a.db, a.display)
-	qv.SetNotify(a.flashStatus)
+	qv.SetNotify(a.notify)
 	qv.SetKiller(a.killer)
 	if a.engine != nil {
 		qv.SetEngine(a.engine)
@@ -295,7 +332,7 @@ func (a *App) registerViews() {
 	a.viewMap["queries"] = qv
 
 	tv := views.NewTransactionsView(a.db, a.display)
-	tv.SetNotify(a.flashStatus)
+	tv.SetNotify(a.notify)
 	tv.SetKiller(a.killer)
 	tv.SetQueryHistory(a.queryHistory)
 	if a.engine != nil {
@@ -310,7 +347,7 @@ func (a *App) registerViews() {
 	tbv.SetHealth(a.health)
 	a.viewMap["tables"] = tbv
 	lv := views.NewLocksView(a.db, a.display)
-	lv.SetNotify(a.flashStatus)
+	lv.SetNotify(a.notify)
 	lv.SetKiller(a.killer)
 	a.viewMap["locks"] = lv
 	a.viewMap["blocking"] = views.NewBlockingView(a.display)
@@ -449,6 +486,12 @@ func (a *App) setupKeys() {
 				return nil
 			case 'r':
 				a.refresher.Refresh()
+				return nil
+			case 'y':
+				a.copySelected(false)
+				return nil
+			case 'Y':
+				a.copySelected(true)
 				return nil
 			case 'q':
 				a.app.Stop()
@@ -872,6 +915,9 @@ func (a *App) updateStatus() {
 		pauseLabel = "resume"
 	}
 	hints := []hint{{key: ":", label: "cmd"}, {key: "/", label: "filter"}, {key: "?", label: "help"}, {key: "p", label: pauseLabel}, {key: "r", label: "refresh"}}
+	if a.clipMode != clipboard.Off {
+		hints = append(hints, hint{key: "y", label: "copy"})
+	}
 	switch a.activeView {
 	case "queries":
 		hints = append(hints, hint{"c", "cancel", a.readonly}, hint{"t", "terminate", a.readonly})
@@ -908,27 +954,13 @@ func (a *App) updateStatus() {
 		badges = " " + b
 	}
 	badges += " " + a.healthBadge(a.health.Status(), time.Now())
-	a.statusText = fmt.Sprintf(" %s%s          %s", pill, badges, strings.Join(parts, " "))
-	if a.flash == "" {
-		a.status.SetText(a.statusText)
+	right := strings.Join(parts, " ")
+	if f, ok := a.activeFlash(); ok {
+		// A message replaces the hints until it expires (the status clock
+		// repaints them); it is plain text, never parsed as tags.
+		right = fmt.Sprintf("[%s]%s[-]", f.color, tview.Escape(f.msg))
 	}
-}
-
-// flashStatus replaces the status bar with msg for a few seconds. It must be
-// called on the UI goroutine (for instance from a key handler); the restore
-// runs from a timer and so is queued.
-func (a *App) flashStatus(msg string) {
-	a.flash = msg
-	a.status.SetText(" [#FFD700]" + tview.Escape(msg) + "[-]")
-	if a.flashTimer != nil {
-		a.flashTimer.Stop()
-	}
-	a.flashTimer = time.AfterFunc(3*time.Second, func() {
-		a.app.QueueUpdateDraw(func() {
-			a.flash = ""
-			a.status.SetText(a.statusText)
-		})
-	})
+	a.status.SetText(fmt.Sprintf(" %s%s          %s", pill, badges, right))
 }
 
 // startServerInfoPoller refreshes the header and tab bar on the shared
@@ -1250,6 +1282,10 @@ func helpLines() []string {
 		h + "  Refresh" + r,
 		fmt.Sprintf("    %sp%s      %sPause / resume the display (rules keep running)%s", k, r, d, r),
 		fmt.Sprintf("    %sr%s      %sRefresh once, even while paused%s", k, r, d, r),
+		"",
+		h + "  Copy" + r,
+		fmt.Sprintf("    %sy%s      %sCopy the SQL (query, statement, transaction) or the row%s", k, r, d, r),
+		fmt.Sprintf("    %sY%s      %sCopy the whole row or page as Key: value lines%s", k, r, d, r),
 		"",
 		h + "  Cancel / Terminate" + r,
 		fmt.Sprintf("    %sc%s      %sCancel the selected query (session stays)%s", k, r, d, r),
@@ -1706,7 +1742,8 @@ func (a *App) startStatusClock(ctx context.Context) {
 			select {
 			case <-t.C:
 				badge := a.healthBadge(a.health.Status(), time.Now())
-				if a.refresher.Paused() || badge != lastBadge {
+				expired := a.flashExpired()
+				if a.refresher.Paused() || badge != lastBadge || expired {
 					lastBadge = badge
 					a.app.QueueUpdateDraw(func() {
 						a.updateStatus()

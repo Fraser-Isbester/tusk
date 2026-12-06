@@ -381,7 +381,7 @@ var _ = Describe("databases, roles and slow queries", func() {
 				QueryID: 77, Query: long, Database: "app", User: "alice", Calls: 40, TotalTime: 8000, MeanTime: 200,
 				Rows: 400, SharedBlksHit: 900, SharedBlksRead: 100, SharedBlksDirtied: 5, SharedBlksWritten: 2,
 			}
-			got := text(NewSlowQueryDetailView(q, tv, time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)))
+			got := text(NewSlowQueryDetailView(q, tv, time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)).Flex)
 
 			Expect(got).To(ContainSubstring("tail_marker = $2"), "text beyond 200 characters is not cut")
 			Expect(got).To(ContainSubstring("\nFROM big_table"), "formatted onto clause lines")
@@ -392,7 +392,7 @@ var _ = Describe("databases, roles and slow queries", func() {
 
 		It("explains a withheld statement instead of printing the placeholder bare", func() {
 			q := db.SlowQuery{Query: db.InsufficientPrivilegeText, Calls: 1}
-			got := text(NewSlowQueryDetailView(q, tv, time.Now()))
+			got := text(NewSlowQueryDetailView(q, tv, time.Now()).Flex)
 			Expect(got).To(And(ContainSubstring("pg_read_all_stats"), ContainSubstring("GRANT")))
 		})
 
