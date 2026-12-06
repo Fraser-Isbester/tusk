@@ -78,6 +78,9 @@ type App struct {
 
 	engine *rules.Engine
 
+	// snapshots holds the latest poller snapshot for the rule editor's live preview.
+	snapshots *views.SnapshotCache
+
 	connUser string
 
 	promptActive bool
@@ -96,6 +99,7 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		config:       cfg,
 		connUser:     connUser,
 		engine:       engine,
+		snapshots:    views.NewSnapshotCache(),
 		viewMap:      make(map[string]View),
 		detailStops:  make(map[string]func()),
 		registry:     NewCommandRegistry(),
@@ -617,6 +621,7 @@ func (a *App) consumeSnapshots(ctx context.Context) {
 					return
 				}
 				a.recordHistory(snap)
+				a.snapshots.Set(snap) // the rule editor's live preview
 				a.evaluateRules(ctx, snap)
 			case <-ctx.Done():
 				return
@@ -919,7 +924,7 @@ func (a *App) showRuleForm(existing *rules.RuleConfig) {
 		}
 	}, func() {
 		a.popDetail("rule-form-detail")
-	})
+	}, views.WithSnapshots(a.snapshots))
 	a.showDetail("rule-form-detail", form)
 }
 

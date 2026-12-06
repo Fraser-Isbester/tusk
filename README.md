@@ -588,7 +588,7 @@ Actions are verified against the backend's `backend_start` (and the transaction 
 
 ### Rules quick start
 
-The `tusk rules` commands work offline: they read and write the config file but never connect to Postgres.
+`tusk rules init` and `tusk rules validate` work offline: they read and write the config file but never connect to Postgres. `tusk rules test` connects only to read `pg_stat_activity` and `pg_locks`; it never acts.
 
 ```bash
 # 1. Add the commented starter pack to a profile that has no rules yet
@@ -597,10 +597,13 @@ tusk rules init -P dev          # or: tusk rules init --print   (just print the 
 # 2. Check it (and any rules you edit later) compiles
 tusk rules validate -P dev      # or --all for every profile
 
-# 3. Run with the pack in dry-run mode and watch :rules for a few days
+# 3. See what the rules would match right now, against the live database, without acting
+tusk rules test -P dev          # or --rule NAME, --watch 30s, --format json
+
+# 4. Run with the pack in dry-run mode and watch :rules for a few days
 tusk -P dev
 
-# 4. Happy with a rule? Delete its `dry_run: true` line to let it act.
+# 5. Happy with a rule? Delete its `dry_run: true` line to enable it for real.
 ```
 
 `rules init` refuses to touch a profile that already has rules; use `--print` and merge by hand. Every starter rule ships with `dry_run: true` and a non-zero cooldown.
@@ -638,6 +641,72 @@ JSON output:
   "summary": {"errors": 1, "warnings": 0, "infos": 0}
 }
 ```
+
+#### Testing rules against the live database
+
+`tusk rules test` evaluates a profile's rules once against the live database and prints, per rule, the sessions, transactions or locks it would act on, the action it would take, and the rule's `dry_run` and `cooldown` settings. It has no code path to an action: it reads three views of database state and nothing else. Rules are evaluated even when `enabled: false`, so you can test before enabling. CEL runtime errors (for example `int(app)` on a non-numeric application name), which the running engine silently counts as "no match", are reported as errors.
+
+```bash
+tusk rules test -P dev                              # one snapshot, all rules of the profile
+tusk rules test -P dev --rule idle-in-transaction-5m  # only this rule (repeatable)
+tusk rules test -P dev --watch 30s                  # sample at the profile's refresh_interval for 30s
+tusk rules test -P dev 'postgres://host/db'         # rules from the profile, connection from the argument
+```
+
+| Flag | Meaning |
+|------|---------|
+| `-P, --profile` | Profile whose rules (and, absent a connection string, connection) to use |
+| `--rule NAME` | Only test this rule; repeatable. An unknown name is a usage error |
+| `--watch DURATION` | Take `DURATION / refresh_interval + 1` samples instead of one (the interval defaults to 2s); matches are de-duplicated by resource identity and counted per sample. Ctrl-C stops early and reports what was sampled |
+| `--format human\|json` | Output format (default `human`) |
+
+Exit codes: `0` the rules ran (matches are not an error); `1` a rule failed validation (it is reported and skipped; the rest are still evaluated) or had CEL evaluation errors; `2` usage error, unknown profile or rule, a profile with no rules, or the database could not be reached or read.
+
+JSON output (stable; collections are always arrays, never `null`):
+
+```json
+{
+  "ok": true,
+  "profile": "dev",
+  "ticks": 1,
+  "interval_ms": 2000,
+  "watch_ms": 0,
+  "interrupted": false,
+  "sampled_at": "2026-01-02T03:04:05Z",
+  "rules": [
+    {
+      "name": "idle-in-transaction-5m",
+      "resource": "transaction",
+      "action": "terminate",
+      "enabled": true,
+      "dry_run": true,
+      "cooldown": "5m",
+      "status": "ok",
+      "findings": [],
+      "evaluated": 41,
+      "match_count": 1,
+      "matches": [
+        {
+          "resource": "transaction", "pid": 4242, "user": "app", "app": "orders_worker",
+          "database": "shop", "state": "idle in transaction", "duration_ms": 412000,
+          "query": "UPDATE orders SET ...", "ticks_matched": 1
+        }
+      ],
+      "error_count": 0,
+      "errors": []
+    }
+  ],
+  "summary": {"rules": 6, "invalid": 0, "with_errors": 0, "with_matches": 1, "matches": 1}
+}
+```
+
+- `ok` is `false` (exit `1`) when any rule is `invalid` or `error`. `status` is `ok`, `invalid` (failed validation, see `findings`, not evaluated) or `error` (evaluated, but CEL runtime errors occurred).
+- `dry_run` is the effective value (a `readonly` profile forces it on). `cooldown` is `""` when unset.
+- `ticks` is the number of samples taken; `evaluated` is the most resources evaluated in a single sample; `match_count` is distinct resources matched; each match's `ticks_matched` is the number of samples it appeared in. `duration_ms` is the transaction age for transaction rules, query duration for query rules, and lock wait for lock rules. `query` is whitespace-collapsed and truncated to 120 characters.
+- Lock matches describe the blocked side (the PID the engine would act on) and add `blocking_pid` and `blocking_user`.
+- `errors` holds at most 20 distinct samples (`pid`, `message`); `error_count` is the total across samples.
+
+In the TUI, the rule editor (`n` / `e` in the `:rules` view) shows a live preview under the form: how many resources the expression would match right now, the first few rows, compile errors, and any CEL runtime errors. It re-evaluates as you type against the latest snapshot the app already has, without extra database queries and without blocking the UI. The pane needs roughly 31 terminal rows.
 
 #### Starter rules
 
