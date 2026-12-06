@@ -28,7 +28,7 @@ type SetupResult struct {
 // connection once the user connects successfully. It returns ok=false if the
 // user quits without connecting. reason explains why setup was launched (e.g.
 // "profile \"dev\" not found") and is shown at the top.
-func RunSetup(cfg *config.Config, reason string) (*SetupResult, bool) {
+func RunSetup(cfg *config.Config, reason string, forceReadonly bool) (*SetupResult, bool) {
 	app := tview.NewApplication()
 	form := tview.NewForm()
 	form.SetBackgroundColor(tcell.ColorDefault)
@@ -105,7 +105,15 @@ func RunSetup(cfg *config.Config, reason string) (*SetupResult, bool) {
 			setStatus("#FF5F5F", err.Error())
 			return
 		}
-		database, err := db.New(target.DSN, target.Options()...)
+		profileName := strings.TrimSpace(name)
+		if profileName == "" {
+			profileName = "default"
+		}
+		// The profile that ends up in use keeps the readonly of an existing
+		// profile of this name, so the DB must be built with it.
+		existing := cfg.Profiles[profileName]
+		existing.Readonly = existing.Readonly || forceReadonly
+		database, err := db.New(target.DSN, append(target.Options(), existing.DBOptions()...)...)
 		if err != nil {
 			_ = closer()
 			setStatus("#FF5F5F", err.Error())
@@ -120,14 +128,10 @@ func RunSetup(cfg *config.Config, reason string) (*SetupResult, bool) {
 			return
 		}
 
-		profileName := strings.TrimSpace(name)
-		if profileName == "" {
-			profileName = "default"
-		}
 		// Only the connection fields come from the form: protect, caps,
 		// readonly and rules of an existing profile stay as they are.
 		conn := profile
-		profile = withConnection(cfg.Profiles[profileName], conn)
+		profile = withConnection(existing, conn)
 		if save {
 			if err := config.SaveProfile(profileName, conn); err != nil {
 				setStatus("#FF5F5F", fmt.Sprintf("connected, but saving profile failed: %s", err.Error()))

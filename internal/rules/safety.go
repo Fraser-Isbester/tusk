@@ -31,6 +31,7 @@ const (
 	roleMaxStale       = 5 * time.Minute  // a cache older than this is not trusted
 	maxActionsWindow   = time.Minute
 
+	guardReadOnly     = "readonly"
 	guardBackendType  = "backend_type"
 	guardSuperusers   = "protect.superusers"
 	guardReplication  = "protect.replication"
@@ -157,6 +158,11 @@ type block struct{ guard, detail string }
 
 func (b block) skipMessage() string   { return fmt.Sprintf(blockedMessageFmt, b.guard, b.detail) }
 func (b block) dryRunMessage() string { return fmt.Sprintf(wouldBlockMessageFmt, b.guard, b.detail) }
+
+// readOnlyBlock is the refusal of a cancel or terminate in a read-only profile.
+func readOnlyBlock() block {
+	return block{guardReadOnly, "the profile is read-only; cancel and terminate are never sent (log actions still run)"}
+}
 
 // signals reports whether an action name sends a signal to a backend. The
 // guards never apply to anything else (log).

@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/notify"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
@@ -65,6 +66,15 @@ type Profile struct {
 // defaults for whatever is unset.
 func (p Profile) Safety() (rules.Safety, error) {
 	return rules.NewSafety(p.Protect, p.MaxActionsPerTick, p.MaxActionsPerMinute)
+}
+
+// DBOptions are the options db.New must get for this profile. A readonly
+// profile gets a DB that refuses cancel and terminate by any path.
+func (p Profile) DBOptions() []db.Option {
+	if p.Readonly {
+		return []db.Option{db.WithReadOnly()}
+	}
+	return nil
 }
 
 // ConnectConfig describes how tusk should reach a database that isn't directly
@@ -168,8 +178,8 @@ func loadFile(path string) (cfg *Config, found bool, err error) {
 	if err != nil {
 		return nil, true, fmt.Errorf("reading config %s: %w", path, err)
 	}
-	cfg = &Config{}
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	cfg, err = decodeConfig(data)
+	if err != nil {
 		return nil, true, fmt.Errorf("parsing config %s: %w", path, err)
 	}
 	if cfg.runsPrograms() {

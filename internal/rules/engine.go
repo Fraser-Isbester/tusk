@@ -32,10 +32,11 @@ type Engine struct {
 	gate       ActionGate // immutable after NewEngine
 	mu         sync.RWMutex
 
-	safety Safety
-	dir    Directory
-	roles  *roleCache
-	window actionWindow
+	safety   Safety
+	readOnly bool
+	dir      Directory
+	roles    *roleCache
+	window   actionWindow
 	// attempts numbers action attempts, to rotate through violations whose
 	// action does not end them.
 	attempts atomic.Uint64
@@ -61,6 +62,22 @@ func WithRetention(ttl time.Duration, maxViolations int) Option {
 // WithSafety sets the blast-radius limits. Without it the engine uses
 // DefaultSafety.
 func WithSafety(s Safety) Option { return func(e *Engine, _ *engineSettings) { e.safety = s } }
+
+// WithReadOnly makes the engine never send a cancel or terminate: automatic
+// actions stay dry-run annotations (BuildRules forces that), ManualAction
+// refuses them, and log actions still run. Pair it with db.WithReadOnly, which
+// enforces the same thing at the lowest layer.
+func WithReadOnly() Option { return func(e *Engine, _ *engineSettings) { e.readOnly = true } }
+
+// EngineOptions is what every binary passes to NewEngine for a profile: its
+// safety limits, and WithReadOnly when the profile is read-only.
+func EngineOptions(s Safety, readonly bool) []Option {
+	opts := []Option{WithSafety(s)}
+	if readonly {
+		opts = append(opts, WithReadOnly())
+	}
+	return opts
+}
 
 // WithDirectory sets where role attributes and tusk's own backends come from.
 // By default it is the engine's database, when there is one.
@@ -91,6 +108,9 @@ func NewEngine(rules []Rule, database *db.DB, opts ...Option) *Engine {
 	e.roles = &roleCache{dir: e.dir, now: e.now}
 	return e
 }
+
+// ReadOnly reports whether the engine refuses to cancel or terminate.
+func (e *Engine) ReadOnly() bool { return e.readOnly }
 
 // Safety returns the engine's blast-radius limits.
 func (e *Engine) Safety() Safety { return e.safety }
@@ -388,6 +408,13 @@ func (e *Engine) execute(ctx context.Context, rule *Rule, target db.Target, vid 
 // be verified, or a guard refused it at signal time.
 func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint64, manual bool) (string, bool) {
 	pid := target.Backend.PID
+	if signals(rule.Action.Name()) && e.readOnly {
+		// Automatic actions are dry-run in a read-only profile and never get
+		// here; this and db.ErrReadOnly are the backstops.
+		b := readOnlyBlock()
+		e.violations.AppendSkipOnce(vid, b.skipMessage())
+		return b.skipMessage(), false
+	}
 	if signals(rule.Action.Name()) {
 		// The same checks again, atomically with the signal: the role cache
 		// can be a minute stale.
@@ -405,6 +432,10 @@ func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint
 	err := rule.Action.Execute(ctx, e.database, target)
 	var guarded *db.GuardedError
 	switch {
+	case errors.Is(err, db.ErrReadOnly):
+		b := readOnlyBlock()
+		e.violations.AppendSkipOnce(vid, b.skipMessage())
+		return b.skipMessage(), false
 	case errors.As(err, &guarded):
 		b := guardedBlock(guarded)
 		e.violations.AppendSkipOnce(vid, b.skipMessage())
@@ -439,6 +470,12 @@ func (e *Engine) ManualAction(id uint64) string {
 	v, ok := e.violations.get(id)
 	if !ok {
 		return "violation not found"
+	}
+
+	// First, before anything is recorded as triggered: a read-only profile
+	// never sends cancel or terminate, whatever the rule says.
+	if e.readOnly && signals(v.ActionName) {
+		return e.skip(id, readOnlyBlock().skipMessage())
 	}
 
 	e.mu.RLock()

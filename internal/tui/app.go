@@ -81,6 +81,11 @@ type App struct {
 
 	// snapshots holds the latest poller snapshot for the rule editor's live preview.
 	snapshots *views.SnapshotCache
+	// statusText is the status bar without a flash message; flash is the
+	// transient message while one is shown. UI goroutine only.
+	statusText string
+	flash      string
+	flashTimer *time.Timer
 
 	connUser string
 
@@ -96,7 +101,7 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		db:           database,
 		profile:      profileName,
 		color:        profileColor,
-		readonly:     readonly,
+		readonly:     readonly || (database != nil && database.ReadOnly()),
 		config:       cfg,
 		connUser:     connUser,
 		engine:       engine,
@@ -174,12 +179,14 @@ func (a *App) buildLayout() {
 
 func (a *App) registerViews() {
 	qv := views.NewQueriesView(a.db, a.poller)
+	qv.SetNotify(a.flashStatus)
 	if a.engine != nil {
 		qv.SetEngine(a.engine)
 	}
 	a.viewMap["queries"] = qv
 
 	tv := views.NewTransactionsView(a.db, a.poller)
+	tv.SetNotify(a.flashStatus)
 	tv.SetQueryHistory(a.queryHistory)
 	if a.engine != nil {
 		tv.SetEngine(a.engine)
@@ -188,7 +195,9 @@ func (a *App) registerViews() {
 
 	a.viewMap["sessions"] = views.NewConnectionsView(a.db)
 	a.viewMap["tables"] = views.NewTablesView(a.db)
-	a.viewMap["locks"] = views.NewLocksView(a.db, a.poller)
+	lv := views.NewLocksView(a.db, a.poller)
+	lv.SetNotify(a.flashStatus)
+	a.viewMap["locks"] = lv
 	a.viewMap["indexes"] = views.NewIndexesView(a.db)
 	a.viewMap["rules"] = views.NewRulesView(a.engine)
 	a.viewMap["violations"] = views.NewViolationsView(a.engine)
@@ -452,7 +461,7 @@ func (a *App) updateHeader() {
 	infoLines := []string{
 		"",
 		fmt.Sprintf(" %sTusk[-]      %s%s[-]", c, v, a.serverVersion),
-		fmt.Sprintf(" %sProfile:[-] %s%s[-]", l, v, a.profile),
+		fmt.Sprintf(" %sProfile:[-] %s%s[-]%s", l, v, a.profile, readonlyBadge(a.readonly)),
 		fmt.Sprintf(" %sUser:[-]    %s%s[-]", l, v, a.connUser),
 		fmt.Sprintf(" %sUptime:[-]  %s%s[-]", l, v, uptimeStr),
 		fmt.Sprintf(" %sConns:[-]   %s (max: %d)", l, connParts, a.connMax),
@@ -487,6 +496,14 @@ func (a *App) updateHeader() {
 	}
 
 	a.header.SetText(strings.Join(lines, "\n"))
+}
+
+// readonlyBadge marks a read-only profile in the header.
+func readonlyBadge(readonly bool) string {
+	if !readonly {
+		return ""
+	}
+	return " [#000000:#FFD700:b] READONLY [-:-:-]"
 }
 
 func (a *App) cycleTab(dir int) {
@@ -567,24 +584,51 @@ func (a *App) updateTabBar() {
 }
 
 func (a *App) updateStatus() {
-	type hint struct{ key, label string }
-	hints := []hint{{":", "cmd"}, {"/", "filter"}, {"h", "help"}, {"p", "pause"}}
+	type hint struct {
+		key, label string
+		disabled   bool
+	}
+	hints := []hint{{key: ":", label: "cmd"}, {key: "/", label: "filter"}, {key: "h", label: "help"}, {key: "p", label: "pause"}}
 	switch a.activeView {
 	case "queries", "transactions":
-		hints = append(hints, hint{"c", "cancel"}, hint{"t", "terminate"})
+		hints = append(hints, hint{"c", "cancel", a.readonly}, hint{"t", "terminate", a.readonly})
 	case "locks":
-		hints = append(hints, hint{"t", "terminate"})
+		hints = append(hints, hint{"t", "terminate", a.readonly})
 	case "rules":
-		hints = append(hints, hint{"n", "new"}, hint{"e", "edit"}, hint{"d", "delete"}, hint{"space", "toggle"})
+		hints = append(hints, hint{key: "n", label: "new"}, hint{key: "e", label: "edit"}, hint{key: "d", label: "delete"}, hint{key: "space", label: "toggle"})
 	}
 
 	parts := make([]string, 0, len(hints))
 	for _, h := range hints {
+		if h.disabled {
+			parts = append(parts, fmt.Sprintf("[#808080]<%s>%s (read-only)[-]", h.key, h.label))
+			continue
+		}
 		parts = append(parts, fmt.Sprintf("[#00D7FF]<%s>[-][#808080]%s[-]", h.key, h.label))
 	}
 
 	pill := fmt.Sprintf("[#000000:#00D7FF:b] %s [-:-:-]", a.activeView)
-	a.status.SetText(fmt.Sprintf(" %s          %s", pill, strings.Join(parts, " ")))
+	a.statusText = fmt.Sprintf(" %s          %s", pill, strings.Join(parts, " "))
+	if a.flash == "" {
+		a.status.SetText(a.statusText)
+	}
+}
+
+// flashStatus replaces the status bar with msg for a few seconds. It must be
+// called on the UI goroutine (for instance from a key handler); the restore
+// runs from a timer and so is queued.
+func (a *App) flashStatus(msg string) {
+	a.flash = msg
+	a.status.SetText(" [#FFD700]" + tview.Escape(msg) + "[-]")
+	if a.flashTimer != nil {
+		a.flashTimer.Stop()
+	}
+	a.flashTimer = time.AfterFunc(3*time.Second, func() {
+		a.app.QueueUpdateDraw(func() {
+			a.flash = ""
+			a.status.SetText(a.statusText)
+		})
+	})
 }
 
 // startServerInfoPoller refreshes the header and tab bar on its own ticker;
@@ -833,8 +877,8 @@ func (a *App) showHelp() {
 		fmt.Sprintf("    %sq%s      %sQuit%s", k, r, d, r),
 		"",
 		h + "  Query / Transaction Views" + r,
-		fmt.Sprintf("    %sc%s      %sCancel query (pg_cancel_backend)%s", k, r, d, r),
-		fmt.Sprintf("    %st%s      %sTerminate backend (pg_terminate_backend)%s", k, r, d, r),
+		fmt.Sprintf("    %sc%s      %sCancel query%s", k, r, d, r),
+		fmt.Sprintf("    %st%s      %sTerminate backend%s", k, r, d, r),
 		"",
 		h + "  Rules View" + r,
 		fmt.Sprintf("    %sn%s      %sNew rule%s", k, r, d, r),
@@ -1058,7 +1102,7 @@ func (a *App) recompileAndSwap() {
 			a.showMessage("Config error", err.Error())
 			return
 		}
-		engine := rules.NewEngine(compiled, a.db, rules.WithSafety(safety))
+		engine := rules.NewEngine(compiled, a.db, rules.EngineOptions(safety, a.readonly)...)
 		a.mu.Lock()
 		a.engine = engine
 		a.mu.Unlock()

@@ -31,9 +31,13 @@ type Transactions struct {
 	sortCol      string
 	sortAsc      bool
 	poller       *snapshot.Poller
+	notify       func(string) // shows a one-line message; called on the UI goroutine
 	mu           sync.Mutex
 	done         chan struct{}
 }
+
+// SetNotify sets where one-line messages (such as the read-only refusal) go.
+func (v *Transactions) SetNotify(f func(string)) { v.notify = f }
 
 // SetQueryHistory sets the shared query history, read to show per-transaction
 // query counts. Recording happens once per snapshot in the App, not here.
@@ -82,6 +86,12 @@ func NewTransactionsView(database *db.DB, poller *snapshot.Poller) *Transactions
 			}
 		}
 		if event.Rune() == 't' {
+			if v.db.ReadOnly() {
+				if v.notify != nil {
+					v.notify(ReadOnlyMessage)
+				}
+				return nil
+			}
 			v.terminateSelected()
 			return nil
 		}

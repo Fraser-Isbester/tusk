@@ -30,6 +30,8 @@ func signalStatus(past, gerund string, pid int, err error) string {
 	switch {
 	case err == nil:
 		return fmt.Sprintf("[#00D700]%s PID %d[-]", past, pid)
+	case errors.Is(err, db.ErrReadOnly):
+		return "[#FFD700]" + ReadOnlyMessage + "[-]"
 	case errors.Is(err, db.ErrBackendGone):
 		return fmt.Sprintf("[#FFD700]PID %d not signaled: that session or query has ended, or the PID was reused[-]", pid)
 	case errors.Is(err, db.ErrIdentityUnknown):
@@ -417,6 +419,11 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, hist
 	setupPaneNav(layout, []borderedPrimitive{info, query, activityTable}, app, func(evt *tcell.EventKey) *tcell.EventKey {
 		switch evt.Rune() {
 		case 'c':
+			if dbConn.ReadOnly() {
+				statusMsg = signalStatus("", "", pid, db.ErrReadOnly)
+				renderAll(cur)
+				return nil
+			}
 			// Read the query on screen now, on the UI goroutine: the view re-renders
 			// the backend's current query, which may differ from the one it opened
 			// on. Pinned to it, a session that has moved on to a newer query is
@@ -436,6 +443,11 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, hist
 			}()
 			return nil
 		case 't':
+			if dbConn.ReadOnly() {
+				statusMsg = signalStatus("", "", pid, db.ErrReadOnly)
+				renderAll(cur)
+				return nil
+			}
 			go func() {
 				err := dbConn.TerminateBackendByID(context.Background(), db.BackendTarget(q.ID()))
 				app.QueueUpdateDraw(func() {
@@ -644,6 +656,11 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.
 	setupPaneNav(layout, []borderedPrimitive{info, queriesTable, activityTable}, app, func(evt *tcell.EventKey) *tcell.EventKey {
 		switch evt.Rune() {
 		case 't':
+			if dbConn.ReadOnly() {
+				statusMsg = signalStatus("", "", pid, db.ErrReadOnly)
+				renderAll(curTxn)
+				return nil
+			}
 			go func() {
 				err := dbConn.TerminateBackendByID(context.Background(), db.TransactionTarget(t.ID(), t.XactStart))
 				poller.Refresh()
@@ -827,7 +844,10 @@ func renderActivityTable(table *tview.Table, id db.BackendID, poller *snapshot.P
 
 			for _, v := range matching {
 				hint := ""
-				if v.DryRun {
+				switch {
+				case engine.ReadOnly() && (v.ActionName == "cancel" || v.ActionName == "terminate"):
+					hint = "[#808080] read-only: " + v.ActionName + " not sent[-]"
+				case v.DryRun:
 					hint = "[#00D700] ⏎ fire action[-]"
 				}
 				table.SetCell(row, 0, tview.NewTableCell("→ "+v.RuleName).
@@ -960,6 +980,10 @@ func NewLockDetailView(l db.Lock, dbConn *db.DB, poller *snapshot.Poller, app *t
 
 	layout.SetInputCapture(func(evt *tcell.EventKey) *tcell.EventKey {
 		if evt.Rune() == 't' {
+			if dbConn.ReadOnly() {
+				meta.SetText(signalStatus("", "", l.BlockingPID, db.ErrReadOnly) + "\n" + metaText)
+				return nil
+			}
 			go func() {
 				err := dbConn.TerminateBackendByID(context.Background(), db.BackendTarget(l.BlockingID()))
 				poller.Refresh()

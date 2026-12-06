@@ -52,7 +52,7 @@ func runDoctor(ctx context.Context, args []string, profileFlag, format string, s
 		_, _ = fmt.Fprintf(stderr, "tusk doctor: loading config: %v\n", err)
 		return doctorFailed
 	}
-	sess, reason := establish(cfg, profileFlag, args)
+	sess, reason := establish(cfg, profileFlag, args, false)
 	if sess == nil {
 		_, _ = fmt.Fprintf(stderr, "tusk doctor: %s\n", reason)
 		return doctorFailed
