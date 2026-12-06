@@ -3,7 +3,6 @@ package rules
 import (
 	"context"
 	"fmt"
-	"log"
 	"sync"
 	"time"
 
@@ -32,6 +31,13 @@ func NewEngine(rules []Rule, database *db.DB, violationTTL time.Duration, maxVio
 		database:   database,
 		violations: NewViolationStore(violationTTL, maxViolations),
 	}
+}
+
+// SetEventSink installs the sink that receives every violation event as it is
+// appended. A nil sink (the default) disables emission. A swap is not a
+// barrier and a late-installed sink gets no backfill; see ViolationStore.
+func (e *Engine) SetEventSink(sink EventSink) {
+	e.violations.SetEventSink(sink)
 }
 
 // Evaluate runs all rules against the snapshot.
@@ -151,7 +157,6 @@ func (e *Engine) recordViolation(ctx context.Context, rule *Rule, pid int, qSnap
 			Kind:    EventError,
 			Message: fmt.Sprintf("action failed: %s", err.Error()),
 		})
-		log.Printf("[rules] action %s failed for PID %d: %v", rule.Action.Name(), pid, err)
 	} else {
 		e.violations.AppendEvents(id, ViolationEvent{
 			Time:    time.Now(),
@@ -186,6 +191,7 @@ func (e *Engine) ManualAction(ruleName string, pid int) string {
 	e.violations.AppendEvents(id, ViolationEvent{
 		Time:    time.Now(),
 		Kind:    EventAction,
+		Manual:  true,
 		Message: fmt.Sprintf("manual trigger of `%s`", rule.Action.Name()),
 	})
 
@@ -195,6 +201,7 @@ func (e *Engine) ManualAction(ruleName string, pid int) string {
 		e.violations.AppendEvents(id, ViolationEvent{
 			Time:    time.Now(),
 			Kind:    EventError,
+			Manual:  true,
 			Message: msg,
 		})
 		return msg
@@ -204,6 +211,7 @@ func (e *Engine) ManualAction(ruleName string, pid int) string {
 	e.violations.AppendEvents(id, ViolationEvent{
 		Time:    time.Now(),
 		Kind:    EventSent,
+		Manual:  true,
 		Message: msg,
 	})
 	return msg
