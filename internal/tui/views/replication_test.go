@@ -14,6 +14,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/db/dbtest"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh/refreshtest"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
@@ -186,7 +187,7 @@ var _ = Describe("replication view", func() {
 	BeforeEach(func() {
 		rec = &recorder{}
 		set(func() { status, err = primary(), nil })
-		v = NewReplicationView(nil, nil)
+		v = NewReplicationView(&dbtest.Fake{}, nil)
 		v.SetHealth(rec)
 		v.SetFetch(func(context.Context) (*db.ReplicationStatus, error) {
 			mu.Lock()
@@ -496,7 +497,7 @@ var _ = Describe("replication view", func() {
 
 		It("starts a standby's cursor in the standby pane, above its cascaded replicas", func() {
 			fetch := v.fetch
-			v = NewReplicationView(nil, nil)
+			v = NewReplicationView(&dbtest.Fake{}, nil)
 			v.SetFetch(fetch)
 			set(func() { status = standby(); status.Replicas = []db.ReplicaInfo{replica("cascade", 500)} })
 			cycle()
@@ -560,7 +561,7 @@ var _ = Describe("replication view", func() {
 
 		BeforeEach(func() {
 			r, timers = refreshtest.New(2 * time.Second)
-			v = NewReplicationView(nil, r)
+			v = NewReplicationView(&dbtest.Fake{}, r)
 			fetched = make(chan struct{}, 16)
 			v.SetFetch(func(context.Context) (*db.ReplicationStatus, error) {
 				fetched <- struct{}{}

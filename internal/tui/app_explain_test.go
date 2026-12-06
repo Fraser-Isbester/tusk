@@ -15,6 +15,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/session"
 	"github.com/fraser-isbester/tusk/internal/tui/views"
 )
 
@@ -102,7 +103,7 @@ var _ = Describe("explain key", func() {
 	BeforeEach(func() {
 		ex = &fakeExplainer{res: goodResult()}
 		clip := &fakeClipboard{}
-		a = NewApp(nil, nil, "test", "", "tester", false, nil, WithExplainer(ex), WithClipboard(clip))
+		a = NewApp(testSession("test", ""), nil, WithExplainer(ex), WithClipboard(clip))
 		rows := []db.SlowQuery{{QueryID: 7, Query: slowSQL, Database: "shop", User: "alice", Calls: 3}}
 		a.viewMap["slow"].(*views.SlowQueries).SetFetch(func(context.Context) ([]db.SlowQuery, error) { return rows, nil })
 		a.viewMap["databases"].(*views.Databases).SetFetch(func(context.Context) ([]db.DatabaseInfo, error) { return nil, nil })
@@ -331,7 +332,7 @@ var _ = Describe("explain confirmation for a privileged role", func() {
 	start := func(opts ...Option) {
 		ex = &fakeExplainer{res: goodResult()}
 		opts = append([]Option{WithExplainer(ex), WithClipboard(&fakeClipboard{})}, opts...)
-		a = NewApp(nil, nil, "test", "", "tester", false, nil, opts...)
+		a = NewApp(testSession("test", ""), nil, opts...)
 		rows := []db.SlowQuery{{QueryID: 7, Query: slowSQL, Database: "shop", User: "alice", Calls: 3}}
 		a.viewMap["slow"].(*views.SlowQueries).SetFetch(func(context.Context) ([]db.SlowQuery, error) { return rows, nil })
 		DeferCleanup(func() {
@@ -482,6 +483,19 @@ var _ = Describe("explain confirmation for a privileged role", func() {
 		})
 	})
 
+	It("follows the session: a profile with explain: off hides the key", func() {
+		a = NewApp(testSessionWith(func(p *session.Parts) { p.ExplainOff = true }), nil,
+			WithExplainer(&fakeExplainer{res: goodResult()}), WithClipboard(&fakeClipboard{}))
+		DeferCleanup(func() {
+			for _, v := range a.viewMap {
+				v.Stop()
+			}
+		})
+		runApp(a)
+		onLoop(a, func() { a.switchView("queries") })
+		Expect(status(a)).NotTo(ContainSubstring("<e>explain"))
+	})
+
 	It("is on by default", func() {
 		start()
 		onLoop(a, func() { a.switchView("queries") })
@@ -491,13 +505,14 @@ var _ = Describe("explain confirmation for a privileged role", func() {
 
 var _ = Describe("explain with no way to plan", func() {
 	It("does not offer or use e", func() {
-		a := NewApp(nil, nil, "test", "", "tester", false, nil)
+		a := NewApp(testSession("test", ""), nil)
 		DeferCleanup(func() {
 			for _, v := range a.viewMap {
 				v.Stop()
 			}
 		})
-		Expect(a.explainer).To(BeNil())
+		a.explainer = nil // a source that cannot plan
+		a.updateStatus()
 		Expect(statusText(a)).NotTo(ContainSubstring("<e>explain"))
 		Expect(press(a, 'e')).NotTo(BeNil())
 	})

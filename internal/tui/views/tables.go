@@ -19,7 +19,7 @@ import (
 // Tables is the tables view.
 type Tables struct {
 	table      *tview.Table
-	db         *db.DB
+	db         db.Source
 	fetch      func(context.Context) ([]db.TableInfo, error)
 	data       []db.TableInfo
 	filterText string
@@ -32,7 +32,7 @@ type Tables struct {
 }
 
 // NewTablesView creates a new Tables view.
-func NewTablesView(database *db.DB, clock refresh.Clock) *Tables {
+func NewTablesView(database db.Source, clock refresh.Clock) *Tables {
 	v := &Tables{
 		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
 		db:     database,
@@ -59,7 +59,7 @@ func (v *Tables) SetHealth(r health.Reporter) {
 func (v *Tables) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v.data) }
 
 // Start begins the periodic refresh loop.
-func (v *Tables) Start(app *tview.Application) {
+func (v *Tables) Start(app UI) {
 	v.Stop() // a second Start must not orphan the first loop
 	done := make(chan struct{})
 	ticker := v.clock.NewTicker(30 * time.Second)

@@ -63,7 +63,7 @@ func lastToken(text string) string {
 // NewRuleForm creates a rule builder form. If existing is non-nil, fields are
 // pre-populated for editing; onSave receives the assembled RuleConfig once it
 // passes validation, and onCancel is called if the user cancels.
-func NewRuleForm(app *tview.Application, readonly bool, existing *rules.RuleConfig, onSave func(rules.RuleConfig), onCancel func(), opts ...RuleFormOption) tview.Primitive {
+func NewRuleForm(app UI, readonly bool, existing *rules.RuleConfig, onSave func(rules.RuleConfig), onCancel func(), opts ...RuleFormOption) tview.Primitive {
 	var o ruleFormOptions
 	for _, opt := range opts {
 		opt(&o)

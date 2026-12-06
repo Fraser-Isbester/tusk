@@ -17,7 +17,7 @@ var _ = Describe("replication view in the app", func() {
 	var a *App
 
 	BeforeEach(func() {
-		a = NewApp(nil, nil, "test", "", "tester", false, nil)
+		a = NewApp(testSession("test", ""), nil)
 		a.viewMap["replication"].(*views.Replication).SetFetch(func(context.Context) (*db.ReplicationStatus, error) {
 			return &db.ReplicationStatus{}, nil
 		})

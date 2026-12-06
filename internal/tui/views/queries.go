@@ -19,7 +19,7 @@ import (
 // Queries is the active queries view.
 type Queries struct {
 	table       *tview.Table
-	db          *db.DB
+	db          db.Source
 	queries     []db.Query
 	completed   []db.Query // recently finished queries shown in grey
 	visibleData []db.Query
@@ -32,7 +32,7 @@ type Queries struct {
 	poller      snapshot.Feed
 	notify      func(string) // shows a one-line message; called on the UI goroutine
 	killer      *Killer
-	app         *tview.Application
+	app         UI
 	status      fetchStatus
 	mu          sync.Mutex
 	done        chan struct{}
@@ -78,7 +78,7 @@ func (v *Queries) refreshSoon() {
 }
 
 // NewQueriesView creates a new Queries view.
-func NewQueriesView(database *db.DB, poller snapshot.Feed) *Queries {
+func NewQueriesView(database db.Source, poller snapshot.Feed) *Queries {
 	v := &Queries{
 		table: tview.NewTable().
 			SetSelectable(true, false).
@@ -149,7 +149,7 @@ func (v *Queries) ItemCount() int {
 }
 
 // Start subscribes to the shared snapshot stream.
-func (v *Queries) Start(app *tview.Application) {
+func (v *Queries) Start(app UI) {
 	v.Stop() // a second Start must not orphan the first subscription
 	snaps, unsubscribe := v.poller.Subscribe()
 	done := make(chan struct{})

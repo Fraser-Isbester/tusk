@@ -78,12 +78,19 @@ func (a *App) flashExpired() bool {
 	return true
 }
 
+// errQuitting is what a hand-off to the event loop reports once the app is quitting.
+var errQuitting = errors.New("tusk is quitting")
+
 // writeTerminal writes an escape sequence to the terminal on the event loop.
 // It must be called from a goroutine that is not the event loop (it waits for
 // the loop), which is how copyText calls the clipboard.
 func (a *App) writeTerminal(seq string) error {
 	errc := make(chan error, 1)
-	a.app.QueueUpdate(func() { errc <- a.tty(seq) })
+	ran := false // written on the loop, read after QueueUpdate returned
+	a.ui.QueueUpdate(func() { ran = true; errc <- a.tty(seq) })
+	if !ran {
+		return errQuitting
+	}
 	return <-errc
 }
 
