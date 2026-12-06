@@ -21,17 +21,19 @@ import (
 	"github.com/fraser-isbester/tusk/internal/connect"
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
+	"github.com/fraser-isbester/tusk/internal/version"
 )
 
 func main() {
-	var profileFlag string
+	var profileFlag, configFlag string
 	var intervalFlag time.Duration
 	var auditFlag, logFormatFlag string
 
 	rootCmd := &cobra.Command{
-		Use:   "tuskd",
-		Short: "Tusk daemon — continuously monitors PostgreSQL and enforces rules",
-		Long:  "A lightweight daemon that polls PostgreSQL and evaluates rules without any TUI dependencies.",
+		Use:     "tuskd",
+		Version: version.String(),
+		Short:   "Tusk daemon — continuously monitors PostgreSQL and enforces rules",
+		Long:    "A lightweight daemon that polls PostgreSQL and evaluates rules without any TUI dependencies.",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if intervalFlag <= 0 {
 				return fmt.Errorf("interval must be positive, got %s", intervalFlag)
@@ -40,6 +42,7 @@ func main() {
 				return err
 			}
 
+			config.SetPath(configFlag)
 			cfg, err := config.Load()
 			if err != nil {
 				return fmt.Errorf("loading config: %w", err)
@@ -91,7 +94,7 @@ func main() {
 			}()
 			engine.SetEventSink(logSink{next: audit.NewJSONSink(auditOut)})
 
-			slog.Info("tuskd started", "profile", profileName, "rules", engine.RuleCount(), "interval", intervalFlag.String())
+			slog.Info("tuskd started", "version", version.String(), "profile", profileName, "rules", engine.RuleCount(), "interval", intervalFlag.String())
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
@@ -99,6 +102,8 @@ func main() {
 		},
 	}
 
+	rootCmd.SetVersionTemplate("tuskd {{.Version}}\n")
+	rootCmd.Flags().StringVar(&configFlag, "config", "", "config file path (default $TUSK_CONFIG, else ~/.config/tusk/config.yaml)")
 	rootCmd.Flags().StringVarP(&profileFlag, "profile", "P", "", "connection profile name from config file")
 	rootCmd.Flags().DurationVarP(&intervalFlag, "interval", "i", 2*time.Second, "polling interval")
 

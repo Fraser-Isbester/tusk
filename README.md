@@ -25,12 +25,27 @@ A k9s-style terminal UI for real-time PostgreSQL monitoring and management. This
 
 ## Install
 
+**Homebrew** (available from the next release):
+```bash
+brew install --cask fraser-isbester/tap/tusk
+```
+
+**Debian / Ubuntu / Fedora / RHEL:** download the `.deb` or `.rpm` from
+[GitHub Releases](https://github.com/fraser-isbester/tusk/releases) and install it
+(`sudo apt install ./tusk_*.deb` or `sudo dnf install ./tusk_*.rpm`). Both include
+`tusk`, `tuskd`, and a `tuskd.service` systemd unit (not enabled automatically; see
+[Daemon](#daemon)).
+
+**Windows:** download the `.zip` (amd64 or arm64) from
+[GitHub Releases](https://github.com/fraser-isbester/tusk/releases) and put `tusk.exe`
+on your `PATH`. The config lives at `%USERPROFILE%\.config\tusk\config.yaml`.
+
 **From source:**
 ```bash
 go install github.com/fraser-isbester/tusk/cmd/tusk@latest
 ```
 
-**Pre-built binaries:** download from [GitHub Releases](https://github.com/fraser-isbester/tusk/releases).
+**Pre-built binaries (tar.gz):** [GitHub Releases](https://github.com/fraser-isbester/tusk/releases).
 
 ## Usage
 
@@ -40,6 +55,9 @@ tusk 'postgres://user:pass@localhost:5432/mydb'
 
 # Using a profile
 tusk -P production
+
+# Print the version
+tusk --version
 ```
 
 **First run:** if no connection can be established — no config yet, an unknown
@@ -70,7 +88,8 @@ tuskd -P production -i 5s
 ```
 
 `tuskd` requires the selected profile to define at least one rule; it reads the same
-`~/.config/tusk/config.yaml` as `tusk`, honors `readonly`/`dry_run`, and shuts down
+config file as `tusk` (`--config <path>`, else `$TUSK_CONFIG`, else
+`~/.config/tusk/config.yaml`; both binaries accept `--config`), honors `readonly`/`dry_run`, and shuts down
 cleanly on `SIGINT`/`SIGTERM`.
 
 **Audit log and logging:**
@@ -103,20 +122,41 @@ including dry-run actions that were not executed:
   to stderr. `log` rules write an event to the audit stream instead of a stderr line.
 - Until SIGHUP reopen lands, rotate the audit file with `copytruncate`.
 
-**systemd unit** (`/etc/systemd/system/tuskd.service`):
-```ini
-[Unit]
-Description=Tusk rules daemon
-After=network.target
-
-[Service]
-ExecStart=/usr/local/bin/tuskd -P production
-Restart=on-failure
-User=tusk
-
-[Install]
-WantedBy=multi-user.target
+**systemd:** the `.deb`/`.rpm` packages install `tuskd.service` and create a `tusk`
+system user, but do not enable or start anything. The unit runs `tuskd -P production`
+as `tusk` with `HOME=/var/lib/tusk`, so the daemon reads
+`/var/lib/tusk/.config/tusk/config.yaml` (not your own `~/.config`):
+```bash
+sudo install -d -o tusk -g tusk -m 0700 /var/lib/tusk/.config/tusk
+sudo install -o tusk -g tusk -m 0600 ~/.config/tusk/config.yaml /var/lib/tusk/.config/tusk/
+sudo systemctl edit tuskd            # override ExecStart to change the profile
+sudo systemctl enable --now tuskd
 ```
+The unit file is at [`packaging/tuskd.service`](packaging/tuskd.service) if you install
+from a tarball instead.
+
+## Container
+
+A multi-arch (`linux/amd64`, `linux/arm64`) image of `tuskd` is published to
+`ghcr.io/fraser-isbester/tuskd` on each release, tagged `<version>`, `<major>.<minor>`
+and `latest` (the floating tags are not moved for prereleases). It is a static binary on
+`distroless/static`, runs as a non-root user (UID 65532), and reads its config from
+`/etc/tusk/config.yaml` (`TUSK_CONFIG`).
+
+```bash
+docker run --rm \
+  -v "$PWD/config.yaml:/etc/tusk/config.yaml:ro" \
+  ghcr.io/fraser-isbester/tuskd:latest -P production
+```
+
+The config holds the database password, so in Kubernetes keep it in a Secret rather
+than a ConfigMap; see [`examples/kubernetes/tuskd.yaml`](examples/kubernetes/tuskd.yaml)
+for a Deployment (non-root, read-only root filesystem, no Service) that mounts one.
+
+The image supports **direct connections only**. It contains neither `kubectl` nor `ssh`,
+so `connect.via: kube-port-forward` and `exec` profiles fail at startup with an error
+naming the missing binary. Point `url`/`host` at a database the container can reach, or
+run `tuskd` on a host that has the tunnel tooling.
 
 ## Configuration
 
