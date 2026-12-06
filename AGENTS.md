@@ -11,6 +11,7 @@ cmd/tusk/main.go          Entry point, CLI flags, profile resolution, engine set
 internal/config/           YAML config with profiles, connection strings, rule definitions
 internal/db/               PostgreSQL connectivity (pgx pool), query methods, data types; `db.Source` is the interface everything reads through (`dbtest.Fake` in specs)
 internal/session/          Session: pool + tunnel + poller + rules engine + history + health, one constructor (Opener.Open / New), ordered Close
+internal/demo/             Deterministic simulated server for `tusk --demo` / `tusk demo`: implements `db.Source` in memory on a virtual clock, plus the demo session and its dry-run rules
 internal/snapshot/         Shared poller: one pg_stat_activity fetch per tick, fanned out to views and rules
 internal/blocking/         Pure builder: lock pairs -> blocking forest (roots, aggregates, cycles); no UI
 internal/rules/            CEL rules engine, violation store, action executors
@@ -121,6 +122,10 @@ Errors are classified with `health.ClassifyPlan` (SQLSTATE only). Specs: `sqlsca
 
 `:blocking` (aliases `tree`, `blockers`) is its own registered view (`views.Blocking`), not a mode of Locks, because its rows, selection identity and drill-down differ and Locks keeps its terminate key. Locks are authoritative for edges (every blocker `pg_blocking_pids` reports); queries and transactions only enrich identity. Selection is restored by session identity (exact occurrence first, then the session, then the row position). The view has no cancel/terminate keys by design; Enter opens lock detail (waiter) or transaction/query detail (root) through `SetOnSelect`. `queryLocks` uses a LEFT JOIN on the blocker so PID 0 (prepared transaction) is kept.
 
+## Demo mode (`--demo`, `tusk demo`)
+
+`internal/demo.Sim` implements `db.Source`, so the real views, poller and rules engine run unchanged over it; there are no forked views. State is a function of the seed, the number of `Step`s and the actions applied: a virtual clock (`NewAt` anchors it, `NewSession` to the wall clock because views age rows against `time.Now`), reads never consume the rng, iteration is sorted by pid, and the scripted backends (`PIDHolder` 4301, `PIDSlow` 4201, waiters 4302-4304, `PIDVacuum` 4401) are `retired` when killed so they stay dead. `Drive` steps it in real time for a live session; specs step it by hand. `CancelQuery`/`TerminateBackend` act on the simulation. The session has `Demo: true` (DEMO badge), no config and an opener that refuses, so `:profile`/`:db` explain themselves. Rules are dry-run (`demo.Rules`). Nothing in `internal/demo` may import a network or driver package (a spec checks). `scripts/demo.tape` + `task demo:gif` render the GIF with vhs; the GIF is not committed.
+
 ## Rules engine
 
 Cancel/terminate pass guards first (`internal/rules/safety.go`): only `client backend`, protected roles/apps, and per-tick/per-minute caps; configured by profile `protect:` and `max_actions_per_*`. `NewEngine` takes functional options (`WithSafety`, `WithDirectory`, `WithClock`, `WithRetention`).
@@ -136,6 +141,8 @@ task build          # go build -o tusk ./cmd/tusk
 task run            # build + run with dev profile
 task db:up          # start local Postgres in Docker
 task loadtest       # generate realistic load
+task demo           # build + run against the simulated server
+task demo:gif       # render assets/tusk-demo.gif with vhs (scripts/demo.tape)
 task test           # run all tests with Ginkgo
 task test:integration # include specs against a real Postgres (TUSK_TEST_DSN)
 task check          # run vet + fmt check + tests
