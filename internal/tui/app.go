@@ -237,7 +237,7 @@ func (a *App) buildLayout() {
 		SetTextAlign(tview.AlignLeft)
 	a.header.SetBackgroundColor(tcell.ColorDefault)
 
-	a.viewOrder = []string{"queries", "transactions", "sessions", "tables", "locks", "blocking", "indexes", "slow", "databases", "roles", "replication", "rules", "violations"}
+	a.viewOrder = []string{"queries", "transactions", "sessions", "tables", "locks", "blocking", "indexes", "slow", "databases", "roles", "replication", "maintenance", "rules", "violations"}
 
 	a.tabBar = tview.NewTextView().
 		SetDynamicColors(true).
@@ -329,6 +329,9 @@ func (a *App) registerViews() {
 	rpv := views.NewReplicationView(a.db, a.refresher)
 	rpv.SetHealth(a.health)
 	a.viewMap["replication"] = rpv
+	mtv := views.NewMaintenanceView(a.db, a.refresher)
+	mtv.SetHealth(a.health)
+	a.viewMap["maintenance"] = mtv
 	a.viewMap["rules"] = views.NewRulesView(a.engine, a.refresher)
 	a.viewMap["violations"] = views.NewViolationsView(a.engine, a.refresher)
 
@@ -819,6 +822,9 @@ func (a *App) parentView() string {
 	if strings.HasPrefix(av, "slow-detail") {
 		return "slow"
 	}
+	if strings.HasPrefix(av, "maintenance-") {
+		return "maintenance"
+	}
 	if strings.HasPrefix(av, "rule-form") || strings.HasPrefix(av, "delete-confirm") {
 		return "rules"
 	}
@@ -1193,6 +1199,13 @@ func (a *App) wireNavigation() {
 		})
 	}
 
+	// Maintenance: Enter on a table -> Table Detail
+	if mv, ok := a.viewMap["maintenance"].(*views.Maintenance); ok {
+		mv.OnSelectTable(func(schema, name string) {
+			a.showDetail("maintenance-table-detail", views.NewTableDetailView(schema, name, a.db, a.app))
+		})
+	}
+
 	// Tables: Enter -> Table Detail
 	if tv, ok := a.viewMap["tables"].(*views.Tables); ok {
 		tv.Table().SetSelectedFunc(func(row, col int) {
@@ -1229,6 +1242,7 @@ func helpLines() []string {
 		fmt.Sprintf("    %s:blocking%s %sTree of root blockers and who waits behind them (also :tree, :blockers)%s", k, r, d, r),
 		fmt.Sprintf("    %s:roles%s %sRoles and their privileges%s", k, r, d, r),
 		fmt.Sprintf("    %s:repl%s  %sReplication: standbys, slots, lag, retained WAL (also :replication, :wal)%s", k, r, d, r),
+		fmt.Sprintf("    %s:vacuum%s %sMaintenance: vacuum progress, XID age, xmin holders, dead tuples (also :maintenance, :bloat, :maint)%s", k, r, d, r),
 		fmt.Sprintf("    %s/%s      %sFilter rows%s", k, r, d, r),
 		fmt.Sprintf("    %s?%s      %sThis help (h also works)%s", k, r, d, r),
 		fmt.Sprintf("    %sq%s      %sQuit%s", k, r, d, r),
@@ -1253,6 +1267,12 @@ func helpLines() []string {
 		h + "  Replication View" + r,
 		fmt.Sprintf("    %sPrimary%s  %sone row per standby, then slots sorted by retained WAL; inactive slots are highlighted%s", k, r, d, r),
 		fmt.Sprintf("    %sStandby%s  %sreceiver status, received vs replayed WAL, replay delay and pause state%s", k, r, d, r),
+		"",
+		h + "  Maintenance View" + r,
+		fmt.Sprintf("    %sRunning%s  %svacuum, analyze, create index and cluster with progress; autovacuum to prevent wraparound is red%s", k, r, d, r),
+		fmt.Sprintf("    %sXID age%s  %sdatabases and tables against autovacuum_freeze_max_age and the 2^31 limit (yellow at 50%%, red at 80%%)%s", k, r, d, r),
+		fmt.Sprintf("    %sHolders%s  %sthe oldest xmin: open transaction, prepared transaction, slot or standby feedback%s", k, r, d, r),
+		fmt.Sprintf("    %sEnter%s    %son a table: open it. Tab / Shift+Tab move between panes; read-only%s", k, r, d, r),
 		"",
 		h + "  Blocking View" + r,
 		fmt.Sprintf("    %sEnter%s  %sRoot: its transaction or query. Waiter: the lock holding it up%s", k, r, d, r),
