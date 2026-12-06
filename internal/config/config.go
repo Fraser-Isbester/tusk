@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/fraser-isbester/tusk/internal/notify"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -48,6 +49,11 @@ type Profile struct {
 	RefreshInterval time.Duration      `yaml:"refresh_interval,omitempty"`
 	Connect         *ConnectConfig     `yaml:"connect,omitempty"`
 	Rules           []rules.RuleConfig `yaml:"rules,omitempty"`
+	// Notifiers are delivered by tuskd only; the TUI loads and preserves them.
+	// They are validated where they are used (notify.NewPlan), so a notifier
+	// whose webhook env var is unset in the TUI's environment does not stop
+	// tusk from starting.
+	Notifiers map[string]notify.Config `yaml:"notifiers,omitempty"`
 }
 
 // ConnectConfig describes how tusk should reach a database that isn't directly
@@ -65,8 +71,32 @@ type ConnectConfig struct {
 	Command    []string `yaml:"command,omitempty"`     // exec: argv, {local_port} substituted
 }
 
-// configPath returns the default configuration file path (~/.config/tusk/config.yaml).
+// EnvConfig is the environment variable that overrides the config file path.
+const EnvConfig = "TUSK_CONFIG"
+
+// pathOverride is set from the --config flag by SetPath.
+var pathOverride string
+
+// SetPath sets the config file path from the --config flag. It takes
+// precedence over TUSK_CONFIG, which takes precedence over the default
+// ~/.config/tusk/config.yaml. An empty path leaves the override unset.
+// Load, SaveProfile and SaveProfileRules all use the resolved path.
+func SetPath(path string) { pathOverride = path }
+
+// explicitPath returns the path chosen by --config or TUSK_CONFIG, if any.
+func explicitPath() string {
+	if pathOverride != "" {
+		return pathOverride
+	}
+	return os.Getenv(EnvConfig)
+}
+
+// configPath resolves the config file path: --config flag, then TUSK_CONFIG,
+// then ~/.config/tusk/config.yaml.
 func configPath() (string, error) {
+	if p := explicitPath(); p != "" {
+		return p, nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("determining home directory: %w", err)
@@ -75,20 +105,26 @@ func configPath() (string, error) {
 }
 
 // Load reads the Tusk configuration. It tries, in order:
-//  1. ~/.config/tusk/config.yaml
+//  1. the --config flag (see SetPath), else TUSK_CONFIG, else
+//     ~/.config/tusk/config.yaml
 //  2. DATABASE_URL environment variable
 //  3. PG* environment variables (PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE)
 //  4. Sensible defaults (localhost:5432, user postgres)
+//
+// A missing default file falls through to 2-4, but a file named explicitly via
+// --config or TUSK_CONFIG that cannot be read is an error.
 func Load() (*Config, error) {
-	// Try config file first.
 	cfgPath, err := configPath()
 	if err == nil {
 		cfg, found, loadErr := loadFile(cfgPath)
-		if loadErr != nil {
-			return nil, loadErr
-		}
 		if found {
+			if loadErr != nil {
+				return nil, loadErr
+			}
 			return cfg, nil
+		}
+		if explicitPath() != "" {
+			return nil, fmt.Errorf("reading config %s: %w", cfgPath, loadErr)
 		}
 	}
 
@@ -104,25 +140,27 @@ func Load() (*Config, error) {
 // loadFile reads and parses path. The trust check (see checkTrusted) is applied
 // to the same open descriptor whose bytes are parsed, so the file cannot be
 // swapped between the check and the read. found is false when the file cannot
-// be opened (absent or unreadable), which falls back to the environment.
+// be opened (absent or unreadable), with err the open error: Load falls back to
+// the environment unless the path was named explicitly. Any later error comes
+// with found true.
 func loadFile(path string) (cfg *Config, found bool, err error) {
 	f, openErr := os.Open(path) //nolint:gosec // path from configPath(), not user input
 	if openErr != nil {
-		return nil, false, nil
+		return nil, false, openErr
 	}
 	defer func() { _ = f.Close() }()
 
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return nil, false, fmt.Errorf("reading config %s: %w", path, err)
+		return nil, true, fmt.Errorf("reading config %s: %w", path, err)
 	}
 	cfg = &Config{}
 	if err := yaml.Unmarshal(data, cfg); err != nil {
-		return nil, false, fmt.Errorf("parsing config %s: %w", path, err)
+		return nil, true, fmt.Errorf("parsing config %s: %w", path, err)
 	}
 	if cfg.runsPrograms() {
 		if err := checkTrusted(f, path); err != nil {
-			return nil, false, err
+			return nil, true, err
 		}
 	}
 	applyProfileDefaults(cfg)
@@ -223,7 +261,7 @@ func envOrDefault(key, fallback string) string {
 }
 
 // SaveProfileRules writes ruleConfigs back to the given profile in
-// ~/.config/tusk/config.yaml, replacing only that profile's `rules:` sequence.
+// the resolved config file (see SetPath), replacing only that profile's `rules:` sequence.
 //
 // It edits the file's YAML node tree in place rather than re-marshaling the
 // whole Config, so comments, key ordering, and every other field (other
@@ -258,11 +296,11 @@ func SaveProfileRules(profileName string, ruleConfigs []rules.RuleConfig) error 
 	return writeConfigRoot(path, root)
 }
 
-// SaveProfile writes p to profiles.<name> in ~/.config/tusk/config.yaml,
+// SaveProfile writes p to profiles.<name> in the resolved config file (see SetPath),
 // preserving comments and every other profile (same node-edit approach as
-// SaveProfileRules). An existing profile's rules: node is carried over when p
-// has no rules, so saving connection details from the setup screen never drops
-// rules a user added via the editor. The write is atomic.
+// SaveProfileRules). An existing profile's rules: and notifiers: nodes are
+// carried over when p has none, so saving connection details from the setup
+// screen never drops rules added via the editor or configured notifiers. The write is atomic.
 func SaveProfile(name string, p Profile) error {
 	path, err := configPath()
 	if err != nil {
@@ -278,10 +316,13 @@ func SaveProfile(name string, p Profile) error {
 	if err != nil {
 		return fmt.Errorf("encoding profile: %w", err)
 	}
-	// Preserve existing rules if we're only updating connection details.
-	if existing := mapValue(profiles, name); existing != nil && existing.Kind == yaml.MappingNode && len(p.Rules) == 0 {
-		if r := mapValue(existing, "rules"); r != nil {
+	// Preserve existing rules and notifiers if we're only updating connection details.
+	if existing := mapValue(profiles, name); existing != nil && existing.Kind == yaml.MappingNode {
+		if r := mapValue(existing, "rules"); r != nil && len(p.Rules) == 0 {
 			setMapValue(profNode, "rules", r)
+		}
+		if n := mapValue(existing, "notifiers"); n != nil && len(p.Notifiers) == 0 {
+			setMapValue(profNode, "notifiers", n)
 		}
 	}
 	setMapValue(profiles, name, profNode)

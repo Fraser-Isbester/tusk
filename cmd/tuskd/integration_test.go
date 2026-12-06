@@ -28,7 +28,9 @@ var _ = Describe("runDaemon polling", func() {
 		src := &countingSource{}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		go func() { done <- runDaemon(ctx, rules.NewEngine(nil, nil, time.Minute, 10), src, 10*time.Millisecond) }()
+		go func() {
+			done <- runDaemon(ctx, rules.NewEngine(nil, nil, time.Minute, 10), src, 10*time.Millisecond, nil)
+		}()
 
 		Eventually(src.calls.Load).WithTimeout(2 * time.Second).Should(BeNumerically(">=", 3))
 		cancel()
@@ -72,7 +74,7 @@ var _ = Describe("tuskd against PostgreSQL", Label("integration"), func() {
 
 		dctx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
-		go func() { done <- runDaemon(dctx, engine, database, 50*time.Millisecond) }()
+		go func() { done <- runDaemon(dctx, engine, database, 50*time.Millisecond, nil) }()
 		DeferCleanup(cancel)
 
 		Eventually(func() ([]db.Transaction, error) { return database.GetTransactions(ctx) }).
@@ -80,12 +82,23 @@ var _ = Describe("tuskd against PostgreSQL", Label("integration"), func() {
 		_, err = victim.Exec(ctx, "SELECT 1")
 		Expect(err).To(HaveOccurred())
 
+		// Cancel only once the engine has recorded the outcome: the PID vanishing
+		// from pg_stat_activity can be seen before the signal's reply is read.
+		Eventually(func() []rules.ViolationEvent {
+			for _, v := range engine.RecentViolations() {
+				if v.Target.Backend.PID == pid {
+					return v.Events
+				}
+			}
+			return nil
+		}).WithTimeout(10 * time.Second).Should(ContainElement(HaveField("Kind", rules.EventSent)))
+
 		cancel()
 		Eventually(done).WithTimeout(5 * time.Second).Should(Receive(BeNil()))
 
 		vs := engine.RecentViolations()
 		Expect(vs).NotTo(BeEmpty())
-		Expect(vs[0].PID).To(Equal(pid))
+		Expect(vs[0].Target.Backend.PID).To(Equal(pid))
 		Expect(vs[0].Events).To(ContainElement(HaveField("Kind", rules.EventSent)))
 	})
 })

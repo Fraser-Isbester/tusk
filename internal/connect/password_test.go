@@ -188,7 +188,7 @@ var _ = Describe("commandSource", func() {
 	})
 
 	It("does not cache a success: each later call re-runs, so rotation works", func() {
-		s := newSource("echo pw$(wc -l < " + counter + ")")
+		s := newSource("echo pw$(wc -l < " + counter + " | tr -d ' ')") // BSD wc pads the count
 		for i := 1; i <= 3; i++ {
 			pw, err := s.password(context.Background())
 			Expect(err).NotTo(HaveOccurred())

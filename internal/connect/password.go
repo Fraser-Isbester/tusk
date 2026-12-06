@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -162,8 +161,8 @@ func runPasswordCommand(parent context.Context, argv []string, timeout time.Dura
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...) //nolint:gosec // argv is the user's own password_command from a config file whose ownership and mode config.Load verified
 	// Kill the whole process group: wrappers (aws, vault) may spawn children
 	// that would otherwise keep the output pipes open past the timeout.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	setProcessGroup(cmd)
+	cmd.Cancel = func() error { return forceKillProcessTree(cmd) }
 	cmd.WaitDelay = 2 * time.Second
 	stdout := &cappedBuffer{max: maxPasswordOutput, onOverflow: stop}
 	cmd.Stdout = stdout

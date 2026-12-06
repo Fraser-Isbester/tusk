@@ -86,15 +86,17 @@ func (v *Violations) SetFilter(text string) {
 
 // Start begins the periodic refresh loop.
 func (v *Violations) Start(app *tview.Application) {
-	v.done = make(chan struct{})
-	v.ticker = time.NewTicker(2 * time.Second)
+	v.Stop() // a second Start must not orphan the first loop
+	done := make(chan struct{})
+	ticker := time.NewTicker(2 * time.Second)
+	v.done, v.ticker = done, ticker
 	go func() {
 		app.QueueUpdateDraw(func() { v.render() })
 		for {
 			select {
-			case <-v.ticker.C:
+			case <-ticker.C:
 				app.QueueUpdateDraw(func() { v.render() })
-			case <-v.done:
+			case <-done:
 				return
 			}
 		}
@@ -165,7 +167,7 @@ func (v *Violations) render() {
 		status := string(lastEvt.Kind)
 		statusColor := theme.ColorDim
 		switch lastEvt.Kind {
-		case rules.EventDetected:
+		case rules.EventDetected, rules.EventSkipped:
 			statusColor = theme.ColorYellow
 		case rules.EventAction:
 			statusColor = theme.ColorLabel
@@ -190,7 +192,7 @@ func (v *Violations) render() {
 
 		v.table.SetCell(row, 0, tview.NewTableCell(ts).SetTextColor(theme.ColorDim))
 		v.table.SetCell(row, 1, tview.NewTableCell(viol.RuleName).SetTextColor(rowColor))
-		v.table.SetCell(row, 2, tview.NewTableCell(fmt.Sprintf("%d", viol.PID)).SetTextColor(rowColor))
+		v.table.SetCell(row, 2, tview.NewTableCell(fmt.Sprintf("%d", viol.Target.Backend.PID)).SetTextColor(rowColor))
 		v.table.SetCell(row, 3, tview.NewTableCell(expr).SetTextColor(theme.ColorDim).SetExpansion(1))
 		v.table.SetCell(row, 4, tview.NewTableCell(viol.ActionName).SetTextColor(rowColor))
 		v.table.SetCell(row, 5, tview.NewTableCell(status).SetTextColor(statusColor))
