@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -27,7 +28,7 @@ import (
 func main() {
 	var profileFlag, configFlag string
 	var intervalFlag time.Duration
-	var auditFlag, logFormatFlag string
+	var auditFlag, logFormatFlag, listenFlag string
 
 	rootCmd := &cobra.Command{
 		Use:     "tuskd",
@@ -40,6 +41,16 @@ func main() {
 			}
 			if err := setupLogger(os.Stderr, logFormatFlag); err != nil {
 				return err
+			}
+
+			// Bind before connecting to anything so a busy port fails fast.
+			var opsLn net.Listener
+			if listenFlag != "" {
+				var err error
+				if opsLn, err = listenOps(listenFlag); err != nil {
+					return err
+				}
+				defer func() { _ = opsLn.Close() }()
 			}
 
 			config.SetPath(configFlag)
@@ -89,12 +100,31 @@ func main() {
 					slog.Error("closing audit log", "err", err)
 				}
 			}()
-			engine.SetEventSink(logSink{next: audit.NewJSONSink(auditOut)})
+			tel := newTelemetry(time.Now, intervalFlag)
+			tel.SetRules(engine.Rules())
+			tel.MarkConfigLoaded()
+			engine.SetEventSink(multiSink{
+				logSink{next: audit.NewJSONSink(tel.countAuditErrors(auditOut))},
+				tel,
+			})
 
 			slog.Info("tuskd started", "version", version.String(), "profile", profileName, "rules", engine.RuleCount(), "interval", intervalFlag.String())
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
+
+			if opsLn != nil {
+				slog.Info("serving metrics and health", "addr", opsLn.Addr().String())
+				srv := newOpsServer(opsHandler(tel.reg.Handler(), tel.health.Ready))
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					if err := serveOps(ctx, srv, opsLn, shutdownTimeout); err != nil {
+						slog.Error("ops server", "err", err)
+					}
+				}()
+				defer func() { cancel(); <-done }()
+			}
 
 			// SIGHUP exists on Windows but is never delivered, so this is inert there.
 			hup := make(chan os.Signal, 1)
@@ -106,10 +136,11 @@ func main() {
 				engine:      engine,
 				reopenAudit: reopenAudit,
 				conn:        connectionOf(profile),
+				obs:         tel,
 			}
 			go reloadLoop(ctx, hup, rl)
 
-			return runDaemon(ctx, engine, database, intervalFlag)
+			return runDaemon(ctx, engine, database, intervalFlag, tel)
 		},
 	}
 
@@ -119,6 +150,7 @@ func main() {
 	rootCmd.Flags().DurationVarP(&intervalFlag, "interval", "i", 2*time.Second, "polling interval")
 
 	rootCmd.Flags().StringVar(&auditFlag, "audit-file", "-", "append JSON-lines audit events to this file (created 0600); '-' writes to stdout")
+	rootCmd.Flags().StringVar(&listenFlag, "listen", "", "serve /metrics, /healthz and /readyz on this address, e.g. 127.0.0.1:9187 (no TLS or auth; bind to localhost or a private interface); empty disables")
 	rootCmd.Flags().StringVar(&logFormatFlag, "log-format", "text", "operational log format on stderr: text or json")
 
 	if err := rootCmd.Execute(); err != nil {
@@ -156,6 +188,15 @@ func (l logSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
 	}
 }
 
+// multiSink delivers each event to every sink in order.
+type multiSink []rules.EventSink
+
+func (m multiSink) ViolationEvent(v rules.Violation, e rules.ViolationEvent) {
+	for _, s := range m {
+		s.ViolationEvent(v, e)
+	}
+}
+
 // openAudit returns the audit destination, a function that flushes and closes
 // it, and a function that reopens it after rotation (nil for stdout, where
 // there is nothing to reopen). "-" selects stdout, which is never closed.
@@ -182,11 +223,18 @@ type snapshotter interface {
 
 // runDaemon polls the database on interval and evaluates rules until ctx is
 // canceled (the caller wires ctx to SIGINT/SIGTERM).
-func runDaemon(ctx context.Context, engine *rules.Engine, source snapshotter, interval time.Duration) error {
+// obs, if non-nil, is told about every completed tick.
+func runDaemon(ctx context.Context, engine *rules.Engine, source snapshotter, interval time.Duration, obs tickObserver) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	evaluate(ctx, engine, source)
+	tick := func() {
+		res := evaluate(ctx, engine, source)
+		if obs != nil {
+			obs.ObserveTick(res)
+		}
+	}
+	tick()
 
 	for {
 		select {
@@ -194,7 +242,7 @@ func runDaemon(ctx context.Context, engine *rules.Engine, source snapshotter, in
 			slog.Info("tuskd shutting down")
 			return nil
 		case <-ticker.C:
-			evaluate(ctx, engine, source)
+			tick()
 		}
 	}
 }
@@ -202,23 +250,31 @@ func runDaemon(ctx context.Context, engine *rules.Engine, source snapshotter, in
 // evaluate fetches one snapshot and runs the engine against it. Fetch errors for
 // a single resource are logged and that resource is skipped for the tick — a
 // transient database blip should not crash the daemon.
-func evaluate(ctx context.Context, engine *rules.Engine, source snapshotter) {
+func evaluate(ctx context.Context, engine *rules.Engine, source snapshotter) tickResult {
+	start := time.Now()
+	var res tickResult
 	queries, err := source.GetActiveQueries(ctx)
 	if err != nil {
 		slog.Error("fetch queries", "err", err)
+		res.QueriesErr = err
 	}
 	txns, err := source.GetTransactions(ctx)
 	if err != nil {
 		slog.Error("fetch transactions", "err", err)
+		res.TransactionsErr = err
 	}
 	locks, err := source.GetLocks(ctx)
 	if err != nil {
 		slog.Error("fetch locks", "err", err)
+		res.LocksErr = err
 	}
+	res.Queries, res.Transactions, res.Locks = len(queries), len(txns), len(locks)
 
 	engine.Evaluate(ctx, rules.Snapshot{
 		Queries:      queries,
 		Transactions: txns,
 		Locks:        locks,
 	})
+	res.Duration = time.Since(start)
+	return res
 }

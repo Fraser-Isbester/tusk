@@ -97,7 +97,7 @@ var _ = Describe("runDaemon", func() {
 		cancel() // already canceled: the loop should do its initial evaluate, then exit.
 
 		done := make(chan error, 1)
-		go func() { done <- runDaemon(ctx, engine, src, time.Hour) }()
+		go func() { done <- runDaemon(ctx, engine, src, time.Hour, nil) }()
 
 		Eventually(done, 2*time.Second).Should(Receive(BeNil()))
 		Expect(src.calls).To(BeNumerically(">=", 1)) // initial evaluate ran
