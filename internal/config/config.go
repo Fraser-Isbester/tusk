@@ -3,7 +3,7 @@ package config
 import (
 	"bytes"
 	"fmt"
-	"net/url"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/fraser-isbester/tusk/internal/notify"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -24,18 +25,35 @@ type Config struct {
 // use omitempty so profiles written back to disk (by the setup screen) stay
 // clean and don't bake in defaults.
 type Profile struct {
-	Host            string             `yaml:"host,omitempty"`
-	Port            int                `yaml:"port,omitempty"`
-	User            string             `yaml:"user,omitempty"`
-	Password        string             `yaml:"password,omitempty"`
-	Database        string             `yaml:"database,omitempty"`
-	SSLMode         string             `yaml:"sslmode,omitempty"`
-	URL             string             `yaml:"url,omitempty"`
+	Host     string `yaml:"host,omitempty"`
+	Port     int    `yaml:"port,omitempty"`
+	User     string `yaml:"user,omitempty"`
+	Password string `yaml:"password,omitempty"`
+	Database string `yaml:"database,omitempty"`
+	SSLMode  string `yaml:"sslmode,omitempty"`
+	URL      string `yaml:"url,omitempty"`
+	// Service names a pg_service.conf entry (resolved by pgx via PGSERVICEFILE
+	// or ~/.pg_service.conf). Fields set on the profile override it.
+	Service string `yaml:"service,omitempty"`
+	// PasswordCommand is an argv (no shell) whose trimmed stdout is the
+	// password. It runs for every new physical connection.
+	PasswordCommand        []string      `yaml:"password_command,omitempty"`
+	PasswordCommandTimeout time.Duration `yaml:"password_command_timeout,omitempty"` // default 10s
+	// PgpassHost/PgpassPort name the ~/.pgpass entry to use when a tunnel makes
+	// the real host unreachable by its own name (the connection goes to
+	// 127.0.0.1:<local_port>, which no pgpass line matches).
+	PgpassHost      string             `yaml:"pgpass_host,omitempty"`
+	PgpassPort      int                `yaml:"pgpass_port,omitempty"` // default 5432
 	Readonly        bool               `yaml:"readonly,omitempty"`
 	Color           string             `yaml:"color,omitempty"`
 	RefreshInterval time.Duration      `yaml:"refresh_interval,omitempty"`
 	Connect         *ConnectConfig     `yaml:"connect,omitempty"`
 	Rules           []rules.RuleConfig `yaml:"rules,omitempty"`
+	// Notifiers are delivered by tuskd only; the TUI loads and preserves them.
+	// They are validated where they are used (notify.NewPlan), so a notifier
+	// whose webhook env var is unset in the TUI's environment does not stop
+	// tusk from starting.
+	Notifiers map[string]notify.Config `yaml:"notifiers,omitempty"`
 }
 
 // ConnectConfig describes how tusk should reach a database that isn't directly
@@ -53,57 +71,32 @@ type ConnectConfig struct {
 	Command    []string `yaml:"command,omitempty"`     // exec: argv, {local_port} substituted
 }
 
-// ConnectionString returns a PostgreSQL connection string for this profile.
-// If URL is set directly, it is returned as-is. Otherwise, the string is
-// assembled from the individual fields using localhost/5432 defaults.
-func (p Profile) ConnectionString() string {
-	if p.URL != "" {
-		return p.URL
+// EnvConfig is the environment variable that overrides the config file path.
+const EnvConfig = "TUSK_CONFIG"
+
+// pathOverride is set from the --config flag by SetPath.
+var pathOverride string
+
+// SetPath sets the config file path from the --config flag. It takes
+// precedence over TUSK_CONFIG, which takes precedence over the default
+// ~/.config/tusk/config.yaml. An empty path leaves the override unset.
+// Load, SaveProfile and SaveProfileRules all use the resolved path.
+func SetPath(path string) { pathOverride = path }
+
+// explicitPath returns the path chosen by --config or TUSK_CONFIG, if any.
+func explicitPath() string {
+	if pathOverride != "" {
+		return pathOverride
 	}
-	host := p.Host
-	if host == "" {
-		host = "localhost"
-	}
-	port := p.Port
-	if port == 0 {
-		port = 5432
-	}
-	return p.DSN(host, port)
+	return os.Getenv(EnvConfig)
 }
 
-// DSN builds a connection string against the given host and port using the
-// profile's credentials, database, and sslmode (ignoring Host/Port/URL). It is
-// used when a tunnel supplies the local endpoint.
-func (p Profile) DSN(host string, port int) string {
-	user := p.User
-	if user == "" {
-		user = "postgres"
-	}
-	db := p.Database
-	if db == "" {
-		db = "postgres"
-	}
-	sslmode := p.SSLMode
-	if sslmode == "" {
-		sslmode = "disable"
-	}
-	// url.URL escapes userinfo and path itself; hand-built strings missed
-	// ':' in the user and reserved characters in the database name.
-	u := url.URL{
-		Scheme:   "postgres",
-		User:     url.User(user),
-		Host:     fmt.Sprintf("%s:%d", host, port),
-		Path:     "/" + db,
-		RawQuery: "sslmode=" + url.QueryEscape(sslmode),
-	}
-	if p.Password != "" {
-		u.User = url.UserPassword(user, p.Password)
-	}
-	return u.String()
-}
-
-// configPath returns the default configuration file path (~/.config/tusk/config.yaml).
+// configPath resolves the config file path: --config flag, then TUSK_CONFIG,
+// then ~/.config/tusk/config.yaml.
 func configPath() (string, error) {
+	if p := explicitPath(); p != "" {
+		return p, nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("determining home directory: %w", err)
@@ -112,22 +105,26 @@ func configPath() (string, error) {
 }
 
 // Load reads the Tusk configuration. It tries, in order:
-//  1. ~/.config/tusk/config.yaml
+//  1. the --config flag (see SetPath), else TUSK_CONFIG, else
+//     ~/.config/tusk/config.yaml
 //  2. DATABASE_URL environment variable
 //  3. PG* environment variables (PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE)
 //  4. Sensible defaults (localhost:5432, user postgres)
+//
+// A missing default file falls through to 2-4, but a file named explicitly via
+// --config or TUSK_CONFIG that cannot be read is an error.
 func Load() (*Config, error) {
-	// Try config file first.
 	cfgPath, err := configPath()
 	if err == nil {
-		data, readErr := os.ReadFile(cfgPath) //nolint:gosec // path from configPath(), not user input
-		if readErr == nil {
-			cfg := &Config{}
-			if parseErr := yaml.Unmarshal(data, cfg); parseErr != nil {
-				return nil, fmt.Errorf("parsing config %s: %w", cfgPath, parseErr)
+		cfg, found, loadErr := loadFile(cfgPath)
+		if found {
+			if loadErr != nil {
+				return nil, loadErr
 			}
-			applyProfileDefaults(cfg)
 			return cfg, nil
+		}
+		if explicitPath() != "" {
+			return nil, fmt.Errorf("reading config %s: %w", cfgPath, loadErr)
 		}
 	}
 
@@ -138,6 +135,50 @@ func Load() (*Config, error) {
 		DefaultProfile: "default",
 	}
 	return cfg, nil
+}
+
+// loadFile reads and parses path. The trust check (see checkTrusted) is applied
+// to the same open descriptor whose bytes are parsed, so the file cannot be
+// swapped between the check and the read. found is false when the file cannot
+// be opened (absent or unreadable), with err the open error: Load falls back to
+// the environment unless the path was named explicitly. Any later error comes
+// with found true.
+func loadFile(path string) (cfg *Config, found bool, err error) {
+	f, openErr := os.Open(path) //nolint:gosec // path from configPath(), not user input
+	if openErr != nil {
+		return nil, false, openErr
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, true, fmt.Errorf("reading config %s: %w", path, err)
+	}
+	cfg = &Config{}
+	if err := yaml.Unmarshal(data, cfg); err != nil {
+		return nil, true, fmt.Errorf("parsing config %s: %w", path, err)
+	}
+	if cfg.runsPrograms() {
+		if err := checkTrusted(f, path); err != nil {
+			return nil, true, err
+		}
+	}
+	applyProfileDefaults(cfg)
+	return cfg, true, nil
+}
+
+// runsPrograms reports whether any profile makes tusk execute an argv taken
+// from the file: password_command or the exec tunnel method.
+func (c *Config) runsPrograms() bool {
+	for _, p := range c.Profiles {
+		if len(p.PasswordCommand) > 0 {
+			return true
+		}
+		if p.Connect != nil && (p.Connect.Via == "exec" || len(p.Connect.Command) > 0) {
+			return true
+		}
+	}
+	return false
 }
 
 // profileFromEnv builds a Profile from environment variables, falling back to
@@ -180,6 +221,9 @@ func (c *Config) ResolveProfile(name string) (Profile, error) {
 	if !ok {
 		return Profile{}, fmt.Errorf("profile %q not found", name)
 	}
+	if err := p.Validate(name); err != nil {
+		return Profile{}, err
+	}
 	return p, nil
 }
 
@@ -190,7 +234,8 @@ func applyProfileDefaults(cfg *Config) {
 		cfg.Profiles = make(map[string]Profile)
 	}
 	for name, p := range cfg.Profiles {
-		if p.Port == 0 {
+		// A service may supply the port, so don't shadow it with a default.
+		if p.Port == 0 && p.Service == "" {
 			p.Port = 5432
 		}
 		if p.RefreshInterval == 0 {
@@ -216,7 +261,7 @@ func envOrDefault(key, fallback string) string {
 }
 
 // SaveProfileRules writes ruleConfigs back to the given profile in
-// ~/.config/tusk/config.yaml, replacing only that profile's `rules:` sequence.
+// the resolved config file (see SetPath), replacing only that profile's `rules:` sequence.
 //
 // It edits the file's YAML node tree in place rather than re-marshaling the
 // whole Config, so comments, key ordering, and every other field (other
@@ -251,11 +296,11 @@ func SaveProfileRules(profileName string, ruleConfigs []rules.RuleConfig) error 
 	return writeConfigRoot(path, root)
 }
 
-// SaveProfile writes p to profiles.<name> in ~/.config/tusk/config.yaml,
+// SaveProfile writes p to profiles.<name> in the resolved config file (see SetPath),
 // preserving comments and every other profile (same node-edit approach as
-// SaveProfileRules). An existing profile's rules: node is carried over when p
-// has no rules, so saving connection details from the setup screen never drops
-// rules a user added via the editor. The write is atomic.
+// SaveProfileRules). An existing profile's rules: and notifiers: nodes are
+// carried over when p has none, so saving connection details from the setup
+// screen never drops rules added via the editor or configured notifiers. The write is atomic.
 func SaveProfile(name string, p Profile) error {
 	path, err := configPath()
 	if err != nil {
@@ -271,10 +316,13 @@ func SaveProfile(name string, p Profile) error {
 	if err != nil {
 		return fmt.Errorf("encoding profile: %w", err)
 	}
-	// Preserve existing rules if we're only updating connection details.
-	if existing := mapValue(profiles, name); existing != nil && existing.Kind == yaml.MappingNode && len(p.Rules) == 0 {
-		if r := mapValue(existing, "rules"); r != nil {
+	// Preserve existing rules and notifiers if we're only updating connection details.
+	if existing := mapValue(profiles, name); existing != nil && existing.Kind == yaml.MappingNode {
+		if r := mapValue(existing, "rules"); r != nil && len(p.Rules) == 0 {
 			setMapValue(profNode, "rules", r)
+		}
+		if n := mapValue(existing, "notifiers"); n != nil && len(p.Notifiers) == 0 {
+			setMapValue(profNode, "notifiers", n)
 		}
 	}
 	setMapValue(profiles, name, profNode)

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,9 +14,13 @@ import (
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
+	"github.com/fraser-isbester/tusk/internal/snapshot"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 	"github.com/fraser-isbester/tusk/internal/tui/views"
 )
+
+// pollInterval is how often activity snapshots and server info are fetched.
+const pollInterval = 2 * time.Second
 
 // View is the interface all resource views implement.
 type View interface {
@@ -50,8 +55,13 @@ type App struct {
 	viewMap      map[string]View
 	activeView   string
 	queryHistory *db.QueryHistory
+	poller       *snapshot.Poller
 	viewStack    []string
 	registry     *CommandRegistry
+
+	// detailStops tracks every page opened through showDetail. The value stops
+	// the page's background refresh (nil for pages that have none).
+	detailStops map[string]func()
 
 	mu            sync.Mutex
 	serverVersion string
@@ -87,8 +97,10 @@ func NewApp(database *db.DB, cfg *config.Config, profileName, profileColor, conn
 		connUser:     connUser,
 		engine:       engine,
 		viewMap:      make(map[string]View),
+		detailStops:  make(map[string]func()),
 		registry:     NewCommandRegistry(),
 		queryHistory: db.NewQueryHistory(50),
+		poller:       snapshot.NewPoller(database, pollInterval),
 	}
 
 	a.buildLayout()
@@ -156,14 +168,13 @@ func (a *App) buildLayout() {
 }
 
 func (a *App) registerViews() {
-	qv := views.NewQueriesView(a.db)
-	qv.SetQueryHistory(a.queryHistory)
+	qv := views.NewQueriesView(a.db, a.poller)
 	if a.engine != nil {
 		qv.SetEngine(a.engine)
 	}
 	a.viewMap["queries"] = qv
 
-	tv := views.NewTransactionsView(a.db)
+	tv := views.NewTransactionsView(a.db, a.poller)
 	tv.SetQueryHistory(a.queryHistory)
 	if a.engine != nil {
 		tv.SetEngine(a.engine)
@@ -172,7 +183,7 @@ func (a *App) registerViews() {
 
 	a.viewMap["sessions"] = views.NewConnectionsView(a.db)
 	a.viewMap["tables"] = views.NewTablesView(a.db)
-	a.viewMap["locks"] = views.NewLocksView(a.db)
+	a.viewMap["locks"] = views.NewLocksView(a.db, a.poller)
 	a.viewMap["indexes"] = views.NewIndexesView(a.db)
 	a.viewMap["rules"] = views.NewRulesView(a.engine)
 	a.viewMap["violations"] = views.NewViolationsView(a.engine)
@@ -190,10 +201,20 @@ func (a *App) switchView(name string) {
 	if a.filterText != "" {
 		a.hideFilter()
 	}
-	if old, ok := a.viewMap[a.activeView]; ok {
-		old.Stop()
+	_, onList := a.viewMap[a.activeView]
+	leavingDetail := !onList
+	if leavingDetail {
+		// Jumping from a detail page to another top-level view: tear down every
+		// open detail page and the list view underneath, which is still
+		// subscribed. Stop is idempotent, so stopping them all is safe.
+		a.closeDetails()
+		for _, v := range a.viewMap {
+			v.Stop()
+		}
+	} else {
+		a.viewMap[a.activeView].Stop()
 	}
-	if a.activeView != name {
+	if a.activeView != name && !leavingDetail {
 		a.viewStack = append(a.viewStack, a.activeView)
 	}
 	a.activeView = name
@@ -235,7 +256,7 @@ func (a *App) setupKeys() {
 				prev := a.viewStack[len(a.viewStack)-1]
 				a.viewStack = a.viewStack[:len(a.viewStack)-1]
 				if strings.HasSuffix(oldView, "-detail") || strings.HasPrefix(oldView, "queries-") {
-					a.pages.RemovePage(oldView)
+					a.removeDetail(oldView)
 				}
 				// Set activeView to prev so switchView doesn't re-push
 				a.activeView = prev
@@ -561,40 +582,68 @@ func (a *App) updateStatus() {
 	a.status.SetText(fmt.Sprintf(" %s          %s", pill, strings.Join(parts, " ")))
 }
 
-func (a *App) startServerInfoPoller() {
+// startServerInfoPoller refreshes the header and tab bar on its own ticker;
+// server stats are not part of the activity snapshot.
+func (a *App) startServerInfoPoller(ctx context.Context) {
 	go func() {
-		ticker := time.NewTicker(2 * time.Second)
+		ticker := time.NewTicker(pollInterval)
 		defer ticker.Stop()
-		a.fetchServerInfo()
-		a.evaluateRules()
-		a.app.QueueUpdateDraw(func() {
-			a.updateHeader()
-			a.updateTabBar()
-		})
-		for range ticker.C {
+		for {
 			a.fetchServerInfo()
-			a.evaluateRules()
 			a.app.QueueUpdateDraw(func() {
 				a.updateHeader()
 				a.updateTabBar()
 			})
+			select {
+			case <-ticker.C:
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 }
 
-func (a *App) evaluateRules() {
-	if a.engine == nil {
+// consumeSnapshots handles the per-snapshot work that is not tied to a view:
+// query history and rules evaluation each run exactly once per snapshot,
+// however many views are subscribed.
+func (a *App) consumeSnapshots(ctx context.Context) {
+	snaps, unsubscribe := a.poller.Subscribe()
+	go func() {
+		defer unsubscribe()
+		for {
+			select {
+			case snap, ok := <-snaps:
+				if !ok {
+					return
+				}
+				a.recordHistory(snap)
+				a.evaluateRules(ctx, snap)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+}
+
+// recordHistory feeds the shared query history. A failed fetch records nothing
+// for that resource.
+func (a *App) recordHistory(snap snapshot.Snapshot) {
+	if snap.QueriesErr == nil {
+		a.queryHistory.RecordAll(snap.Queries)
+	}
+	if snap.TransactionsErr == nil {
+		a.queryHistory.RecordTransactions(snap.Transactions)
+	}
+}
+
+func (a *App) evaluateRules(ctx context.Context, snap snapshot.Snapshot) {
+	a.mu.Lock()
+	engine := a.engine
+	a.mu.Unlock()
+	if engine == nil {
 		return
 	}
-	ctx := context.Background()
-	queries, _ := a.db.GetActiveQueries(ctx)
-	txns, _ := a.db.GetTransactions(ctx)
-	locks, _ := a.db.GetLocks(ctx)
-	a.engine.Evaluate(ctx, rules.Snapshot{
-		Queries:      queries,
-		Transactions: txns,
-		Locks:        locks,
-	})
+	engine.Evaluate(ctx, snap)
 }
 
 func (a *App) fetchServerInfo() {
@@ -658,7 +707,7 @@ func (a *App) wireNavigation() {
 	if qv, ok := a.viewMap["queries"].(*views.Queries); ok {
 		qv.Table().SetSelectedFunc(func(row, col int) {
 			if q, ok := qv.SelectedQuery(); ok {
-				detail := views.NewQueryDetailView(q, a.db, nil, a.app, a.engine, a.showDetail)
+				detail := views.NewQueryDetailView(q, a.db, a.poller, nil, a.app, a.engine, a.showDetail)
 				a.showDetail("query-detail", detail)
 			}
 		})
@@ -678,7 +727,7 @@ func (a *App) wireNavigation() {
 	if tv, ok := a.viewMap["transactions"].(*views.Transactions); ok {
 		tv.Table().SetSelectedFunc(func(row, col int) {
 			if t, ok := tv.SelectedTransaction(); ok {
-				detail := views.NewTransactionDetailView(t, a.db, a.queryHistory, a.app, a.engine, a.showDetail)
+				detail := views.NewTransactionDetailView(t, a.db, a.poller, a.queryHistory, a.app, a.engine, a.showDetail)
 				a.showDetail("txn-detail", detail)
 			}
 		})
@@ -688,7 +737,7 @@ func (a *App) wireNavigation() {
 	if lv, ok := a.viewMap["locks"].(*views.Locks); ok {
 		lv.Table().SetSelectedFunc(func(row, col int) {
 			if l, ok := lv.SelectedLock(); ok {
-				detail := views.NewLockDetailView(l, a.db)
+				detail := views.NewLockDetailView(l, a.db, a.poller, a.app)
 				a.showDetail("lock-detail", detail)
 			}
 		})
@@ -848,7 +897,7 @@ func (a *App) showMessage(title, msg string) {
 // popDetail removes a detail/modal page and returns to the previous view,
 // mirroring the Esc handler's stack management.
 func (a *App) popDetail(name string) {
-	a.pages.RemovePage(name)
+	a.removeDetail(name)
 	if len(a.viewStack) > 0 {
 		prev := a.viewStack[len(a.viewStack)-1]
 		a.viewStack = a.viewStack[:len(a.viewStack)-1]
@@ -998,7 +1047,10 @@ func (a *App) recompileAndSwap() {
 		return
 	}
 	if a.engine == nil {
-		a.engine = rules.NewEngine(compiled, a.db, 5*time.Minute, 1000)
+		engine := rules.NewEngine(compiled, a.db, 5*time.Minute, 1000)
+		a.mu.Lock()
+		a.engine = engine
+		a.mu.Unlock()
 		if qv, ok := a.viewMap["queries"].(*views.Queries); ok {
 			qv.SetEngine(a.engine)
 		}
@@ -1034,7 +1086,40 @@ func (a *App) showDeleteConfirm(name string) {
 	a.showDetail("delete-confirm-detail", modal)
 }
 
+// stopDetail stops the named detail page's background refresh, if it has one.
+func (a *App) stopDetail(name string) {
+	if stop := a.detailStops[name]; stop != nil {
+		stop()
+	}
+}
+
+// removeDetail stops and removes a detail page.
+func (a *App) removeDetail(name string) {
+	a.stopDetail(name)
+	delete(a.detailStops, name)
+	a.pages.RemovePage(name)
+}
+
+// closeDetails removes every open detail page and drops them from the
+// navigation stack, leaving only top-level views.
+func (a *App) closeDetails() {
+	for name := range a.detailStops {
+		a.removeDetail(name)
+	}
+	a.viewStack = slices.DeleteFunc(a.viewStack, func(n string) bool {
+		_, ok := a.viewMap[n]
+		return !ok
+	})
+}
+
 func (a *App) showDetail(name string, detail tview.Primitive) {
+	// A page of the same name is replaced; stop the old one's refresh first.
+	a.stopDetail(name)
+	var stop func()
+	if d, ok := detail.(interface{ Stop() }); ok {
+		stop = d.Stop
+	}
+	a.detailStops[name] = stop
 	a.pages.AddPage(name, detail, true, true)
 	a.viewStack = append(a.viewStack, a.activeView)
 	a.activeView = name
@@ -1044,13 +1129,13 @@ func (a *App) showDetail(name string, detail tview.Primitive) {
 }
 
 func (a *App) showViolationDetail(v rules.Violation) {
-	ctx := context.Background()
+	snap, _ := a.poller.Latest()
 	switch v.ResourceType {
 	case rules.ResourceQuery:
-		if queries, err := a.db.GetActiveQueries(ctx); err == nil {
-			for _, q := range queries {
-				if q.PID == v.PID {
-					detail := views.NewQueryDetailView(q, a.db, nil, a.app, a.engine, a.showDetail)
+		if snap.QueriesErr == nil {
+			for _, q := range snap.Queries {
+				if q.ID().Equal(v.Target.Backend) && q.QueryStart.Equal(v.Target.Start) {
+					detail := views.NewQueryDetailView(q, a.db, a.poller, nil, a.app, a.engine, a.showDetail)
 					a.showDetail("violation-query-detail", detail)
 					return
 				}
@@ -1059,14 +1144,14 @@ func (a *App) showViolationDetail(v rules.Violation) {
 		if v.QuerySnap != nil {
 			q := *v.QuerySnap
 			q.State = "completed"
-			detail := views.NewQueryDetailView(q, a.db, nil, a.app, a.engine, a.showDetail)
+			detail := views.NewQueryDetailView(q, a.db, a.poller, nil, a.app, a.engine, a.showDetail)
 			a.showDetail("violation-query-detail", detail)
 		}
 	case rules.ResourceTransaction:
-		if txns, err := a.db.GetTransactions(ctx); err == nil {
-			for _, t := range txns {
-				if t.PID == v.PID {
-					detail := views.NewTransactionDetailView(t, a.db, a.queryHistory, a.app, a.engine, a.showDetail)
+		if snap.TransactionsErr == nil {
+			for _, t := range snap.Transactions {
+				if t.ID().Equal(v.Target.Backend) && t.XactStart.Equal(v.Target.Start) {
+					detail := views.NewTransactionDetailView(t, a.db, a.poller, a.queryHistory, a.app, a.engine, a.showDetail)
 					a.showDetail("violation-txn-detail", detail)
 					return
 				}
@@ -1075,28 +1160,45 @@ func (a *App) showViolationDetail(v rules.Violation) {
 		if v.TransactionSnap != nil {
 			t := *v.TransactionSnap
 			t.State = "completed"
-			detail := views.NewTransactionDetailView(t, a.db, a.queryHistory, a.app, a.engine, a.showDetail)
+			detail := views.NewTransactionDetailView(t, a.db, a.poller, a.queryHistory, a.app, a.engine, a.showDetail)
 			a.showDetail("violation-txn-detail", detail)
 		}
 	case rules.ResourceLock:
-		if locks, err := a.db.GetLocks(ctx); err == nil {
-			for _, l := range locks {
-				if l.BlockedPID == v.PID {
-					detail := views.NewLockDetailView(l, a.db)
+		if snap.LocksErr == nil {
+			for _, l := range snap.Locks {
+				if l.BlockedID().Equal(v.Target.Backend) {
+					detail := views.NewLockDetailView(l, a.db, a.poller, a.app)
 					a.showDetail("violation-lock-detail", detail)
 					return
 				}
 			}
 		}
 		if v.LockSnap != nil {
-			detail := views.NewLockDetailView(*v.LockSnap, a.db)
+			detail := views.NewLockDetailView(*v.LockSnap, a.db, a.poller, a.app)
 			a.showDetail("violation-lock-detail", detail)
 		}
 	}
 }
 
+// Run starts the shared snapshot poller and its consumers, then blocks in the
+// TUI event loop. Everything stops when the TUI exits.
 func (a *App) Run() error {
-	a.startServerInfoPoller()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	a.consumeSnapshots(ctx)
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		a.poller.Run(ctx)
+	}()
+	// Wait for an in-flight fetch so none outlives the caller's db.Close.
+	defer func() {
+		cancel()
+		<-pollDone
+	}()
+	a.startServerInfoPoller(ctx)
+
 	a.app.SetRoot(a.layout, true)
 	return a.app.Run()
 }

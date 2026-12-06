@@ -25,12 +25,27 @@ A k9s-style terminal UI for real-time PostgreSQL monitoring and management. This
 
 ## Install
 
+**Homebrew** (available from the next release):
+```bash
+brew install --cask fraser-isbester/tap/tusk
+```
+
+**Debian / Ubuntu / Fedora / RHEL:** download the `.deb` or `.rpm` from
+[GitHub Releases](https://github.com/fraser-isbester/tusk/releases) and install it
+(`sudo apt install ./tusk_*.deb` or `sudo dnf install ./tusk_*.rpm`). Both include
+`tusk`, `tuskd`, and a `tuskd.service` systemd unit (not enabled automatically; see
+[Daemon](#daemon)).
+
+**Windows:** download the `.zip` (amd64 or arm64) from
+[GitHub Releases](https://github.com/fraser-isbester/tusk/releases) and put `tusk.exe`
+on your `PATH`. The config lives at `%USERPROFILE%\.config\tusk\config.yaml`.
+
 **From source:**
 ```bash
 go install github.com/fraser-isbester/tusk/cmd/tusk@latest
 ```
 
-**Pre-built binaries:** download from [GitHub Releases](https://github.com/fraser-isbester/tusk/releases).
+**Pre-built binaries (tar.gz):** [GitHub Releases](https://github.com/fraser-isbester/tusk/releases).
 
 ## Usage
 
@@ -40,6 +55,9 @@ tusk 'postgres://user:pass@localhost:5432/mydb'
 
 # Using a profile
 tusk -P production
+
+# Print the version
+tusk --version
 ```
 
 **First run:** if no connection can be established — no config yet, an unknown
@@ -67,26 +85,309 @@ tuskd -P production
 
 # Custom polling interval
 tuskd -P production -i 5s
+
+# Expose metrics and health endpoints on localhost
+tuskd -P production --listen 127.0.0.1:9187
 ```
 
 `tuskd` requires the selected profile to define at least one rule; it reads the same
-`~/.config/tusk/config.yaml` as `tusk`, honors `readonly`/`dry_run`, and shuts down
+config file as `tusk` (`--config <path>`, else `$TUSK_CONFIG`, else
+`~/.config/tusk/config.yaml`; both binaries accept `--config`), honors `readonly`/`dry_run`, and shuts down
 cleanly on `SIGINT`/`SIGTERM`.
 
-**systemd unit** (`/etc/systemd/system/tuskd.service`):
-```ini
-[Unit]
-Description=Tusk rules daemon
-After=network.target
+**Audit log and logging:**
 
-[Service]
-ExecStart=/usr/local/bin/tuskd -P production
-Restart=on-failure
-User=tusk
+| Flag | Default | Meaning |
+|---|---|---|
+| `--audit-file <path>` | `-` (stdout) | Append one JSON object per violation event to `path` (created `0600`); `-` writes to stdout. |
+| `--audit-required` | off | Fail closed: never send a `cancel` or `terminate` unless its intent was first durably written to the audit file (see [Fail-closed auditing](#fail-closed-auditing)). Requires `--audit-file`. |
+| `--log-format text\|json` | `text` | Format of operational logs, which go to stderr. |
 
-[Install]
-WantedBy=multi-user.target
+Every violation event (`detected`, `action`, `cooldown`, `sent`, `error`, `skipped`, `closed`) is audited,
+including dry-run actions that were not executed:
+
+```json
+{"time":"2026-01-02T03:04:05.123456789Z","seq":12,"violation_id":3,"kind":"sent","message":"executed terminate on PID 4242","rule":"kill-idle-in-txn","resource":"transaction","pid":4242,"action":"terminate","dry_run":false,"user":"app","app":"billing","database":"prod","client_addr":"10.0.0.7","state":"idle in transaction","query":"SELECT 1"}
 ```
+
+- `seq` increases across all events of a run and is the authoritative order (lines can be written out
+  of order when a manual action races the evaluation loop); `violation_id` correlates the events of
+  one violation. Both restart from 1 when `tuskd` restarts.
+- `dry_run` is true when the rule is dry-run and this event's action was therefore suppressed. Actions
+  triggered manually from the TUI run even for dry-run rules; those events carry `"manual":true` and
+  `"dry_run":false`.
+- Resource context fields (`user`, `app`, `database`, `client_addr`, `state`, `query`) are omitted when
+  empty; lock violations carry `blocking_pid`. `query` is truncated to 1024 characters.
+- Auditing is best-effort: if the sink fails (disk full, closed pipe) the daemon keeps enforcing, logs
+  the failure to stderr at most once a minute, and logs `audit recovered` with the number of lost events
+  when writes succeed again. `--audit-required` turns this into fail-closed behavior (below). With
+  stdout auditing, a reader that closes the pipe terminates `tuskd`.
+- `sent`, `error` and `closed` events are fsynced to the audit file; `sent` and `error` are also logged
+  to stderr. `log` rules write an event to the audit stream instead of a stderr line.
+- On `SIGHUP`, `tuskd` reopens the audit file. With logrotate's rename-based rotation, the `postrotate` script sends HUP and `tuskd` starts writing to the new file (see [Reloading](#reloading-config-and-log-rotation)).
+
+#### Fail-closed auditing
+
+With `--audit-required`, `tuskd` sends no `cancel` or `terminate` unless it first wrote an `intent`
+record for that action to the audit file and fsynced it. If the write or the fsync fails, the action is
+not sent.
+
+```json
+{"time":"2026-01-02T03:04:05.1Z","seq":11,"violation_id":3,"kind":"intent","message":"intent to terminate","rule":"kill-idle-in-txn","resource":"transaction","pid":4242,"action":"terminate","dry_run":false,"user":"app","app":"billing","database":"prod","state":"idle in transaction","query":"SELECT 1","backend_start":"2026-01-02T01:00:00Z","xact_start":"2026-01-02T02:50:00Z"}
+```
+
+An `intent` has the same fields as other records, plus `backend_start` (and `xact_start` for
+transactions) so a recycled PID is distinguishable. All other record shapes are unchanged. Its `seq` is
+lower than the `action` and `sent`/`error` records of the same attempt.
+
+**What "durable" means.** The record was `write`n and `fsync`ed on the local audit file, and both calls
+returned success. It is not replicated, and it is only as durable as the filesystem and device under the
+file. Only `cancel` and `terminate` are gated, whether triggered by a rule or manually; `log` actions and
+dry-run firings send nothing and are never blocked.
+
+**Failure behavior.**
+
+- `--audit-required` without `--audit-file` (or with `-`) is a startup error. A file that cannot be
+  opened at startup is fatal, with or without the flag.
+- A refused action is recorded once as a `skipped` event ("blocked by action gate: ...") when the audit
+  log accepts it, logged as `action blocked`, and counted as `tuskd_actions_total{result="blocked_audit"}`
+  on every attempt. Its `cooldown` is not consumed, so it is retried on the next tick (and the violation
+  keeps matching) until the audit log recovers.
+- While the audit log is failing, `tuskd` does not touch it for every action: it refuses immediately and
+  probes with a real write at most once every 5 seconds. The first successful write and fsync restore
+  health and authorize that action; no restart is needed. Only a successful fsync clears a failed fsync.
+- Each transition logs one line (`audit log unhealthy` with the error, `audit log healthy again`), not
+  one per action. `tuskd_audit_healthy` is 0 while unhealthy and `/readyz` returns `503` ("audit log
+  unhealthy, actions are blocked") so an orchestrator can see it.
+- A failed `SIGHUP` reopen of the audit file (for example the directory was rotated away) makes the
+  daemon unhealthy and blocks actions, rather than writing to a file that may no longer exist; it
+  recovers on a later `SIGHUP` whose reopen succeeds. `tuskd` keeps running throughout.
+- Detection, cooldown bookkeeping and notifications continue while actions are blocked.
+
+**Finding actions with no recorded outcome.** Every attempt that passes the gate writes an `intent`
+and then, after the action returns, exactly one `sent` or `error` with the same `violation_id`. A
+consumer finds attempts without an outcome by matching, per `violation_id`, each `intent` to the first
+later (by `seq`) `sent` or `error` record; an `intent` with none, and no later `intent` for that
+violation after it, is an action whose outcome was never recorded.
+
+**Residual window.** The intent is durable before the action, but the outcome is not: if `tuskd` crashes
+(or the host loses power) after the intent and after the action was sent but before the `sent`/`error`
+record is written, the log holds an `intent` with no outcome even though the backend was terminated or
+cancelled. Treat a dangling `intent` as "may have happened". Conversely, an `intent` can precede an
+action that then fails or is never sent. If the `sent`/`error` record cannot be written, the daemon
+becomes unhealthy and blocks later actions. Writes that fail after an fsync error may have lost earlier,
+not-yet-flushed records on some filesystems; treat a failed fsync as a possible gap in the log.
+
+**Metrics and health:**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--listen <addr>` | empty (disabled) | Serve `/metrics`, `/healthz` and `/readyz` on this address, e.g. `127.0.0.1:9187`. A bind failure aborts startup. |
+
+There is no TLS or authentication. Bind to localhost or a private interface, never a public one.
+
+| Endpoint | Meaning |
+|---|---|
+| `GET /metrics` | Prometheus text exposition format 0.0.4. |
+| `GET /healthz` | `200` while the process is up (liveness). |
+| `GET /readyz` | `200` only if the last evaluation tick fetched queries, transactions and locks successfully and finished within the last `max(3 x interval, 10s)` (and, with `--audit-required`, the audit log is healthy); otherwise `503` with a one-line reason. This is how you tell a daemon that is alive but blind (database unreachable, fetch failing, loop stuck) from a healthy one. |
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `tuskd_build_info` | gauge | `version`, `commit` | Always 1. |
+| `tuskd_evaluations_total` | counter | | Ticks completed, including ticks with failed fetches. |
+| `tuskd_evaluation_duration_seconds` | histogram | | Fetch plus rule evaluation time per tick. |
+| `tuskd_last_evaluation_timestamp_seconds` | gauge | | When the last tick completed. |
+| `tuskd_last_successful_evaluation_timestamp_seconds` | gauge | | When the last tick completed with all three fetches succeeding. |
+| `tuskd_fetch_errors_total` | counter | `resource` = `queries`, `transactions`, `locks` | Failed fetches. |
+| `tuskd_snapshot_resources` | gauge | `resource` | Rows in the last successful fetch (kept as-is while a fetch is failing). |
+| `tuskd_violations_detected_total` | counter | `rule`, `resource` | Violations detected. |
+| `tuskd_violations_active` | gauge | `rule` | Violations currently open. |
+| `tuskd_actions_total` | counter | `rule`, `action`, `result` = `executed`, `failed`, `dry_run`, `blocked_audit` | Actions taken. `dry_run` counts firings suppressed by `dry_run: true`; actions triggered manually from the TUI count as `executed` or `failed`. `blocked_audit` (only with `--audit-required`) counts each attempt refused because its intent could not be recorded. Firings suppressed by `cooldown` are not counted. |
+| `tuskd_rules` | gauge | `state` = `enabled`, `disabled` | Rules in the running config. |
+| `tuskd_config_reloads_total` | counter | `result` = `success`, `failure` | `SIGHUP` rule reloads. |
+| `tuskd_config_last_reload_success_timestamp_seconds` | gauge | | Last successful config load (startup counts). |
+| `tuskd_audit_write_errors_total` | counter | | Failed audit writes and fsyncs; each failed write is a lost audit event. |
+| `tuskd_audit_healthy` | gauge | | 1 while the last audit write and fsync succeeded, 0 while the audit log is failing (or its reopen failed). |
+| `tuskd_notifications_total` | counter | `notifier`, `result` = `delivered`, `failed`, `dropped`, `suppressed` | Notifications by outcome (see [Notifications](#notifications)). `failed` means every attempt failed. |
+| `tuskd_notification_queue_length` | gauge | `notifier` | Notifications waiting for delivery. |
+
+Labels are limited to rule names and fixed values, never PIDs, users or SQL. After a reload that
+removes a rule, its per-rule series stay exported until `tuskd` restarts, so counters never
+disappear mid-window and `tuskd_violations_active` can still fall to zero as its violations close.
+
+Example Prometheus scrape config:
+
+```yaml
+scrape_configs:
+  - job_name: tuskd
+    static_configs:
+      - targets: ["db-monitor.internal:9187"]
+```
+
+Example alerts:
+
+```yaml
+groups:
+  - name: tuskd
+    rules:
+      - alert: TuskdBlind
+        expr: time() - tuskd_last_successful_evaluation_timestamp_seconds > 60
+        for: 1m
+        annotations:
+          summary: tuskd has not completed a full evaluation for over a minute
+      - alert: TuskdActionFailures
+        expr: increase(tuskd_actions_total{result="failed"}[5m]) > 0
+        annotations:
+          summary: tuskd failed to cancel or terminate a backend
+```
+
+**systemd:** the `.deb`/`.rpm` packages install `tuskd.service` and create a `tusk`
+system user, but do not enable or start anything. The unit runs `tuskd -P production`
+as `tusk` with `HOME=/var/lib/tusk`, so the daemon reads
+`/var/lib/tusk/.config/tusk/config.yaml` (not your own `~/.config`):
+```bash
+sudo install -d -o tusk -g tusk -m 0700 /var/lib/tusk/.config/tusk
+sudo install -o tusk -g tusk -m 0600 ~/.config/tusk/config.yaml /var/lib/tusk/.config/tusk/
+sudo systemctl edit tuskd            # override ExecStart to change the profile
+sudo systemctl enable --now tuskd
+```
+The unit file is at [`packaging/tuskd.service`](packaging/tuskd.service) if you install
+from a tarball instead.
+
+### Notifications
+
+`tuskd` can post violation events to a generic JSON webhook or a Slack-compatible incoming webhook.
+Notifications observe enforcement: a rule keeps its single `action`, and an optional `notify` list names
+profile-level `notifiers` that are told what happened. Delivery runs on background workers and never
+blocks or alters evaluation.
+
+```yaml
+profiles:
+  production:
+    notifiers:
+      oncall:
+        type: slack                      # Slack-compatible incoming webhook payload
+        url_env: TUSK_SLACK_WEBHOOK      # read the URL from this environment variable (preferred)
+        on: [sent, error]                # default
+      events:
+        type: webhook                    # generic JSON POST
+        url: https://example.internal/tusk
+        headers: { Authorization: "Bearer ${TUSK_WEBHOOK_TOKEN}" }   # ${VAR} expanded from the environment
+        on: [dry_run, closed]
+        timeout: 5s
+    rules:
+      - name: kill-idle-in-txn
+        resource: transaction
+        when: "state == 'idle in transaction' && xact_duration > duration('5m')"
+        action: terminate
+        notify: [oncall, events]
+```
+
+| Notifier field | Meaning |
+|---|---|
+| `type` | `webhook` or `slack`. |
+| `url` / `url_env` | Exactly one. The endpoint, or the name of an environment variable holding it. Must be `https`, except for `localhost`/loopback hosts or when `allow_insecure: true`. |
+| `on` | Events to deliver; default `[sent, error]`. See below. |
+| `headers` | Extra request headers. `${VAR}` is expanded from the environment at load; an unset variable is an error. |
+| `timeout` | Per-attempt HTTP timeout; default `5s`, at most `1m`. |
+| `min_interval` | Minimum time between `detected`, `closed` and `dry_run` notifications from this notifier; default `0` (off). Excess ones are suppressed. It never applies to `sent` and `error`, so the outcome of an action is always reported (those are already bounded by rule cooldowns). |
+| `dedupe` | Window in which a repeat of the same (rule, violation, event) is suppressed; a new violation on the same backend is not a repeat; default `60s`, `0` disables. This keeps a rule with `cooldown: 0` from posting on every tick. |
+| `allow_insecure` | Permit plain `http` to a non-loopback host. |
+
+Events: `detected` (violation opened), `sent` (action executed), `error` (action failed), `closed`
+(violation ended), and `dry_run` (what a `dry_run` rule would have done: its action event, which is
+otherwise never delivered). Manual actions run from the TUI on a dry-run rule really execute, so they are
+reported as `sent` or `error`.
+
+The generic webhook body is one JSON object: the [audit log](#daemon) fields of the event plus
+`schema` (currently `1`), `profile` and `tuskd` (the daemon version).
+
+```json
+{"schema":1,"profile":"production","tuskd":"v0.2.0","time":"2026-01-02T03:04:05.123456789Z","seq":12,"violation_id":3,"kind":"sent","message":"executed terminate on PID 4242","rule":"kill-idle-in-txn","resource":"transaction","pid":4242,"action":"terminate","dry_run":false,"user":"app","app":"billing","database":"prod","client_addr":"10.0.0.7","state":"idle in transaction","query":"SELECT 1"}
+```
+
+The Slack body is `{"text": "..."}`, a one-line summary (rule, action and result, pid, user, application,
+database, and the query truncated to 200 characters). `&`, `<` and `>` are escaped in query text and
+application names, so a query cannot inject mentions or links.
+
+**Delivery semantics.**
+- Each notifier has an in-memory queue of 256 messages and one worker. If the queue is full the oldest
+  message is dropped (counted as `dropped`).
+- A request is retried up to 3 attempts in total on network errors, `5xx` and `429` with exponential backoff
+  and jitter; `Retry-After` is honored up to 30s. Other `4xx` responses are not retried. Redirects are never
+  followed.
+- Delivery is at-most-once after retries and is not durable: a restart loses whatever is queued. On
+  shutdown `tuskd` flushes queues for up to 5s, then drops the rest and logs how many. The audit log is the
+  durable record of what happened.
+- On `SIGHUP` notifiers are re-read (including `url_env` values) and swapped together with the rules; if the
+  new definitions are invalid the previous rules and notifiers stay in place. A removed notifier flushes its
+  queue (up to the same 5s) and then stops; messages already queued for an event that is no longer in a kept
+  notifier's `on:` list are not delivered. Events of a violation whose rule was removed are no longer notified.
+
+**Destinations.** URLs are operator-configured, so `https` to any host is allowed: there is no filtering of
+private, link-local or metadata addresses. Plain `http` is limited to loopback unless `allow_insecure` is set.
+Redirects are never followed.
+
+**Secrets.** Webhook URLs are credentials. Prefer `url_env` (or `${VAR}` in `headers`) over writing them into
+the config file, and keep the file `0600`. `tuskd` never logs URLs, headers or their values, only the
+notifier's name. A notifier is validated at startup (an error stops `tuskd`) and on reload.
+
+**The TUI** (`tusk`) loads configs containing `notifiers:` and `notify:` and preserves them when its rule
+editor or setup screen saves the file, but it does not deliver notifications. Only `tuskd` does.
+
+### Reloading config and log rotation
+
+Send `SIGHUP` (`systemctl reload tuskd`, or `kill -HUP <pid>`) to:
+
+- **Reload rules.** `tuskd` re-reads the config file, re-resolves the profile it was started with, and
+  swaps in the recompiled rules (honoring `readonly`) and [notifiers](#notifications). It logs one line with the rule counts before and
+  after and the names of rules added, removed and changed.
+- **Reopen the audit file**, so `logrotate` can rotate it by renaming. Stdout auditing is unaffected.
+
+If the config can't be loaded, the profile is missing, a rule fails to compile, a notifier is invalid, or the profile now has no
+rules, `tuskd` logs the reason at error level and keeps running the previous rules. Violations already
+recorded for a removed rule stay in the history until they expire.
+
+Connection settings (`url`, `host`, `port`, `user`, `password`, `database`, `sslmode`, `connect`) are
+**not** reloaded: if they changed, `tuskd` logs a warning (without the values) that a restart is
+required, and still applies the rule changes. Command-line flags such as `--interval` also need a restart.
+
+```
+/var/log/tuskd/audit.jsonl {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    postrotate
+        systemctl reload tuskd.service
+    endscript
+}
+```
+
+## Container
+
+A multi-arch (`linux/amd64`, `linux/arm64`) image of `tuskd` is published to
+`ghcr.io/fraser-isbester/tuskd` on each release, tagged `<version>`, `<major>.<minor>`
+and `latest` (the floating tags are not moved for prereleases). It is a static binary on
+`distroless/static`, runs as a non-root user (UID 65532), and reads its config from
+`/etc/tusk/config.yaml` (`TUSK_CONFIG`).
+
+```bash
+docker run --rm \
+  -v "$PWD/config.yaml:/etc/tusk/config.yaml:ro" \
+  ghcr.io/fraser-isbester/tuskd:latest -P production
+```
+
+The config holds the database password, so in Kubernetes keep it in a Secret rather
+than a ConfigMap; see [`examples/kubernetes/tuskd.yaml`](examples/kubernetes/tuskd.yaml)
+for a Deployment (non-root, read-only root filesystem, no Service) that mounts one.
+
+The image supports **direct connections only**. It contains neither `kubectl` nor `ssh`,
+so `connect.via: kube-port-forward` and `exec` profiles fail at startup with an error
+naming the missing binary. Point `url`/`host` at a database the container can reach, or
+run `tuskd` on a host that has the tunnel tooling.
 
 ## Configuration
 
@@ -129,6 +430,104 @@ profiles:
         dry_run: true
 ```
 
+### Credentials
+
+Keep passwords out of `config.yaml`. A profile's password comes from the first
+of these that applies:
+
+1. `password_command` — an argv (no shell) whose trimmed stdout is the password,
+   re-run for every new connection.
+2. `password:`, or a password embedded in `url:`.
+3. `PGPASSWORD`.
+4. `~/.pgpass` (or `$PGPASSFILE`), matched on `host:port:database:user`. It is
+   only consulted when nothing above supplied a password.
+
+`password_command` cannot be combined with `password` or a password in `url`;
+tusk names the profile in the error and does not connect.
+
+**pgpass.** Omit `password` and tusk connects without one, so pgpass applies.
+A profile with `host`/`port` is matched on those, like `psql`. A tunneled
+profile connects to `127.0.0.1:<local_port>`, which no pgpass line matches, so
+name the entry to use (`pgpass_port` defaults to 5432):
+
+```yaml
+profiles:
+  prod:                      # ~/.pgpass: db.internal:5432:appdb:readonly:s3cret
+    host: db.internal
+    user: readonly
+    database: appdb
+  prod-tunnel:
+    connect: {via: kube-port-forward, target: svc/postgres, namespace: databases}
+    user: readonly
+    database: appdb
+    pgpass_host: db.internal
+    pgpass_port: 5432
+```
+
+**Service file.** `service:` selects an entry in `~/.pg_service.conf`
+(`$PGSERVICEFILE`). Fields on the profile override the service; fields it
+leaves unset come from the service, so tusk's usual `postgres` user, `postgres`
+database and `sslmode: disable` defaults do not apply to a profile with a
+`service`. Tunnels still supply host and port. `service` and `url` are mutually
+exclusive (a `service=` inside a `url` also works). The password still comes
+from the list above, typically pgpass.
+
+```yaml
+profiles:
+  prod:
+    service: prod            # [prod] host=db.internal user=readonly dbname=appdb
+    readonly: true
+```
+
+**password_command.** For short-lived credentials. The command is re-run for
+every new physical connection, so a pool that outlives a token keeps working
+(concurrent connections share one run, and after a failure the error is
+replayed for about 5 seconds rather than respawning the command). The first
+line of stdout is the password; stderr is discarded. It has
+`password_command_timeout` (default `10s`), its output is limited to 16 KiB,
+and errors only report the program name and exit status (run the command by
+hand to see why), never what it printed. The program must be a bare name
+(looked up on `PATH`) or an absolute path, not `./helper`.
+
+```yaml
+profiles:
+  rds:
+    host: mydb.abc123.us-east-1.rds.amazonaws.com
+    user: iam_monitor
+    database: appdb
+    sslmode: verify-full     # a token is a bearer secret: verify the server
+    password_command:
+      - aws
+      - rds
+      - generate-db-auth-token
+      - --hostname=mydb.abc123.us-east-1.rds.amazonaws.com
+      - --port=5432
+      - --username=iam_monitor
+  vault:
+    host: db.internal
+    user: tusk_monitor
+    database: appdb
+    sslmode: verify-full     # or: require_auth=scram-sha-256 via a service/url
+    password_command: ["vault", "kv", "get", "-field=password", "secret/tusk/db"]
+```
+
+> **Security:** `password_command` and `connect.via: exec` run programs named
+> in `config.yaml` with your privileges, and the child inherits tusk's
+> environment. So `tusk` and `tuskd` refuse to load a config that uses either
+> unless the file, and its parent directory, are owned by you or root and not
+> writable by group or others. There is no private-group exception: a `0664`
+> file is refused. Fix it with `chmod go-w ~/.config/tusk/config.yaml` (the
+> error prints the exact command). A sticky parent directory is accepted. The
+> check uses the file descriptor tusk reads, is skipped on Windows, and does
+> not apply to configs that define neither. Don't point these at a program an
+> attacker could replace, and prefer `sslmode: verify-full` (or
+> `require_auth=scram-sha-256`) so a fetched token is only ever sent to the
+> real server.
+>
+> **Behavior change:** the same check now applies to existing configs that use
+> `connect.via: exec`; a group- or world-writable config that worked before
+> is refused until its mode is fixed.
+
 ### Rule fields
 
 | Field | Description |
@@ -136,9 +535,12 @@ profiles:
 | `resource` | `query`, `transaction`, or `lock` |
 | `when` | CEL expression evaluated against the resource fields |
 | `action` | `terminate`, `cancel`, or `log` |
-| `cooldown` | Minimum interval between action firings per PID |
+| `cooldown` | Minimum interval between action firings per target (backend, plus transaction or query) |
 | `dry_run` | Record violations but don't execute the action |
+| `notify` | `tuskd` only: names of profile `notifiers` to tell about this rule's events ([Notifications](#notifications)) |
 | `readonly` | Profile-level: forces all rules to dry-run |
+
+Actions are verified against the backend's `backend_start` (and the transaction or query's start) before signaling, so the connecting role needs `pg_read_all_stats` (or `pg_monitor`) to see those for other users' sessions, plus `pg_signal_backend` (or superuser) to signal them. Without it, actions are skipped and logged rather than sent.
 
 ### CEL expression fields
 
