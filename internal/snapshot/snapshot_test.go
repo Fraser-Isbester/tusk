@@ -3,6 +3,7 @@ package snapshot_test
 import (
 	"context"
 	"errors"
+	"io"
 	"sync"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/snapshot"
 )
 
@@ -168,6 +170,32 @@ var _ = Describe("Poller", func() {
 		latest, ok := p.Latest()
 		Expect(ok).To(BeTrue())
 		Expect(latest.Queries).To(Equal(snap.Queries))
+	})
+
+	It("reports each resource's outcome to the health reporter, and recovery", func() {
+		tracker := health.NewTracker()
+		p := snapshot.NewPoller(src, time.Hour, snapshot.WithHealth(tracker))
+		ch, unsub := p.Subscribe()
+		defer unsub()
+		src.setErrs(nil, nil, io.ErrUnexpectedEOF)
+		start(p)
+
+		Eventually(ch).WithTimeout(waitFor).Should(Receive())
+		st := tracker.Status()
+		Expect(st.State).To(Equal(health.Degraded))
+		Expect(st.Failures).To(HaveLen(1))
+		Expect(st.Failures[0].Source).To(Equal("locks"))
+		Expect(st.Sources).To(Equal(3))
+
+		src.setErrs(io.EOF, io.EOF, io.EOF)
+		p.Refresh()
+		Eventually(ch).WithTimeout(waitFor).Should(Receive())
+		Expect(tracker.Status().State).To(Equal(health.Disconnected))
+
+		src.setErrs(nil, nil, nil)
+		p.Refresh()
+		Eventually(ch).WithTimeout(waitFor).Should(Receive())
+		Expect(tracker.Status().State).To(Equal(health.Healthy))
 	})
 
 	It("reports no latest snapshot before the first fetch", func() {

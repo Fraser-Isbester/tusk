@@ -10,6 +10,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
@@ -18,8 +19,11 @@ import (
 type Databases struct {
 	table      *tview.Table
 	db         *db.DB
+	fetch      func(context.Context) ([]db.DatabaseInfo, error)
 	databases  []db.DatabaseInfo
 	filterText string
+	status     fetchStatus
+	health     health.Reporter
 	mu         sync.Mutex
 	ticker     *refresh.Ticker
 	clock      refresh.Clock
@@ -33,8 +37,10 @@ func NewDatabasesView(database *db.DB, clock refresh.Clock) *Databases {
 			SetSelectable(true, false).
 			SetFixed(1, 0).
 			SetSelectedStyle(theme.SelectedStyle),
-		db:    database,
-		clock: clock,
+		db:     database,
+		clock:  clock,
+		fetch:  database.GetDatabases,
+		health: health.Discard,
 	}
 	v.table.SetBackgroundColor(tcell.ColorDefault)
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
@@ -43,6 +49,13 @@ func NewDatabasesView(database *db.DB, clock refresh.Clock) *Databases {
 
 // Table returns the underlying tview.Table.
 func (v *Databases) Table() *tview.Table { return v.table }
+
+// SetHealth directs fetch outcomes to r. Call before Start.
+func (v *Databases) SetHealth(r health.Reporter) {
+	if r != nil {
+		v.health = r
+	}
+}
 
 // ItemCount returns the number of databases.
 func (v *Databases) ItemCount() int {
@@ -92,14 +105,16 @@ func (v *Databases) SetFilter(text string) {
 }
 
 func (v *Databases) refresh() {
-	ctx := context.Background()
-	databases, err := v.db.GetDatabases(ctx)
+	data, err := fetchWithTimeout(v.fetch)
+	v.health.Report("databases", err)
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	if err != nil {
+		v.status.failed(err)
 		return
 	}
-	v.mu.Lock()
-	v.databases = databases
-	v.mu.Unlock()
+	v.databases = data
+	v.status.succeeded(time.Now())
 }
 
 func (v *Databases) render() {
@@ -109,6 +124,7 @@ func (v *Databases) render() {
 	selectedRow, _ := v.table.GetSelection()
 
 	v.table.Clear()
+	v.status.decorate(v.table)
 
 	headers := []string{"NAME", "SIZE", "OWNER"}
 	for i, h := range headers {
@@ -121,6 +137,8 @@ func (v *Databases) render() {
 		}
 		v.table.SetCell(0, i, cell)
 	}
+
+	v.status.placeholder(v.table)
 
 	row := 1
 	for _, d := range v.databases {
