@@ -100,12 +100,12 @@ func RunSetup(cfg *config.Config, reason string) (*SetupResult, bool) {
 		setStatus("#808080", "Connecting…")
 		app.ForceDraw()
 
-		dsn, closer, err := connect.Open(context.Background(), profile)
+		target, closer, err := connect.Open(context.Background(), profile)
 		if err != nil {
 			setStatus("#FF5F5F", err.Error())
 			return
 		}
-		database, err := db.New(dsn)
+		database, err := db.New(target.DSN, target.Options()...)
 		if err != nil {
 			_ = closer()
 			setStatus("#FF5F5F", err.Error())
