@@ -136,6 +136,7 @@ func main() {
 			})
 
 			slog.Info("tuskd started", "version", version.String(), "profile", profileName, "rules", engine.RuleCount(), "notifiers", len(plan.Specs), "interval", intervalFlag.String())
+			logCapabilities(context.Background(), database, profile.Rules)
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
