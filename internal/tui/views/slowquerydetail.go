@@ -35,7 +35,11 @@ func NewSlowQueryDetailView(q db.SlowQuery, app *tview.Application, capturedAt t
 	layout.SetBackgroundColor(tcell.ColorDefault)
 
 	setupPaneNav(layout, []borderedPrimitive{query, info, blocks}, app, nil)
-	return &DetailView{Flex: layout, copy: func(record bool) (CopyPayload, error) { return SlowQueryPayload(q, record) }}
+	return &DetailView{
+		Flex:    layout,
+		copy:    func(record bool) (CopyPayload, error) { return SlowQueryPayload(q, record) },
+		explain: func() (ExplainTarget, error) { return SlowQueryExplainTarget(q) },
+	}
 }
 
 // slowQueryText is the query pane's content: the full normalized text, formatted
