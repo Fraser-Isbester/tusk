@@ -21,9 +21,13 @@ type Locks struct {
 	data       []db.Lock
 	filterText string
 	poller     *snapshot.Poller
+	notify     func(string) // shows a one-line message; called on the UI goroutine
 	mu         sync.Mutex
 	done       chan struct{}
 }
+
+// SetNotify sets where one-line messages (such as the read-only refusal) go.
+func (v *Locks) SetNotify(f func(string)) { v.notify = f }
 
 // NewLocksView creates a new Locks view.
 func NewLocksView(database *db.DB, poller *snapshot.Poller) *Locks {
@@ -36,6 +40,12 @@ func NewLocksView(database *db.DB, poller *snapshot.Poller) *Locks {
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
 	v.table.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if event.Rune() == 't' {
+			if v.db.ReadOnly() {
+				if v.notify != nil {
+					v.notify(ReadOnlyMessage)
+				}
+				return nil
+			}
 			v.terminateBlocker()
 			return nil
 		}

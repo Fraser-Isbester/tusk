@@ -32,6 +32,7 @@ type session struct {
 
 func main() {
 	var profileFlag, configFlag string
+	var readonlyFlag bool
 
 	rootCmd := &cobra.Command{
 		Use:     "tusk [connection-string]",
@@ -49,9 +50,9 @@ func main() {
 			// Try to bring up a connection from args/profile. If we can't
 			// (unresolved profile, unreachable DB), drop into the setup screen
 			// instead of exiting — get people into the TUI ASAP.
-			sess, reason := establish(cfg, profileFlag, args)
+			sess, reason := establish(cfg, profileFlag, args, readonlyFlag)
 			if sess == nil {
-				res, ok := tui.RunSetup(cfg, reason)
+				res, ok := tui.RunSetup(cfg, reason, readonlyFlag)
 				if !ok {
 					return nil // user quit setup
 				}
@@ -87,8 +88,11 @@ func main() {
 				if err != nil {
 					return fmt.Errorf("compiling rules: %w", err)
 				}
-				engine = rules.NewEngine(compiled, sess.db, rules.WithSafety(sess.safety))
+				engine = rules.NewEngine(compiled, sess.db, rules.EngineOptions(sess.safety, sess.readonly)...)
 				log.Print("tusk: ", sess.safety.Summary())
+				if sess.readonly {
+					log.Printf("tusk: profile %q is readonly: rule actions are dry-run annotations, cancel and terminate are refused", sess.profileName)
+				}
 			}
 
 			app := tui.NewApp(sess.db, cfg, sess.profileName, sess.color, sess.connUser, sess.readonly, engine)
@@ -101,6 +105,7 @@ func main() {
 
 	rootCmd.SetVersionTemplate("tusk {{.Version}}\n")
 	rootCmd.Flags().StringVar(&configFlag, "config", "", "config file path (default $TUSK_CONFIG, else ~/.config/tusk/config.yaml)")
+	rootCmd.Flags().BoolVar(&readonlyFlag, "readonly", false, "never cancel or terminate backends (rule actions become dry-run); implied by readonly: true in a profile")
 	rootCmd.Flags().StringVarP(&profileFlag, "profile", "P", "", "connection profile name from config file")
 	rootCmd.AddCommand(newDoctorCmd())
 
@@ -114,9 +119,9 @@ func main() {
 // establish attempts to open and validate a connection. It returns a live
 // session on success, or (nil, reason) when the caller should fall back to the
 // interactive setup screen — reason explains why (shown to the user).
-func establish(cfg *config.Config, profileFlag string, args []string) (*session, string) {
+func establish(cfg *config.Config, profileFlag string, args []string, readonly bool) (*session, string) {
 	if len(args) > 0 {
-		return connectProfile(config.Profile{URL: args[0]}, "cli")
+		return connectProfile(config.Profile{URL: args[0], Readonly: readonly}, "cli")
 	}
 
 	profile, err := cfg.ResolveProfile(profileFlag)
@@ -127,6 +132,7 @@ func establish(cfg *config.Config, profileFlag string, args []string) (*session,
 	if name == "" {
 		name = cfg.DefaultProfile
 	}
+	profile.Readonly = profile.Readonly || readonly
 	return connectProfile(profile, name)
 }
 
@@ -138,7 +144,7 @@ func connectProfile(profile config.Profile, name string) (*session, string) {
 	if err != nil {
 		return nil, err.Error()
 	}
-	database, err := db.New(target.DSN, target.Options()...)
+	database, err := db.New(target.DSN, append(target.Options(), profile.DBOptions()...)...)
 	if err != nil {
 		_ = closer()
 		return nil, err.Error()
