@@ -54,6 +54,17 @@ type Profile struct {
 	// whose webhook env var is unset in the TUI's environment does not stop
 	// tusk from starting.
 	Notifiers map[string]notify.Config `yaml:"notifiers,omitempty"`
+	// Blast-radius limits for automatic and manual actions. Pointers tell an
+	// absent value (default) from an explicit zero.
+	Protect             *rules.ProtectConfig `yaml:"protect,omitempty"`
+	MaxActionsPerTick   *int                 `yaml:"max_actions_per_tick,omitempty"`
+	MaxActionsPerMinute *int                 `yaml:"max_actions_per_minute,omitempty"`
+}
+
+// Safety resolves the profile's protect: block and action caps, applying
+// defaults for whatever is unset.
+func (p Profile) Safety() (rules.Safety, error) {
+	return rules.NewSafety(p.Protect, p.MaxActionsPerTick, p.MaxActionsPerMinute)
 }
 
 // ConnectConfig describes how tusk should reach a database that isn't directly
@@ -120,6 +131,9 @@ func Load() (*Config, error) {
 		if found {
 			if loadErr != nil {
 				return nil, loadErr
+			}
+			if err := validateProfiles(cfg); err != nil {
+				return nil, fmt.Errorf("config %s: %w", cfgPath, err)
 			}
 			return cfg, nil
 		}
@@ -253,6 +267,18 @@ func applyProfileDefaults(cfg *Config) {
 	}
 }
 
+// validateProfiles rejects safety settings that cannot work, so a bad protect:
+// block fails at load rather than at the first action. Like the rest of the
+// loader it does not reject unknown keys.
+func validateProfiles(cfg *Config) error {
+	for name, p := range cfg.Profiles {
+		if _, err := p.Safety(); err != nil {
+			return fmt.Errorf("profile %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
 func envOrDefault(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -323,6 +349,16 @@ func SaveProfile(name string, p Profile) error {
 		}
 		if n := mapValue(existing, "notifiers"); n != nil && len(p.Notifiers) == 0 {
 			setMapValue(profNode, "notifiers", n)
+		}
+	}
+	// The setup screen only knows connection details; never drop the rest.
+	if existing := mapValue(profiles, name); existing != nil && existing.Kind == yaml.MappingNode {
+		for _, key := range []string{"protect", "max_actions_per_tick", "max_actions_per_minute", "readonly", "color", "refresh_interval"} {
+			if mapValue(profNode, key) == nil {
+				if n := mapValue(existing, key); n != nil {
+					setMapValue(profNode, key, n)
+				}
+			}
 		}
 	}
 	setMapValue(profiles, name, profNode)

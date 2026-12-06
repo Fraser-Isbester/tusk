@@ -65,7 +65,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 	engineFor := func(cfg rules.RuleConfig) *rules.Engine {
 		built, err := rules.BuildRules([]rules.RuleConfig{cfg}, false)
 		Expect(err).NotTo(HaveOccurred())
-		return rules.NewEngine(built, database, 5*time.Minute, 100)
+		return rules.NewEngine(built, database, rules.WithRetention(5*time.Minute, 100), rules.WithSafety(rules.Safety{}))
 	}
 
 	// sleeping starts a long pg_sleep on a fresh session and waits until tusk sees it.
@@ -188,10 +188,6 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 		// The backend exits after the violation was recorded.
 		Expect(database.TerminateBackendByID(ctx, id)).To(Succeed())
 		Eventually(done).WithTimeout(5 * time.Second).Should(Receive())
-		// The client sees the FATAL before the backend finishes exiting; wait
-		// until it has left pg_stat_activity.
-		Eventually(func() ([]db.Query, error) { return database.GetActiveQueries(ctx) }).
-			WithTimeout(5 * time.Second).ShouldNot(ContainElement(HaveField("PID", pid)))
 
 		msg := engine.ManualAction(vid)
 		Expect(msg).To(ContainSubstring("action skipped"))
@@ -335,7 +331,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 		engineOn := func(d *db.DB, cfg rules.RuleConfig) *rules.Engine {
 			built, err := rules.BuildRules([]rules.RuleConfig{cfg}, false)
 			Expect(err).NotTo(HaveOccurred())
-			return rules.NewEngine(built, d, 5*time.Minute, 100)
+			return rules.NewEngine(built, d, rules.WithRetention(5*time.Minute, 100), rules.WithSafety(rules.Safety{}))
 		}
 
 		It("records an error, not a skip, when Postgres denies the signal", func() {

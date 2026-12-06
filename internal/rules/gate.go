@@ -23,13 +23,10 @@ type ActionGate interface {
 	Authorize(ctx context.Context, v Violation, intent ViolationEvent) error
 }
 
-// Option configures an Engine.
-type Option func(*Engine)
-
 // WithActionGate installs the gate consulted before every gated action. A nil
 // gate (the default) authorizes everything.
 func WithActionGate(g ActionGate) Option {
-	return func(e *Engine) { e.gate = g }
+	return func(e *Engine, _ *engineSettings) { e.gate = g }
 }
 
 // gated reports whether sending a must pass the gate. Everything except the

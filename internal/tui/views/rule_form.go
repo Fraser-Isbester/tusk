@@ -19,14 +19,14 @@ func celVars(resource string) []string {
 	switch resource {
 	case "query":
 		return []string{
-			"pid", "user", "app", "database", "client_addr", "state",
+			"pid", "user", "app", "database", "client_addr", "state", "backend_type",
 			"duration", "wait_event_type", "wait_event", "query",
 			"route", "controller", "action_name", "framework",
 			"blocked_by", "query_id",
 		}
 	case "transaction":
 		return []string{
-			"pid", "user", "app", "database", "state",
+			"pid", "user", "app", "database", "state", "backend_type",
 			"xact_duration", "query_duration", "query", "lock_count",
 		}
 	case "lock":
@@ -34,6 +34,7 @@ func celVars(resource string) []string {
 			"blocked_pid", "blocking_pid",
 			"blocked_user", "blocking_user",
 			"blocked_app", "blocking_app",
+			"blocked_backend_type", "blocking_backend_type",
 			"lock_type", "mode", "wait_duration",
 		}
 	}

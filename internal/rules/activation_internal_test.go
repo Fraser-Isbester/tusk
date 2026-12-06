@@ -45,7 +45,7 @@ var _ = Describe("CEL environment / activation contract", func() {
 
 	It("maps query struct fields onto the variables users write rules against", func() {
 		q := db.Query{
-			ResourceBase:  db.ResourceBase{PID: 7, User: "u", App: "a", Database: "d", ClientAddr: "10.0.0.1", State: "active"},
+			ResourceBase:  db.ResourceBase{PID: 7, User: "u", App: "a", Database: "d", ClientAddr: "10.0.0.1", State: "active", BackendType: "client backend"},
 			Duration:      3 * time.Second,
 			WaitEventType: "Lock",
 			WaitEvent:     "transactionid",
@@ -56,7 +56,7 @@ var _ = Describe("CEL environment / activation contract", func() {
 		}
 		Expect(queryActivation(q)).To(Equal(map[string]any{
 			"pid": int64(7), "user": "u", "app": "a", "database": "d", "client_addr": "10.0.0.1",
-			"state": "active", "duration": 3 * time.Second, "wait_event_type": "Lock",
+			"state": "active", "backend_type": "client backend", "duration": 3 * time.Second, "wait_event_type": "Lock",
 			"wait_event": "transactionid", "query": "SELECT 1", "route": "/r", "controller": "c",
 			"action_name": "act", "framework": "f", "blocked_by": int64(9), "query_id": int64(-42),
 		}))

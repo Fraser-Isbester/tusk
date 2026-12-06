@@ -108,11 +108,15 @@ func main() {
 			}()
 			tel := newTelemetry(time.Now, intervalFlag)
 			aw := wireAudit(tel, auditOut, reopenAudit, auditRequiredFlag)
-			var engineOpts []rules.Option
+			safety, err := profile.Safety()
+			if err != nil {
+				return fmt.Errorf("profile %q: %w", profileName, err)
+			}
+			engineOpts := []rules.Option{rules.WithSafety(safety)}
 			if aw.gate != nil {
 				engineOpts = append(engineOpts, rules.WithActionGate(aw.gate))
 			}
-			engine := rules.NewEngine(compiled, database, 5*time.Minute, 1000, engineOpts...)
+			engine := rules.NewEngine(compiled, database, engineOpts...)
 			tel.SetRules(engine.Rules())
 			tel.MarkConfigLoaded()
 
@@ -136,6 +140,7 @@ func main() {
 			})
 
 			slog.Info("tuskd started", "version", version.String(), "profile", profileName, "rules", engine.RuleCount(), "notifiers", len(plan.Specs), "interval", intervalFlag.String())
+			slog.Info("tuskd safety", "limits", safety.Summary())
 			logCapabilities(context.Background(), database, profile.Rules)
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

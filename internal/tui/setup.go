@@ -124,8 +124,12 @@ func RunSetup(cfg *config.Config, reason string) (*SetupResult, bool) {
 		if profileName == "" {
 			profileName = "default"
 		}
+		// Only the connection fields come from the form: protect, caps,
+		// readonly and rules of an existing profile stay as they are.
+		conn := profile
+		profile = withConnection(cfg.Profiles[profileName], conn)
 		if save {
-			if err := config.SaveProfile(profileName, profile); err != nil {
+			if err := config.SaveProfile(profileName, conn); err != nil {
 				setStatus("#FF5F5F", fmt.Sprintf("connected, but saving profile failed: %s", err.Error()))
 				// Keep the connection — persistence is best-effort.
 			} else {
@@ -212,4 +216,11 @@ func indexOf(ss []string, s string) int {
 		}
 	}
 	return 0
+}
+
+// withConnection returns base with its connection fields replaced by conn's.
+func withConnection(base, conn config.Profile) config.Profile {
+	base.Host, base.Port, base.User, base.Password = conn.Host, conn.Port, conn.User, conn.Password
+	base.Database, base.SSLMode, base.URL, base.Connect = conn.Database, conn.SSLMode, conn.URL, conn.Connect
+	return base
 }

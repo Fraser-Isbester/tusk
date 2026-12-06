@@ -66,7 +66,7 @@ var _ = Describe("ActionGate", func() {
 		if action != "log" {
 			r.Action = exec
 		}
-		engine = rules.NewEngine([]rules.Rule{r}, nil, 5*time.Minute, 100, rules.WithActionGate(gate))
+		engine = rules.NewEngine([]rules.Rule{r}, nil, rules.WithRetention(5*time.Minute, 100), rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}), rules.WithActionGate(gate))
 	}
 
 	BeforeEach(func() { gate = &switchGate{} })
@@ -205,7 +205,7 @@ var _ = Describe("ActionGate", func() {
 		r := compile(rules.RuleConfig{Name: "r", Resource: "query", When: "true", Action: "log"}, false)
 		exec = &countingExec{name: "terminate"}
 		r.Action = exec
-		engine = rules.NewEngine([]rules.Rule{r}, nil, time.Minute, 10)
+		engine = rules.NewEngine([]rules.Rule{r}, nil, rules.WithRetention(time.Minute, 10), rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}))
 		engine.Evaluate(ctx, snap)
 		Expect(exec.count()).To(Equal(1))
 	})

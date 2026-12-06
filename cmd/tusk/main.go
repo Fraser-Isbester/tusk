@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"time"
 
@@ -26,6 +27,7 @@ type session struct {
 	connUser    string
 	readonly    bool
 	ruleConfigs []rules.RuleConfig
+	safety      rules.Safety
 }
 
 func main() {
@@ -53,7 +55,12 @@ func main() {
 				if !ok {
 					return nil // user quit setup
 				}
+				safety, err := res.Profile.Safety()
+				if err != nil {
+					return fmt.Errorf("profile %q: %w", res.ProfileName, err)
+				}
 				sess = &session{
+					safety:      safety,
 					db:          res.DB,
 					closeTunnel: res.Closer,
 					profileName: res.ProfileName,
@@ -80,7 +87,8 @@ func main() {
 				if err != nil {
 					return fmt.Errorf("compiling rules: %w", err)
 				}
-				engine = rules.NewEngine(compiled, sess.db, 5*time.Minute, 1000)
+				engine = rules.NewEngine(compiled, sess.db, rules.WithSafety(sess.safety))
+				log.Print("tusk: ", sess.safety.Summary())
 			}
 
 			app := tui.NewApp(sess.db, cfg, sess.profileName, sess.color, sess.connUser, sess.readonly, engine)
@@ -143,7 +151,14 @@ func connectProfile(profile config.Profile, name string) (*session, string) {
 		return nil, fmt.Sprintf("could not connect to %q: %s", name, err)
 	}
 
+	safety, err := profile.Safety()
+	if err != nil {
+		database.Close()
+		_ = closer()
+		return nil, fmt.Sprintf("profile %q: %s", name, err)
+	}
 	return &session{
+		safety:      safety,
 		db:          database,
 		closeTunnel: closer,
 		profileName: name,

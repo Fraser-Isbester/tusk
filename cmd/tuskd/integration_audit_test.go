@@ -34,7 +34,10 @@ var _ = Describe("tuskd --audit-required against PostgreSQL", Label("integration
 		DeferCleanup(database.Close)
 
 		app := pgtest.UniqueName("tuskd_audit_victim")
-		victim, err := pgtest.Client(ctx, tmp.DSN, app)
+		// A plain role: the default blast-radius guards never signal superusers.
+		victimDSN, err := tmp.CreateRole(ctx, "tuskd_audit_role")
+		Expect(err).NotTo(HaveOccurred())
+		victim, err := pgtest.Client(ctx, victimDSN, app)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { _ = victim.Close(context.Background()) })
 		_, err = victim.Exec(ctx, "BEGIN; SELECT 1")
@@ -53,7 +56,7 @@ var _ = Describe("tuskd --audit-required against PostgreSQL", Label("integration
 		file.fail(errors.New("no space left on device"))
 		tel := newTelemetry(time.Now, 50*time.Millisecond)
 		aw := wireAudit(tel, file, nil, true, audit.WithProbeInterval(20*time.Millisecond))
-		engine := rules.NewEngine(compiled, database, 5*time.Minute, 1000, rules.WithActionGate(aw.gate))
+		engine := rules.NewEngine(compiled, database, rules.WithRetention(5*time.Minute, 1000), rules.WithActionGate(aw.gate))
 		engine.SetEventSink(multiSink{aw.sink, tel})
 		tel.SetRules(engine.Rules())
 

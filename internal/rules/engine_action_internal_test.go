@@ -58,7 +58,7 @@ var _ = Describe("Engine action outcomes", func() {
 		built, berr := BuildRules([]RuleConfig{{Name: "r", Resource: "query", When: "true", Action: "log"}}, false)
 		Expect(berr).NotTo(HaveOccurred())
 		built[0].Action = failingAction{err: err}
-		engine := NewEngine(built, nil, 5*time.Minute, 100)
+		engine := NewEngine(built, nil, WithRetention(5*time.Minute, 100))
 		engine.Evaluate(context.Background(), snap)
 		vs := engine.RecentViolations()
 		Expect(vs).To(HaveLen(1))
@@ -82,7 +82,7 @@ var _ = Describe("Engine action outcomes", func() {
 		built, err := BuildRules([]RuleConfig{{Name: "r", Resource: "query", When: "true", Action: "log"}}, false)
 		Expect(err).NotTo(HaveOccurred())
 		built[0].Action = countingAction{calls: &calls}
-		engine := NewEngine(built, nil, 5*time.Minute, 100)
+		engine := NewEngine(built, nil, WithRetention(5*time.Minute, 100))
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -114,7 +114,7 @@ var _ = Describe("Engine action context", func() {
 		Expect(err).NotTo(HaveOccurred())
 		action = newBlockingAction()
 		built[0].Action = action
-		engine = NewEngine(built, nil, 5*time.Minute, 100)
+		engine = NewEngine(built, nil, WithRetention(5*time.Minute, 100))
 	})
 
 	lastKind := func() EventKind {

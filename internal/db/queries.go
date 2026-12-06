@@ -42,6 +42,7 @@ SELECT
     COALESCE(a.datname, ''),
     COALESCE(a.client_addr::text, ''),
     COALESCE(a.state, ''),
+    COALESCE(a.backend_type, ''),
     a.backend_start,
     COALESCE(a.wait_event_type, ''),
     COALESCE(a.wait_event, ''),
@@ -123,6 +124,7 @@ const queryTransactions = `
 SELECT a.pid, COALESCE(a.usename, '(system)'), COALESCE(a.application_name, ''),
        COALESCE(a.datname, ''),
        COALESCE(a.state, ''),
+       COALESCE(a.backend_type, ''),
        a.backend_start,
        a.xact_start,
        COALESCE(EXTRACT(EPOCH FROM (now() - a.xact_start)), 0),
@@ -139,6 +141,7 @@ SELECT blocked.pid, blocking.pid,
        ba.backend_start, bka.backend_start,
        COALESCE(ba.usename, ''), COALESCE(bka.usename, ''),
        COALESCE(ba.application_name, ''), COALESCE(bka.application_name, ''),
+       COALESCE(ba.backend_type, ''), COALESCE(bka.backend_type, ''),
        blocked.locktype, blocked.mode,
        COALESCE(EXTRACT(EPOCH FROM (now() - ba.query_start)), 0),
        COALESCE(left(ba.query, 200), ''), COALESCE(left(bka.query, 200), '')
@@ -148,6 +151,8 @@ JOIN pg_stat_activity ba ON ba.pid = blocked.pid
 JOIN pg_stat_activity bka ON bka.pid = blocking.pid
 WHERE NOT blocked.granted
 `
+
+const queryRoleAttributes = `SELECT rolname, rolsuper, rolreplication FROM pg_roles`
 
 const queryIndexes = `
 SELECT schemaname, relname, indexrelname, idx_scan, idx_tup_read, idx_tup_fetch,
@@ -196,16 +201,33 @@ WHERE schemaname = $1 AND relname = $2
 const queryCancelBackend = `SELECT pg_cancel_backend($1)`
 const queryTerminateBackend = `SELECT pg_terminate_backend($1)`
 
-// The identity check and the signal are one statement, so a reused PID, or a
-// newer transaction or query on the same backend, is never signaled: no row
-// matches unless every scoped column is equal. A NULL column matches nothing.
-const signalByTargetWhere = ` FROM pg_stat_activity
-WHERE pid = $1 AND backend_start = $2
-  AND ($3::text <> 'transaction' OR xact_start = $4::timestamptz)
-  AND ($3::text <> 'query' OR query_start = $4::timestamptz)`
+// The identity check, the guard check and the signal are one statement, so a
+// reused PID, or a newer transaction or query on the same backend, is never
+// signaled: no row matches unless every scoped column is equal. A NULL column
+// matches nothing. The guards are evaluated against the same pg_stat_activity
+// row and pg_roles snapshot as the signal, and a hidden backend_type or
+// usesysid counts as a refusal. CASE evaluates the signal only when no guard
+// refused. refused is NULL when the signal was sent.
+const signalByTargetSQL = `SELECT g.refused, CASE WHEN g.refused IS NULL THEN %s(g.pid) END
+FROM (
+  SELECT a.pid,
+    CASE
+      WHEN $5::boolean AND a.backend_type IS DISTINCT FROM 'client backend' THEN 'backend_type'
+      WHEN ($6::boolean OR $7::boolean) AND r.oid IS NULL THEN 'role_unknown'
+      WHEN $6::boolean AND r.rolsuper THEN 'superuser'
+      WHEN $7::boolean AND r.rolreplication THEN 'replication'
+    END AS refused
+  FROM pg_stat_activity a
+  LEFT JOIN pg_roles r ON r.oid = a.usesysid
+  WHERE a.pid = $1 AND a.backend_start = $2
+    AND ($3::text <> 'transaction' OR a.xact_start = $4::timestamptz)
+    AND ($3::text <> 'query' OR a.query_start = $4::timestamptz)
+) g`
 
-const queryCancelByTarget = `SELECT pg_cancel_backend(pid)` + signalByTargetWhere
-const queryTerminateByTarget = `SELECT pg_terminate_backend(pid)` + signalByTargetWhere
+var (
+	queryCancelByTarget    = fmt.Sprintf(signalByTargetSQL, "pg_cancel_backend")
+	queryTerminateByTarget = fmt.Sprintf(signalByTargetSQL, "pg_terminate_backend")
+)
 
 var (
 	// ErrBackendGone means no backend currently matches the target: it exited,
@@ -216,7 +238,23 @@ var (
 	// not known, typically because the monitoring role cannot see another
 	// user's session details. Nothing is signaled.
 	ErrIdentityUnknown = errors.New("backend identity unknown")
+	// ErrGuarded means the target matched but the Guard on it refused the
+	// signal; nothing was sent. The error is a *GuardedError naming the reason.
+	ErrGuarded = errors.New("signal refused by guard")
 )
+
+// GuardedError says which condition of a Target's Guard refused the signal:
+// "backend_type", "superuser", "replication" or "role_unknown".
+type GuardedError struct {
+	PID    int
+	Reason string
+}
+
+func (e *GuardedError) Error() string {
+	return fmt.Sprintf("pid %d: refused (%s): %s", e.PID, e.Reason, ErrGuarded)
+}
+
+func (e *GuardedError) Is(target error) bool { return target == ErrGuarded }
 
 // ---------------------------------------------------------------------------
 // Query methods
@@ -284,6 +322,7 @@ func (d *DB) GetActiveQueries(ctx context.Context) ([]Query, error) {
 			&q.Database,
 			&q.ClientAddr,
 			&q.State,
+			&q.BackendType,
 			&backendStart,
 			&q.WaitEventType,
 			&q.WaitEvent,
@@ -484,6 +523,7 @@ func (d *DB) GetTransactions(ctx context.Context) ([]Transaction, error) {
 			&t.App,
 			&t.Database,
 			&t.State,
+			&t.BackendType,
 			&backendStart,
 			&xactStart,
 			&xactSec,
@@ -529,6 +569,8 @@ func (d *DB) GetLocks(ctx context.Context) ([]Lock, error) {
 			&l.BlockingUser,
 			&l.BlockedApp,
 			&l.BlockingApp,
+			&l.BlockedBackendType,
+			&l.BlockingBackendType,
 			&l.LockType,
 			&l.Mode,
 			&waitSec,
@@ -622,18 +664,55 @@ func (d *DB) signalByTarget(ctx context.Context, query, fn string, t Target) err
 	if t.Scope != ScopeBackend {
 		start = t.Start
 	}
-	var ok bool
-	err := d.pool.QueryRow(ctx, query, t.Backend.PID, t.Backend.BackendStart, string(t.Scope), start).Scan(&ok)
+	var (
+		refused *string
+		ok      *bool
+	)
+	err := d.pool.QueryRow(ctx, query, t.Backend.PID, t.Backend.BackendStart, string(t.Scope), start,
+		t.Guard.ClientBackendOnly, t.Guard.NotSuperuser, t.Guard.NotReplication).Scan(&refused, &ok)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("pid %d (started %s): %w", t.Backend.PID, t.Backend.BackendStart.Format(time.RFC3339Nano), ErrBackendGone)
 	}
 	if err != nil {
 		return fmt.Errorf("%s for pid %d: %w", fn, t.Backend.PID, err)
 	}
-	if !ok {
+	if refused != nil {
+		return &GuardedError{PID: t.Backend.PID, Reason: *refused}
+	}
+	if ok == nil || !*ok {
 		return fmt.Errorf("%s(%d) returned false", fn, t.Backend.PID)
 	}
 	return nil
+}
+
+// RoleAttr is the part of a pg_roles row that decides whether a session may be
+// signaled automatically.
+type RoleAttr struct {
+	Name        string
+	Superuser   bool
+	Replication bool
+}
+
+// RoleAttributes returns every role's superuser and replication attributes.
+func (d *DB) RoleAttributes(ctx context.Context) ([]RoleAttr, error) {
+	rows, err := d.pool.Query(ctx, queryRoleAttributes)
+	if err != nil {
+		return nil, fmt.Errorf("querying role attributes: %w", err)
+	}
+	defer rows.Close()
+
+	var roles []RoleAttr
+	for rows.Next() {
+		var r RoleAttr
+		if err := rows.Scan(&r.Name, &r.Superuser, &r.Replication); err != nil {
+			return nil, fmt.Errorf("scanning role attribute row: %w", err)
+		}
+		roles = append(roles, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating role attribute rows: %w", err)
+	}
+	return roles, nil
 }
 
 // GetTableDetail returns detailed information about a single table including

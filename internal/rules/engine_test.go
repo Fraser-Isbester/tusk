@@ -25,7 +25,7 @@ var _ = Describe("Engine", func() {
 
 	BeforeEach(func() {
 		// Engine with nil db is fine — all rules are dry-run so no DB calls happen
-		engine = rules.NewEngine(nil, nil, 5*time.Minute, 100)
+		engine = rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 100))
 	})
 
 	Describe("Evaluate", func() {

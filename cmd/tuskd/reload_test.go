@@ -65,7 +65,7 @@ var _ = Describe("reloader", func() {
 		Expect(err).NotTo(HaveOccurred())
 		built, err := rules.BuildRules(p.Rules, p.Readonly)
 		Expect(err).NotTo(HaveOccurred())
-		engine = rules.NewEngine(built, nil, 5*time.Minute, 100)
+		engine = rules.NewEngine(built, nil, rules.WithRetention(5*time.Minute, 100))
 		return &reloader{load: config.Load, profile: resolvedProfileName(cfg, profile), engine: engine, reopenAudit: reopen, conn: connectionOf(p)}
 	}
 

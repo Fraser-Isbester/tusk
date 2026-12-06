@@ -467,6 +467,7 @@ func renderQueryInfo(tv *tview.TextView, q db.Query, statusMsg string) {
 	left = append(left, kv{"PID", fmt.Sprintf("%d", q.PID)})
 	left = append(left, kv{"User", q.User})
 	left = append(left, kv{"Application", q.App})
+	left = append(left, kv{"Backend Type", q.BackendType})
 	if q.Database != "" {
 		left = append(left, kv{"Database", q.Database})
 	}
@@ -673,6 +674,7 @@ func renderTxnInfo(tv *tview.TextView, t db.Transaction, statusMsg string) {
 	left = append(left, kv{"PID", fmt.Sprintf("%d", t.PID)})
 	left = append(left, kv{"User", t.User})
 	left = append(left, kv{"Application", t.App})
+	left = append(left, kv{"Backend Type", t.BackendType})
 	if t.Database != "" {
 		left = append(left, kv{"Database", t.Database})
 	}
@@ -935,12 +937,14 @@ func NewLockDetailView(l db.Lock, dbConn *db.DB, poller *snapshot.Poller, app *t
 	var bl strings.Builder
 	bl.WriteString(kvLine("User", l.BlockedUser))
 	bl.WriteString(kvLine("App", l.BlockedApp))
+	bl.WriteString(kvLine("Backend Type", l.BlockedBackendType))
 	bl.WriteString("\n" + highlightSQL(formatSQL(l.BlockedQuery)) + "\n")
 	blocked.SetText(bl.String())
 
 	var bk strings.Builder
 	bk.WriteString(kvLine("User", l.BlockingUser))
 	bk.WriteString(kvLine("App", l.BlockingApp))
+	bk.WriteString(kvLine("Backend Type", l.BlockingBackendType))
 	bk.WriteString("\n" + highlightSQL(formatSQL(l.BlockingQuery)) + "\n")
 	blocker.SetText(bk.String())
 

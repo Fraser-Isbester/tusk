@@ -171,7 +171,7 @@ var _ = Describe("telemetry", func() {
 		})
 
 		It("is driven end to end by the engine for a dry-run rule", func() {
-			engine := rules.NewEngine(nil, nil, time.Minute, 100)
+			engine := rules.NewEngine(nil, nil, rules.WithRetention(time.Minute, 100))
 			engine.UpdateRules([]rules.Rule{mustRule("idle", "transaction", "xact_duration > duration('1s')", "terminate")})
 			engine.SetEventSink(multiSink{tel})
 			tel.SetRules(engine.Rules())
@@ -220,7 +220,7 @@ var _ = Describe("telemetry", func() {
 
 	Describe("evaluate", func() {
 		It("reports per-resource errors and row counts", func() {
-			engine := rules.NewEngine(nil, nil, time.Minute, 10)
+			engine := rules.NewEngine(nil, nil, rules.WithRetention(time.Minute, 10))
 			src := &fakeSource{
 				queries: []db.Query{{}, {}},
 				txnErr:  errors.New("x"),
@@ -291,7 +291,7 @@ var _ = Describe("telemetry", func() {
 			Expect(err).NotTo(HaveOccurred())
 			built, err := rules.BuildRules(p.Rules, false)
 			Expect(err).NotTo(HaveOccurred())
-			engine = rules.NewEngine(built, nil, time.Minute, 100)
+			engine = rules.NewEngine(built, nil, rules.WithRetention(time.Minute, 100))
 			engine.SetEventSink(tel)
 			tel.SetRules(engine.Rules())
 			tel.MarkConfigLoaded()

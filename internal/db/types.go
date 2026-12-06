@@ -41,6 +41,17 @@ type Target struct {
 	Backend BackendID
 	Scope   Scope
 	Start   time.Time // xact_start or query_start; zero for ScopeBackend
+	// Guard is checked in the same statement as the signal; see Guard.
+	Guard Guard
+}
+
+// Guard lists conditions the signal statement itself enforces against the live
+// session, so a role or session that changed since the caller last looked is
+// still not signaled. It is not part of a target's identity (see Key).
+type Guard struct {
+	ClientBackendOnly bool // backend_type must be 'client backend'
+	NotSuperuser      bool // the session's role must not be rolsuper
+	NotReplication    bool // the session's role must not be rolreplication
 }
 
 // BackendTarget targets the session itself.
@@ -92,6 +103,7 @@ type ResourceBase struct {
 	Database     string
 	ClientAddr   string
 	State        string
+	BackendType  string    // pg_stat_activity.backend_type, e.g. "client backend"
 	BackendStart time.Time // when this backend process started — unique with PID
 }
 
@@ -199,11 +211,14 @@ type Lock struct {
 	BlockingUser  string
 	BlockedApp    string
 	BlockingApp   string
-	LockType      string
-	Mode          string
-	WaitDuration  time.Duration
-	BlockedQuery  string
-	BlockingQuery string
+	// pg_stat_activity.backend_type of each side.
+	BlockedBackendType  string
+	BlockingBackendType string
+	LockType            string
+	Mode                string
+	WaitDuration        time.Duration
+	BlockedQuery        string
+	BlockingQuery       string
 }
 
 // ColumnInfo describes a single column in a table.

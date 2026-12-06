@@ -85,7 +85,7 @@ var _ = Describe("reloader and notifiers", func() {
 		Expect(err).NotTo(HaveOccurred())
 		built, err := rules.BuildRules(p.Rules, false)
 		Expect(err).NotTo(HaveOccurred())
-		engine = rules.NewEngine(built, nil, time.Minute, 100)
+		engine = rules.NewEngine(built, nil, rules.WithRetention(time.Minute, 100))
 		applied = &planRecorder{}
 		rl = &reloader{
 			load: config.Load, profile: "p", engine: engine, conn: connectionOf(p), notifier: applied,
