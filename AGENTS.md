@@ -11,6 +11,7 @@ cmd/tusk/main.go          Entry point, CLI flags, profile resolution, engine set
 internal/config/           YAML config with profiles, connection strings, rule definitions
 internal/db/               PostgreSQL connectivity (pgx pool), query methods, data types
 internal/snapshot/         Shared poller: one pg_stat_activity fetch per tick, fanned out to views and rules
+internal/blocking/         Pure builder: lock pairs -> blocking forest (roots, aggregates, cycles); no UI
 internal/rules/            CEL rules engine, violation store, action executors
 internal/notify/           Webhook/Slack notifications for tuskd (queues, retries, dedupe)
 internal/tui/              TUI application (tview), views, detail panes, navigation
@@ -31,6 +32,7 @@ scripts/                   Load testing and seed data
 - `snapshot.Poller` — the single owner of activity polling: `Subscribe()` (latest-wins, buffered 1), `Latest()`, `Refresh()`, `SetPaused()`, `SetInterval()`; `Run` closes subscriber channels on exit; each resource fetch has its own timeout (`WithFetchTimeout`, default 5s)
 - `snapshot.Feed` / `snapshot.Hub` — the `Subscribe/Latest/Refresh` interface views consume, and the latest-wins fan-out the Poller and Display share
 - `refresh.Refresher` — owns pause state, the base interval and one-shot refresh; `refresh.Display` is a `Feed` that relays the Poller but freezes while paused; `refresh/refreshtest` gives specs hand-fired timers (no sleeps)
+- `blocking.Node` / `blocking.BuildForest(locks, queries, txns)` — blocking forest: roots are unblocked blockers; `Blocked`/`LongestWait` follow the whole graph; `Duplicate` (multi-blocker repeat or cycle closer) nodes have no children; `Key()` is the session identity `(PID, BackendStart)`
 - `rules.Violation` — rule violation, identified by `Target` (`db.Target`: backend plus xact_start for transaction rules, query_start for query rules; the blocked backend for lock rules), with timestamped event log (detected → action → cooldown → closed)
 - `rules.Engine` — evaluates CEL rules against snapshots every 2s, manages violation store
 
@@ -53,6 +55,10 @@ scripts/                   Load testing and seed data
 - Query identity: `(PID, BackendStart)` for sessions, `(PID, XactStart)` for transactions
 - Rule actions and the detail views' cancel/terminate keys take a `db.Target` (backend identity, plus the transaction or query it was about) and signal through `CancelQueryByID` / `TerminateBackendByID`, which verify it in the same SQL statement and return `db.ErrBackendGone` (recorded as an `action skipped` event) or `db.ErrIdentityUnknown` (start times hidden from the role) instead of signaling. Only the list views (queries, transactions, locks) still call the bare-PID `CancelQuery` / `TerminateBackend`
 - SQL formatting is display-only via `formatSQL()` before `highlightSQL()`
+
+## Blocking view
+
+`:blocking` (aliases `tree`, `blockers`) is its own registered view (`views.Blocking`), not a mode of Locks, because its rows, selection identity and drill-down differ and Locks keeps its terminate key. Locks are authoritative for edges (every blocker `pg_blocking_pids` reports); queries and transactions only enrich identity. Selection is restored by session identity (exact occurrence first, then the session, then the row position). The view has no cancel/terminate keys by design; Enter opens lock detail (waiter) or transaction/query detail (root) through `SetOnSelect`. `queryLocks` uses a LEFT JOIN on the blocker so PID 0 (prepared transaction) is kept.
 
 ## Rules engine
 

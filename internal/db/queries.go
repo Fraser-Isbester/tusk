@@ -160,6 +160,14 @@ WHERE a.xact_start IS NOT NULL AND a.pid <> pg_backend_pid()
 ORDER BY a.xact_start ASC
 `
 
+// queryLocks lists every (waiter, blocker) pair, one row per blocker that
+// pg_blocking_pids reports for each ungranted lock. A blocker that is a
+// prepared transaction is reported as PID 0 and has no pg_stat_activity row, so
+// that join is a LEFT JOIN: an inner join silently dropped every waiter stuck
+// behind a prepared transaction. The wait is measured from pg_locks.waitstart
+// (Postgres 14+; null for an instant after the wait begins), falling back to
+// the statement start, so a session that ran a long statement before blocking
+// is not credited with the whole of it.
 const queryLocks = `
 SELECT blocked.pid, blocking.pid,
        ba.backend_start, bka.backend_start, bka.xact_start,
@@ -167,12 +175,15 @@ SELECT blocked.pid, blocking.pid,
        COALESCE(ba.application_name, ''), COALESCE(bka.application_name, ''),
        COALESCE(ba.backend_type, ''), COALESCE(bka.backend_type, ''),
        blocked.locktype, blocked.mode,
-       COALESCE(EXTRACT(EPOCH FROM (now() - ba.query_start)), 0),
-       COALESCE(left(ba.query, 200), ''), COALESCE(left(bka.query, 200), '')
+       COALESCE(EXTRACT(EPOCH FROM (now() - COALESCE(blocked.waitstart, ba.query_start))), 0),
+       COALESCE(left(ba.query, 200), ''), COALESCE(left(bka.query, 200), ''),
+       COALESCE(c.oid::regclass::text, '')
 FROM pg_locks blocked
 CROSS JOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS blocking(pid)
 JOIN pg_stat_activity ba ON ba.pid = blocked.pid
-JOIN pg_stat_activity bka ON bka.pid = blocking.pid
+LEFT JOIN pg_stat_activity bka ON bka.pid = blocking.pid
+LEFT JOIN pg_class c ON c.oid = blocked.relation
+     AND blocked.database = (SELECT oid FROM pg_database WHERE datname = current_database())
 WHERE NOT blocked.granted
 `
 
@@ -591,6 +602,7 @@ func (d *DB) GetLocks(ctx context.Context) ([]Lock, error) {
 			&waitSec,
 			&l.BlockedQuery,
 			&l.BlockingQuery,
+			&l.Relation,
 		); err != nil {
 			return nil, fmt.Errorf("scanning lock row: %w", err)
 		}
