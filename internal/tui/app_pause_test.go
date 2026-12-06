@@ -112,6 +112,9 @@ var _ = Describe("pause and refresh keys", func() {
 		It("is inert in the rule form", func() {
 			cfg := &config.Config{Profiles: map[string]config.Profile{"dev": {}}}
 			a = NewApp(testSession("dev", ""), cfg)
+			// No event loop runs here, so the form's debounced preview would
+			// wait on it forever and leak into later specs.
+			a.ui.close()
 			DeferCleanup(func() {
 				for _, v := range a.viewMap {
 					v.Stop()
