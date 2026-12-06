@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/fraser-isbester/tusk/internal/notify"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -36,6 +37,11 @@ type Profile struct {
 	RefreshInterval time.Duration      `yaml:"refresh_interval,omitempty"`
 	Connect         *ConnectConfig     `yaml:"connect,omitempty"`
 	Rules           []rules.RuleConfig `yaml:"rules,omitempty"`
+	// Notifiers are delivered by tuskd only; the TUI loads and preserves them.
+	// They are validated where they are used (notify.NewPlan), so a notifier
+	// whose webhook env var is unset in the TUI's environment does not stop
+	// tusk from starting.
+	Notifiers map[string]notify.Config `yaml:"notifiers,omitempty"`
 }
 
 // ConnectConfig describes how tusk should reach a database that isn't directly
@@ -283,9 +289,9 @@ func SaveProfileRules(profileName string, ruleConfigs []rules.RuleConfig) error 
 
 // SaveProfile writes p to profiles.<name> in the resolved config file (see SetPath),
 // preserving comments and every other profile (same node-edit approach as
-// SaveProfileRules). An existing profile's rules: node is carried over when p
-// has no rules, so saving connection details from the setup screen never drops
-// rules a user added via the editor. The write is atomic.
+// SaveProfileRules). An existing profile's rules: and notifiers: nodes are
+// carried over when p has none, so saving connection details from the setup
+// screen never drops rules added via the editor or configured notifiers. The write is atomic.
 func SaveProfile(name string, p Profile) error {
 	path, err := configPath()
 	if err != nil {
@@ -301,10 +307,13 @@ func SaveProfile(name string, p Profile) error {
 	if err != nil {
 		return fmt.Errorf("encoding profile: %w", err)
 	}
-	// Preserve existing rules if we're only updating connection details.
-	if existing := mapValue(profiles, name); existing != nil && existing.Kind == yaml.MappingNode && len(p.Rules) == 0 {
-		if r := mapValue(existing, "rules"); r != nil {
+	// Preserve existing rules and notifiers if we're only updating connection details.
+	if existing := mapValue(profiles, name); existing != nil && existing.Kind == yaml.MappingNode {
+		if r := mapValue(existing, "rules"); r != nil && len(p.Rules) == 0 {
 			setMapValue(profNode, "rules", r)
+		}
+		if n := mapValue(existing, "notifiers"); n != nil && len(p.Notifiers) == 0 {
+			setMapValue(profNode, "notifiers", n)
 		}
 	}
 	setMapValue(profiles, name, profNode)
