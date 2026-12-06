@@ -10,7 +10,9 @@ Tusk is a k9s-style terminal UI for PostgreSQL monitoring, written in Go. It con
 cmd/tusk/main.go          Entry point, CLI flags, profile resolution, engine setup
 internal/config/           YAML config with profiles, connection strings, rule definitions
 internal/db/               PostgreSQL connectivity (pgx pool), query methods, data types
+internal/snapshot/         Shared poller: one pg_stat_activity fetch per tick, fanned out to views and rules
 internal/rules/            CEL rules engine, violation store, action executors
+internal/notify/           Webhook/Slack notifications for tuskd (queues, retries, dedupe)
 internal/tui/              TUI application (tview), views, detail panes, navigation
 internal/tui/theme/        Color palette and styles
 internal/tui/views/        Individual view implementations (queries, transactions, etc.)
@@ -20,9 +22,12 @@ scripts/                   Load testing and seed data
 ## Key types
 
 - `db.ResourceBase` — shared fields for all pg_stat_activity resources (PID, User, App, Database, State, BackendStart)
+- `db.BackendID` — `(PID, BackendStart)` identity of one backend process; `Key()` gives the comparable form for map keys. Postgres reuses PIDs, so never key or act on bare PID
 - `db.Query` — active query with duration, wait events, SQLcommenter tags, BlockedBy, QueryID, QueryStart
 - `db.Transaction` — active transaction with XactStart, XactDuration, QueryDuration, LockCount
-- `rules.Violation` — rule violation with timestamped event log (detected → action → cooldown → closed)
+- `snapshot.Snapshot` — one tick's queries, transactions and locks plus per-resource errors (a failed resource has a nil slice and a non-nil error; never treat it as empty). `rules.Snapshot` is an alias
+- `snapshot.Poller` — the single owner of activity polling: `Subscribe()` (latest-wins, buffered 1), `Latest()`, `Refresh()`, `SetPaused()`, `SetInterval()`; `Run` closes subscriber channels on exit; each resource fetch has its own timeout (`WithFetchTimeout`, default 5s)
+- `rules.Violation` — rule violation, identified by `Target` (`db.Target`: backend plus xact_start for transaction rules, query_start for query rules; the blocked backend for lock rules), with timestamped event log (detected → action → cooldown → closed)
 - `rules.Engine` — evaluates CEL rules against snapshots every 2s, manages violation store
 
 ## Conventions
@@ -33,7 +38,11 @@ scripts/                   Load testing and seed data
 - Tab/Shift-Tab cycles focus between panes in detail views
 - All table views save/restore selection across refresh cycles
 - `Stop()` methods guard against double-close with `v.done = nil` after close
+- Views and detail views never fetch queries/transactions/locks themselves: subscribe to the `snapshot.Poller` in `Start()` (unsubscribe in `Stop()`), or read `Latest()`. Snapshot slices are shared, so copy before sorting or mutating. Call `poller.Refresh()` after a cancel/terminate
+- Detail views return a `*views.DetailView`; `App.showDetail` records its `Stop`, which runs on Esc, page replacement, and when jumping to another top-level view
+- Query history recording (`App`) and rules evaluation (`App`, `tuskd`) happen once per snapshot, not in views
 - Query identity: `(PID, BackendStart)` for sessions, `(PID, XactStart)` for transactions
+- Rule actions and the detail views' cancel/terminate keys take a `db.Target` (backend identity, plus the transaction or query it was about) and signal through `CancelQueryByID` / `TerminateBackendByID`, which verify it in the same SQL statement and return `db.ErrBackendGone` (recorded as an `action skipped` event) or `db.ErrIdentityUnknown` (start times hidden from the role) instead of signaling. Only the list views (queries, transactions, locks) still call the bare-PID `CancelQuery` / `TerminateBackend`
 - SQL formatting is display-only via `formatSQL()` before `highlightSQL()`
 
 ## Rules engine

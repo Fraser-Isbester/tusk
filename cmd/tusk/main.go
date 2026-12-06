@@ -13,6 +13,7 @@ import (
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/tui"
+	"github.com/fraser-isbester/tusk/internal/version"
 )
 
 // session is a validated, live connection plus everything the TUI needs to
@@ -28,14 +29,16 @@ type session struct {
 }
 
 func main() {
-	var profileFlag string
+	var profileFlag, configFlag string
 
 	rootCmd := &cobra.Command{
-		Use:   "tusk [connection-string]",
-		Short: "Tusk — a terminal UI for PostgreSQL administration",
-		Long:  "A k9s-style terminal UI for real-time PostgreSQL management.",
-		Args:  cobra.MaximumNArgs(1),
+		Use:     "tusk [connection-string]",
+		Version: version.String(),
+		Short:   "Tusk — a terminal UI for PostgreSQL administration",
+		Long:    "A k9s-style terminal UI for real-time PostgreSQL management.",
+		Args:    cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			config.SetPath(configFlag)
 			cfg, err := config.Load()
 			if err != nil {
 				return fmt.Errorf("loading config: %w", err)
@@ -88,6 +91,8 @@ func main() {
 		},
 	}
 
+	rootCmd.SetVersionTemplate("tusk {{.Version}}\n")
+	rootCmd.Flags().StringVar(&configFlag, "config", "", "config file path (default $TUSK_CONFIG, else ~/.config/tusk/config.yaml)")
 	rootCmd.Flags().StringVarP(&profileFlag, "profile", "P", "", "connection profile name from config file")
 	rootCmd.AddCommand(newDoctorCmd())
 

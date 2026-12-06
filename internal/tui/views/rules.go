@@ -70,15 +70,17 @@ func (v *Rules) SetFilter(_ string) {}
 
 // Start begins the periodic refresh loop.
 func (v *Rules) Start(app *tview.Application) {
-	v.done = make(chan struct{})
-	v.ticker = time.NewTicker(2 * time.Second)
+	v.Stop() // a second Start must not orphan the first loop
+	done := make(chan struct{})
+	ticker := time.NewTicker(2 * time.Second)
+	v.done, v.ticker = done, ticker
 	go func() {
 		app.QueueUpdateDraw(func() { v.render() })
 		for {
 			select {
-			case <-v.ticker.C:
+			case <-ticker.C:
 				app.QueueUpdateDraw(func() { v.render() })
-			case <-v.done:
+			case <-done:
 				return
 			}
 		}
