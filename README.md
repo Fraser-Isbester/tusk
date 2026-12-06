@@ -40,6 +40,9 @@ tusk 'postgres://user:pass@localhost:5432/mydb'
 
 # Using a profile
 tusk -P production
+
+# Print the version
+tusk --version
 ```
 
 **First run:** if no connection can be established — no config yet, an unknown
