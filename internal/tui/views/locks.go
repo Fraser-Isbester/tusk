@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/snapshot"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
@@ -20,16 +20,17 @@ type Locks struct {
 	db         *db.DB
 	data       []db.Lock
 	filterText string
+	poller     *snapshot.Poller
 	mu         sync.Mutex
-	ticker     *time.Ticker
 	done       chan struct{}
 }
 
 // NewLocksView creates a new Locks view.
-func NewLocksView(database *db.DB) *Locks {
+func NewLocksView(database *db.DB, poller *snapshot.Poller) *Locks {
 	v := &Locks{
-		table: tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
-		db:    database,
+		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
+		db:     database,
+		poller: poller,
 	}
 	v.table.SetBackgroundColor(tcell.ColorDefault)
 	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
@@ -49,30 +50,31 @@ func (v *Locks) Table() *tview.Table { return v.table }
 // ItemCount returns the number of lock entries.
 func (v *Locks) ItemCount() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v.data) }
 
-// Start begins the periodic refresh loop.
+// Start subscribes to the shared snapshot stream.
 func (v *Locks) Start(app *tview.Application) {
-	v.done = make(chan struct{})
-	v.ticker = time.NewTicker(2 * time.Second)
+	v.Stop() // a second Start must not orphan the first subscription
+	snaps, unsubscribe := v.poller.Subscribe()
+	done := make(chan struct{})
+	v.done = done
 	go func() {
-		v.refresh()
-		app.QueueUpdateDraw(func() { v.render() })
+		defer unsubscribe()
 		for {
 			select {
-			case <-v.ticker.C:
-				v.refresh()
+			case snap, ok := <-snaps:
+				if !ok {
+					return
+				}
+				v.update(snap)
 				app.QueueUpdateDraw(func() { v.render() })
-			case <-v.done:
+			case <-done:
 				return
 			}
 		}
 	}()
 }
 
-// Stop stops the periodic refresh loop.
+// Stop unsubscribes from the snapshot stream.
 func (v *Locks) Stop() {
-	if v.ticker != nil {
-		v.ticker.Stop()
-	}
 	if v.done != nil {
 		close(v.done)
 		v.done = nil
@@ -99,14 +101,13 @@ func (v *Locks) SetFilter(text string) {
 	v.render()
 }
 
-func (v *Locks) refresh() {
-	ctx := context.Background()
-	data, err := v.db.GetLocks(ctx)
-	if err != nil {
+// update stores the snapshot's locks. A failed fetch keeps the previous data.
+func (v *Locks) update(snap snapshot.Snapshot) {
+	if snap.LocksErr != nil {
 		return
 	}
 	v.mu.Lock()
-	v.data = data
+	v.data = snap.Locks
 	v.mu.Unlock()
 }
 
@@ -187,5 +188,6 @@ func (v *Locks) terminateBlocker() {
 	go func() {
 		ctx := context.Background()
 		_ = v.db.TerminateBackend(ctx, pid)
+		v.poller.Refresh()
 	}()
 }

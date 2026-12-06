@@ -15,6 +15,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
+	"github.com/fraser-isbester/tusk/internal/snapshot"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
@@ -252,6 +253,21 @@ func renderTwoColumns(b *strings.Builder, left, right []kv) {
 	}
 }
 
+// DetailView is a detail page: a split-pane layout plus a way to stop its
+// background refresh. Stop is safe to call repeatedly and on views that never
+// started a refresh.
+type DetailView struct {
+	*tview.Flex
+	stop func()
+}
+
+// Stop ends the page's background refresh, if any.
+func (d *DetailView) Stop() {
+	if d.stop != nil {
+		d.stop()
+	}
+}
+
 // Navigator is a callback for pushing detail pages onto the app's view stack.
 type Navigator func(name string, detail tview.Primitive)
 
@@ -303,7 +319,7 @@ func setupPaneNav(layout *tview.Flex, panes []borderedPrimitive, app *tview.Appl
 // ---------------------------------------------------------------------------
 
 // NewQueryDetailView creates a split-pane detail view for a query.
-func NewQueryDetailView(q db.Query, dbConn *db.DB, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *tview.Flex {
+func NewQueryDetailView(q db.Query, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	query := newTextPane("Query")
 	activityTable := newTablePane("Activity")
@@ -324,18 +340,18 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, history *db.QueryHistory, app
 	renderAll := func(q db.Query) {
 		renderQueryInfo(info, q, statusMsg)
 		query.SetText(highlightSQL(formatSQL(q.QueryText)))
-		actItems = renderActivityTable(activityTable, q.PID, dbConn, engine)
+		actItems = renderActivityTable(activityTable, q.PID, poller, engine)
 	}
 
 	activityTable.SetSelectedFunc(func(row, col int) {
-		handleActivitySelect(row, actItems, q.PID, activityTable, dbConn, app, engine, nav)
+		handleActivitySelect(row, actItems, q.PID, activityTable, dbConn, poller, app, engine, nav)
 	})
 
 	renderAll(q)
 
 	if q.State == "completed" {
 		setupPaneNav(layout, []borderedPrimitive{info, query, activityTable}, app, nil)
-		return layout
+		return &DetailView{Flex: layout}
 	}
 
 	pid := q.PID
@@ -344,18 +360,20 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, history *db.QueryHistory, app
 	var closeOnce sync.Once
 	stopRefresh := func() { closeOnce.Do(func() { close(done) }) }
 
+	snaps, unsubscribe := poller.Subscribe()
 	go func() {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
+		defer unsubscribe()
 		for {
 			select {
-			case <-ticker.C:
-				queries, err := dbConn.GetActiveQueries(context.Background())
-				if err != nil {
+			case snap, ok := <-snaps:
+				if !ok {
+					return
+				}
+				if snap.QueriesErr != nil {
 					continue
 				}
 				found := false
-				for _, updated := range queries {
+				for _, updated := range snap.Queries {
 					if updated.PID == pid && updated.BackendStart.Equal(backendStart) {
 						app.QueueUpdateDraw(func() { renderAll(updated) })
 						found = true
@@ -388,6 +406,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, history *db.QueryHistory, app
 					}
 					renderAll(q)
 				})
+				poller.Refresh()
 			}()
 			return nil
 		case 't':
@@ -401,6 +420,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, history *db.QueryHistory, app
 					}
 					renderAll(q)
 				})
+				poller.Refresh()
 			}()
 			return nil
 		case 'q':
@@ -412,7 +432,7 @@ func NewQueryDetailView(q db.Query, dbConn *db.DB, history *db.QueryHistory, app
 		return evt
 	})
 
-	return layout
+	return &DetailView{Flex: layout, stop: stopRefresh}
 }
 
 func renderQueryInfo(tv *tview.TextView, q db.Query, statusMsg string) {
@@ -505,7 +525,7 @@ func newTablePane(title string) *tview.Table {
 
 // NewTransactionDetailView creates a split-pane detail view for a transaction.
 // The main pane shows all queries executed in this transaction (from history).
-func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *tview.Flex {
+func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, poller *snapshot.Poller, history *db.QueryHistory, app *tview.Application, engine *rules.Engine, nav Navigator) *DetailView {
 	info := newTextPane("Info")
 	queriesTable := newTablePane("Queries")
 	activityTable := newTablePane("Activity")
@@ -526,13 +546,13 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, history *db.Query
 	renderAll := func(t db.Transaction) {
 		renderTxnInfo(info, t)
 		histEntries = renderTxnQueriesTable(queriesTable, t, history)
-		actItems = renderActivityTable(activityTable, t.PID, dbConn, engine)
+		actItems = renderActivityTable(activityTable, t.PID, poller, engine)
 	}
 
 	renderAll(t)
 
 	activityTable.SetSelectedFunc(func(row, col int) {
-		handleActivitySelect(row, actItems, t.PID, activityTable, dbConn, app, engine, nav)
+		handleActivitySelect(row, actItems, t.PID, activityTable, dbConn, poller, app, engine, nav)
 	})
 
 	// Enter on a query row → push a query detail page
@@ -548,7 +568,7 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, history *db.Query
 			},
 			QueryText: e.Query,
 		}
-		detail := NewQueryDetailView(q, dbConn, nil, app, engine, nav)
+		detail := NewQueryDetailView(q, dbConn, poller, nil, app, engine, nav)
 		nav("query-detail", detail)
 	})
 
@@ -558,18 +578,20 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, history *db.Query
 	var closeOnce sync.Once
 	stopRefresh := func() { closeOnce.Do(func() { close(done) }) }
 
+	snaps, unsubscribe := poller.Subscribe()
 	go func() {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
+		defer unsubscribe()
 		for {
 			select {
-			case <-ticker.C:
-				txns, err := dbConn.GetTransactions(context.Background())
-				if err != nil {
+			case snap, ok := <-snaps:
+				if !ok {
+					return
+				}
+				if snap.TransactionsErr != nil {
 					continue
 				}
 				found := false
-				for _, updated := range txns {
+				for _, updated := range snap.Transactions {
 					if updated.PID == pid && updated.XactStart.Equal(xactStart) {
 						app.QueueUpdateDraw(func() { renderAll(updated) })
 						found = true
@@ -595,6 +617,7 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, history *db.Query
 		case 't':
 			go func() {
 				_ = dbConn.TerminateBackend(context.Background(), pid)
+				poller.Refresh()
 			}()
 			return nil
 		case 'q':
@@ -606,7 +629,7 @@ func NewTransactionDetailView(t db.Transaction, dbConn *db.DB, history *db.Query
 		return evt
 	})
 
-	return layout
+	return &DetailView{Flex: layout, stop: stopRefresh}
 }
 
 func renderTxnInfo(tv *tview.TextView, t db.Transaction) {
@@ -700,18 +723,18 @@ type activityItem struct {
 
 // renderActivityTable populates the activity table and returns a row→item map.
 // The map key is the table row number, the value is the item data.
-func renderActivityTable(table *tview.Table, pid int, dbConn *db.DB, engine *rules.Engine) map[int]activityItem {
+func renderActivityTable(table *tview.Table, pid int, poller *snapshot.Poller, engine *rules.Engine) map[int]activityItem {
 	sel, _ := table.GetSelection()
 	table.Clear()
 	rowMap := make(map[int]activityItem)
 	row := 0
 
-	// Lock context
-	locks, err := dbConn.GetLocks(context.Background())
-	if err == nil {
+	// Lock context, from the latest shared snapshot; omitted if none yet or
+	// the locks fetch failed.
+	if snap, ok := poller.Latest(); ok && snap.LocksErr == nil {
 		var blockedBy []db.Lock
 		var blocking []db.Lock
-		for _, l := range locks {
+		for _, l := range snap.Locks {
 			if l.BlockedPID == pid {
 				blockedBy = append(blockedBy, l)
 			}
@@ -817,7 +840,7 @@ func renderActivityTable(table *tview.Table, pid int, dbConn *db.DB, engine *rul
 }
 
 // handleActivitySelect processes Enter on an activity table row.
-func handleActivitySelect(row int, items map[int]activityItem, pid int, table *tview.Table, dbConn *db.DB, app *tview.Application, engine *rules.Engine, nav Navigator) {
+func handleActivitySelect(row int, items map[int]activityItem, pid int, table *tview.Table, dbConn *db.DB, poller *snapshot.Poller, app *tview.Application, engine *rules.Engine, nav Navigator) {
 	item, ok := items[row]
 	if !ok {
 		return
@@ -828,13 +851,13 @@ func handleActivitySelect(row int, items map[int]activityItem, pid int, table *t
 		if nav == nil {
 			return
 		}
-		queries, err := dbConn.GetActiveQueries(context.Background())
-		if err != nil {
+		snap, ok := poller.Latest()
+		if !ok || snap.QueriesErr != nil {
 			return
 		}
-		for _, q := range queries {
+		for _, q := range snap.Queries {
 			if q.PID == item.pid {
-				detail := NewQueryDetailView(q, dbConn, nil, app, engine, nav)
+				detail := NewQueryDetailView(q, dbConn, poller, nil, app, engine, nav)
 				nav("query-detail", detail)
 				return
 			}
@@ -845,9 +868,10 @@ func handleActivitySelect(row int, items map[int]activityItem, pid int, table *t
 		}
 		go func() {
 			result := engine.ManualAction(item.ruleName, item.targetPID)
+			poller.Refresh()
 			// Re-render the activity table to show the new events
 			app.QueueUpdateDraw(func() {
-				renderActivityTable(table, pid, dbConn, engine)
+				renderActivityTable(table, pid, poller, engine)
 			})
 			_ = result
 		}()
@@ -859,7 +883,7 @@ func handleActivitySelect(row int, items map[int]activityItem, pid int, table *t
 // ---------------------------------------------------------------------------
 
 // NewLockDetailView creates a split-pane detail view for a lock.
-func NewLockDetailView(l db.Lock, dbConn *db.DB) *tview.Flex {
+func NewLockDetailView(l db.Lock, dbConn *db.DB, poller *snapshot.Poller) *tview.Flex {
 	meta := newTextPane("Lock Info")
 	blocked := newTextPane(fmt.Sprintf("Blocked (PID %d)", l.BlockedPID))
 	blocker := newTextPane(fmt.Sprintf("Blocker (PID %d)", l.BlockingPID))
@@ -898,6 +922,7 @@ func NewLockDetailView(l db.Lock, dbConn *db.DB) *tview.Flex {
 		if evt.Rune() == 't' {
 			go func() {
 				_ = dbConn.TerminateBackend(context.Background(), l.BlockingPID)
+				poller.Refresh()
 			}()
 			return nil
 		}

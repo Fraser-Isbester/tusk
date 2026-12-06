@@ -28,7 +28,7 @@ var _ = Describe("audit output", func() {
 		engine.UpdateRules([]rules.Rule{mustRule("slow-query", "query", "true", "cancel")})
 		engine.SetEventSink(audit.NewJSONSink(out))
 		src := &fakeSource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 5, State: "active"}}}}
-		evaluate(context.Background(), engine, src)
+		evaluate(context.Background(), engine, fetch(src))
 		Expect(closeAudit()).To(Succeed())
 
 		info, err := os.Stat(path)

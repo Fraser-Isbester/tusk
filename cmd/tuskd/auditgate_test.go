@@ -100,7 +100,7 @@ var _ = Describe("--audit-required", func() {
 		return engine, aw
 	}
 	tick := func(engine *rules.Engine) {
-		evaluate(context.Background(), engine, &fakeSource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 5, State: "active"}}}})
+		evaluate(context.Background(), engine, fetch(&fakeSource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 5, State: "active"}}}}))
 	}
 	readyz := func() *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()

@@ -23,6 +23,7 @@ import (
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/notify"
 	"github.com/fraser-isbester/tusk/internal/rules"
+	"github.com/fraser-isbester/tusk/internal/snapshot"
 	"github.com/fraser-isbester/tusk/internal/version"
 )
 
@@ -249,69 +250,71 @@ func openAudit(path string, stdout io.Writer) (io.Writer, func() error, func() e
 	return f, f.Close, f.Reopen, nil
 }
 
-// snapshotter fetches the live database state that the engine evaluates against.
-// *db.DB satisfies it; a fake is used in tests. Keeping the daemon's evaluate
-// loop behind this interface makes it testable without a real database.
-type snapshotter interface {
-	GetActiveQueries(ctx context.Context) ([]db.Query, error)
-	GetTransactions(ctx context.Context) ([]db.Transaction, error)
-	GetLocks(ctx context.Context) ([]db.Lock, error)
-}
+// snapshotter is the poller's data source. *db.DB satisfies it; a fake is used
+// in tests so the daemon's loop is testable without a real database.
+type snapshotter = snapshot.Source
 
-// runDaemon polls the database on interval and evaluates rules until ctx is
-// canceled (the caller wires ctx to SIGINT/SIGTERM).
+// runDaemon polls the database on interval and evaluates rules once per
+// snapshot until ctx is canceled (the caller wires ctx to SIGINT/SIGTERM).
 // obs, if non-nil, is told about every completed tick.
 func runDaemon(ctx context.Context, engine *rules.Engine, source snapshotter, interval time.Duration, obs tickObserver) error {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	poller := snapshot.NewPoller(source, interval)
+	snaps, unsubscribe := poller.Subscribe()
+	defer unsubscribe()
 
-	tick := func() {
-		res := evaluate(ctx, engine, source)
-		if obs != nil {
-			obs.ObserveTick(res)
-		}
-	}
-	tick()
+	pollCtx, stopPoller := context.WithCancel(ctx)
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		poller.Run(pollCtx)
+	}()
+	// Wait for the poller so no fetch is still running against a database the
+	// caller is about to close.
+	defer func() {
+		stopPoller()
+		<-pollDone
+	}()
 
 	for {
 		select {
 		case <-ctx.Done():
 			slog.Info("tuskd shutting down")
 			return nil
-		case <-ticker.C:
-			tick()
+		case snap, ok := <-snaps:
+			if !ok {
+				return nil
+			}
+			res := evaluate(ctx, engine, snap)
+			if obs != nil {
+				obs.ObserveTick(res)
+			}
 		}
 	}
 }
 
-// evaluate fetches one snapshot and runs the engine against it. Fetch errors for
-// a single resource are logged and that resource is skipped for the tick — a
-// transient database blip should not crash the daemon.
-func evaluate(ctx context.Context, engine *rules.Engine, source snapshotter) tickResult {
+// evaluate runs the engine against one snapshot. Fetch errors for a single
+// resource are logged and that resource is skipped for the tick: a transient
+// database blip should not crash the daemon.
+func evaluate(ctx context.Context, engine *rules.Engine, snap snapshot.Snapshot) tickResult {
 	start := time.Now()
-	var res tickResult
-	queries, err := source.GetActiveQueries(ctx)
-	if err != nil {
+	res := tickResult{
+		QueriesErr:      snap.QueriesErr,
+		TransactionsErr: snap.TransactionsErr,
+		LocksErr:        snap.LocksErr,
+		Queries:         len(snap.Queries),
+		Transactions:    len(snap.Transactions),
+		Locks:           len(snap.Locks),
+	}
+	if err := snap.QueriesErr; err != nil {
 		slog.Error("fetch queries", "err", err)
-		res.QueriesErr = err
 	}
-	txns, err := source.GetTransactions(ctx)
-	if err != nil {
+	if err := snap.TransactionsErr; err != nil {
 		slog.Error("fetch transactions", "err", err)
-		res.TransactionsErr = err
 	}
-	locks, err := source.GetLocks(ctx)
-	if err != nil {
+	if err := snap.LocksErr; err != nil {
 		slog.Error("fetch locks", "err", err)
-		res.LocksErr = err
 	}
-	res.Queries, res.Transactions, res.Locks = len(queries), len(txns), len(locks)
-
-	engine.Evaluate(ctx, rules.Snapshot{
-		Queries:      queries,
-		Transactions: txns,
-		Locks:        locks,
-	})
-	res.Duration = time.Since(start)
+	engine.Evaluate(ctx, snap)
+	res.Duration = snap.FetchDuration + time.Since(start)
 	return res
 }
