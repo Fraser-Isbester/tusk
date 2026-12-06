@@ -83,15 +83,20 @@ GROUP BY usename, application_name, state
 ORDER BY cnt DESC
 `
 
+// pg_database_size raises 42501 for a database the role cannot CONNECT to
+// unless it has the privileges of pg_read_all_stats (Postgres 10+; USAGE, not
+// MEMBER, since a NOINHERIT member does not hold them), and one such
+// database would otherwise fail the whole list. Those sizes read as -1.
 const queryDatabases = `
 SELECT
-    datname,
-    pg_database_size(datname) AS size,
+    d.datname,
+    CASE WHEN has_database_privilege(d.oid, 'CONNECT') OR pg_has_role('pg_read_all_stats', 'USAGE')
+         THEN pg_database_size(d.oid) ELSE -1 END AS size,
     r.rolname AS owner
 FROM pg_database d
 JOIN pg_roles r ON r.oid = d.datdba
-WHERE NOT datistemplate
-ORDER BY size DESC
+WHERE NOT d.datistemplate
+ORDER BY size DESC, d.datname
 `
 
 const queryRoles = `
@@ -108,17 +113,36 @@ ORDER BY rolname
 
 const queryCheckPgStatStatements = `SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements'`
 
-const querySlowQueries = `
-SELECT queryid, left(query, 200), calls, total_exec_time, mean_exec_time,
-       rows,
-       CASE WHEN shared_blks_hit + shared_blks_read = 0 THEN 0
-            ELSE round(shared_blks_hit::numeric / (shared_blks_hit + shared_blks_read), 4)
-       END AS hit_ratio
-FROM pg_stat_statements
-WHERE userid <> 0
-ORDER BY total_exec_time DESC
+// slowQueriesSQL ranks pg_stat_statements rows by total execution time. The
+// time columns differ by extension version, not server version: pg_stat_statements
+// 1.8 (shipped with Postgres 13) split total_time/mean_time into
+// total_exec_time/mean_exec_time. Postgres 14 through 18 all ship an extension
+// that has the new names, and 17's rename of blk_read_time (to
+// shared_blk_read_time) does not matter because no I/O timing column is read.
+// A database upgraded with pg_upgrade keeps its old extension version until
+// ALTER EXTENSION ... UPDATE, so GetSlowQueries falls back to the old names on
+// SQLSTATE 42703 (undefined_column).
+//
+// queryid is NULL for other users' statements when the role lacks
+// pg_read_all_stats (the text is then '<insufficient privilege>'), and 0 for
+// statements that were not assigned one, so both read as 0.
+const slowQueriesSQL = `
+SELECT COALESCE(s.queryid, 0), COALESCE(s.query, ''),
+       COALESCE(d.datname, ''), COALESCE(r.rolname, ''),
+       s.calls, s.%[1]s, s.%[2]s, s.rows,
+       s.shared_blks_hit, s.shared_blks_read, s.shared_blks_dirtied, s.shared_blks_written
+FROM pg_stat_statements s
+LEFT JOIN pg_database d ON d.oid = s.dbid
+LEFT JOIN pg_roles r ON r.oid = s.userid
+WHERE s.userid <> 0
+ORDER BY s.%[1]s DESC
 LIMIT 50
 `
+
+var (
+	querySlowQueries       = fmt.Sprintf(slowQueriesSQL, "total_exec_time", "mean_exec_time")
+	querySlowQueriesLegacy = fmt.Sprintf(slowQueriesSQL, "total_time", "mean_time")
+)
 
 const queryTransactions = `
 SELECT a.pid, COALESCE(a.usename, '(system)'), COALESCE(a.application_name, ''),
@@ -432,10 +456,11 @@ func (d *DB) GetRoles(ctx context.Context) ([]RoleInfo, error) {
 	return roles, nil
 }
 
-// GetSlowQueries returns the top 50 queries by total execution time from
-// pg_stat_statements. It returns an *ExtensionError when the extension is not
-// installed or not loaded, so callers can tell that apart from "no slow
-// queries" and from a failed connection.
+// GetSlowQueries returns the top 50 statements by total execution time from
+// pg_stat_statements, cluster-wide. It returns an *ExtensionError when the
+// extension is not installed or not loaded, so callers can tell that apart from
+// "no slow queries" and from a failed connection. Query text is returned in
+// full (pg_stat_statements keeps it normalized, with $1 placeholders).
 func (d *DB) GetSlowQueries(ctx context.Context) ([]SlowQuery, error) {
 	var exists int
 	if err := d.pool.QueryRow(ctx, queryCheckPgStatStatements).Scan(&exists); err != nil {
@@ -445,9 +470,20 @@ func (d *DB) GetSlowQueries(ctx context.Context) ([]SlowQuery, error) {
 		return nil, fmt.Errorf("checking pg_stat_statements: %w", err)
 	}
 
-	rows, err := d.pool.Query(ctx, querySlowQueries)
+	queries, err := d.scanSlowQueries(ctx, querySlowQueries)
+	if isUndefinedColumn(err) {
+		queries, err = d.scanSlowQueries(ctx, querySlowQueriesLegacy)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("querying slow queries: %w", wrapMissingExtension("pg_stat_statements", err))
+		return nil, wrapMissingExtension("pg_stat_statements", err)
+	}
+	return queries, nil
+}
+
+func (d *DB) scanSlowQueries(ctx context.Context, sql string) ([]SlowQuery, error) {
+	rows, err := d.pool.Query(ctx, sql)
+	if err != nil {
+		return nil, fmt.Errorf("querying slow queries: %w", err)
 	}
 	defer rows.Close()
 
@@ -457,18 +493,23 @@ func (d *DB) GetSlowQueries(ctx context.Context) ([]SlowQuery, error) {
 		if err := rows.Scan(
 			&q.QueryID,
 			&q.Query,
+			&q.Database,
+			&q.User,
 			&q.Calls,
 			&q.TotalTime,
 			&q.MeanTime,
 			&q.Rows,
-			&q.HitRatio,
+			&q.SharedBlksHit,
+			&q.SharedBlksRead,
+			&q.SharedBlksDirtied,
+			&q.SharedBlksWritten,
 		); err != nil {
 			return nil, fmt.Errorf("scanning slow query row: %w", err)
 		}
 		queries = append(queries, q)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterating slow query rows: %w", wrapMissingExtension("pg_stat_statements", err))
+		return nil, fmt.Errorf("iterating slow query rows: %w", err)
 	}
 	return queries, nil
 }

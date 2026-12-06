@@ -236,7 +236,7 @@ func (a *App) buildLayout() {
 		SetTextAlign(tview.AlignLeft)
 	a.header.SetBackgroundColor(tcell.ColorDefault)
 
-	a.viewOrder = []string{"queries", "transactions", "sessions", "tables", "locks", "indexes", "rules", "violations"}
+	a.viewOrder = []string{"queries", "transactions", "sessions", "tables", "locks", "indexes", "slow", "databases", "roles", "rules", "violations"}
 
 	a.tabBar = tview.NewTextView().
 		SetDynamicColors(true).
@@ -315,6 +315,15 @@ func (a *App) registerViews() {
 	iv := views.NewIndexesView(a.db, a.refresher)
 	iv.SetHealth(a.health)
 	a.viewMap["indexes"] = iv
+	sqv := views.NewSlowQueriesView(a.db, a.refresher)
+	sqv.SetHealth(a.health)
+	a.viewMap["slow"] = sqv
+	dv := views.NewDatabasesView(a.db, a.refresher)
+	dv.SetHealth(a.health)
+	a.viewMap["databases"] = dv
+	rv := views.NewRolesView(a.db, a.refresher)
+	rv.SetHealth(a.health)
+	a.viewMap["roles"] = rv
 	a.viewMap["rules"] = views.NewRulesView(a.engine, a.refresher)
 	a.viewMap["violations"] = views.NewViolationsView(a.engine, a.refresher)
 
@@ -780,6 +789,9 @@ func (a *App) parentView() string {
 	if strings.HasPrefix(av, "table-detail") {
 		return "tables"
 	}
+	if strings.HasPrefix(av, "slow-detail") {
+		return "slow"
+	}
 	if strings.HasPrefix(av, "rule-form") || strings.HasPrefix(av, "delete-confirm") {
 		return "rules"
 	}
@@ -1110,6 +1122,34 @@ func (a *App) wireNavigation() {
 		vv.SetOnSelect(func(v rules.Violation) { a.showViolationDetail(v) })
 	}
 
+	// Slow queries: Enter -> statement detail
+	if sv, ok := a.viewMap["slow"].(*views.SlowQueries); ok {
+		sv.Table().SetSelectedFunc(func(row, col int) {
+			if q, ok := sv.SelectedQuery(); ok {
+				a.showDetail("slow-detail", views.NewSlowQueryDetailView(q, a.app, time.Now()))
+			}
+		})
+	}
+
+	// Databases: Enter -> queries filtered to that database. Roles: Enter ->
+	// queries filtered to that role. Both only filter; nothing is changed.
+	if dv, ok := a.viewMap["databases"].(*views.Databases); ok {
+		dv.Table().SetSelectedFunc(func(row, col int) {
+			if name, ok := dv.SelectedDatabase(); ok {
+				a.switchView("queries")
+				a.applyFilter(name)
+			}
+		})
+	}
+	if rv, ok := a.viewMap["roles"].(*views.Roles); ok {
+		rv.Table().SetSelectedFunc(func(row, col int) {
+			if name, ok := rv.SelectedRole(); ok {
+				a.switchView("queries")
+				a.applyFilter(name)
+			}
+		})
+	}
+
 	// Tables: Enter -> Table Detail
 	if tv, ok := a.viewMap["tables"].(*views.Tables); ok {
 		tv.Table().SetSelectedFunc(func(row, col int) {
@@ -1141,6 +1181,9 @@ func helpLines() []string {
 		"",
 		h + "  Commands" + r,
 		fmt.Sprintf("    %s:%s      %sCommand prompt (type a view name)%s", k, r, d, r),
+		fmt.Sprintf("    %s:slow%s  %sStatements from pg_stat_statements (also :statements)%s", k, r, d, r),
+		fmt.Sprintf("    %s:db%s    %sDatabases, with sizes (also :databases)%s", k, r, d, r),
+		fmt.Sprintf("    %s:roles%s %sRoles and their privileges%s", k, r, d, r),
 		fmt.Sprintf("    %s/%s      %sFilter rows%s", k, r, d, r),
 		fmt.Sprintf("    %s?%s      %sThis help (h also works)%s", k, r, d, r),
 		fmt.Sprintf("    %sq%s      %sQuit%s", k, r, d, r),
@@ -1158,6 +1201,9 @@ func helpLines() []string {
 		fmt.Sprintf("    %sProtected roles and apps, and tusk's own%s", d, r),
 		fmt.Sprintf("    %ssessions, are refused. %sconfirm_kills: false%s", d, k, r),
 		fmt.Sprintf("    %sin a profile skips the prompt.%s", d, r),
+		"",
+		h + "  Slow / Databases / Roles Views" + r,
+		fmt.Sprintf("    %sEnter%s  %sSlow: full statement. Databases, Roles: that database's or role's queries%s", k, r, d, r),
 		"",
 		h + "  Rules View" + r,
 		fmt.Sprintf("    %sn%s      %sNew rule%s", k, r, d, r),

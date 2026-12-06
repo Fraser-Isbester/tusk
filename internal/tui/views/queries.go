@@ -305,7 +305,7 @@ func (v *Queries) render() {
 		if v.filterText != "" {
 			match := false
 			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{pid, q.User, q.App, q.State, wait, durStr} {
+			for _, val := range []string{pid, q.User, q.App, q.Database, q.State, wait, durStr} {
 				if strings.Contains(strings.ToLower(val), searchText) {
 					match = true
 					break
@@ -364,7 +364,7 @@ func (v *Queries) render() {
 		if v.filterText != "" {
 			match := false
 			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{pid, q.User, q.App, "completed"} {
+			for _, val := range []string{pid, q.User, q.App, q.Database, "completed"} {
 				if strings.Contains(strings.ToLower(val), searchText) {
 					match = true
 					break
