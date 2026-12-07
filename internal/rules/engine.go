@@ -31,6 +31,9 @@ type Engine struct {
 	violations *ViolationStore
 	gate       ActionGate // immutable after NewEngine
 	mu         sync.RWMutex
+	// tickMu serializes Evaluate with Reload, so a tick runs wholly under one
+	// rules+safety pair. Lock order: tickMu, then mu.
+	tickMu sync.Mutex
 
 	safety   Safety
 	readOnly bool
@@ -113,7 +116,11 @@ func NewEngine(rules []Rule, database db.Source, opts ...Option) *Engine {
 func (e *Engine) ReadOnly() bool { return e.readOnly }
 
 // Safety returns the engine's blast-radius limits.
-func (e *Engine) Safety() Safety { return e.safety }
+func (e *Engine) Safety() Safety {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.safety
+}
 
 // Guards returns the engine's guards, so a caller that signals sessions on a
 // person's behalf applies exactly the checks manual actions do.
@@ -166,6 +173,10 @@ func (e *Engine) SetEventSink(sink EventSink) {
 
 // Evaluate runs all rules against the snapshot.
 func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
+	// Held for the whole tick: Reload waits for it, so the rules, the guards
+	// and the caps of one tick always come from the same configuration.
+	e.tickMu.Lock()
+	defer e.tickMu.Unlock()
 	e.mu.RLock()
 	rules := e.rules
 	e.mu.RUnlock()
@@ -581,6 +592,21 @@ func (e *Engine) Rules() []Rule {
 func (e *Engine) UpdateRules(rules []Rule) {
 	e.mu.Lock()
 	e.rules = rules
+	e.mu.Unlock()
+}
+
+// Reload replaces the rules and the safety limits as one unit. It waits for an
+// evaluation in progress, so no tick sees new rules with old limits or the
+// reverse. The per-minute action history and the role cache are kept: actions
+// already taken still count against the new limit, and a reload never resets
+// the budget.
+func (e *Engine) Reload(rules []Rule, safety Safety) {
+	e.tickMu.Lock()
+	defer e.tickMu.Unlock()
+	e.mu.Lock()
+	e.rules = rules
+	e.safety = safety
+	e.guards.setSafety(safety)
 	e.mu.Unlock()
 }
 
