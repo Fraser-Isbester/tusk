@@ -363,7 +363,7 @@ func (g *Guards) check(subj Subject) *block {
 			return &block{guardApps, fmt.Sprintf("application_name %q matches protect.apps pattern %q", subj.App, pat)}
 		}
 	}
-	if g.needsRoles() {
+	if safety.Superusers || safety.Replication {
 		attr, err := g.roles.lookup(subj.User)
 		if err != nil {
 			return &block{guardRoleLookup, fmt.Sprintf("cannot check protected roles for PID %d: %v", subj.PID, err)}
