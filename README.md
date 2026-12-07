@@ -416,7 +416,9 @@ Send `SIGHUP` (`systemctl reload tuskd`, or `kill -HUP <pid>`) to:
   `max_actions_per_tick` / `max_actions_per_minute` are swapped in together with the rules, so a tick never runs
   new rules under old limits. Tightening and loosening both apply. Actions already taken in the current minute
   still count against the new per-minute cap; a reload does not reset the budget. When they changed, `tuskd`
-  logs which fields (names only, never the protected users or app patterns).
+  logs which fields (names only, never the protected users or app patterns). A reload waits for the
+  evaluation tick in progress, which can be slow, and that tick finishes under the **old** rules and limits;
+  `tuskd` logs `waiting for the current evaluation tick to finish` and how long it waited.
 - **Reopen the audit file**, so `logrotate` can rotate it by renaming. Stdout auditing is unaffected.
 
 If the config can't be loaded, the profile is missing, a rule fails to compile, a notifier is invalid, `protect:` or a cap is invalid, or the profile now has no
@@ -425,7 +427,9 @@ recorded for a removed rule stay in the history until they expire.
 
 Connection settings (`url`, `host`, `port`, `user`, `password`, `database`, `sslmode`, `connect`) are
 **not** reloaded: if they changed, `tuskd` logs a warning (without the values) that a restart is
-required, and still applies the rule changes. Command-line flags such as `--interval` also need a restart.
+required, and still applies the rule changes. `readonly` is likewise fixed at startup: if it changed,
+`tuskd` logs a warning that a restart is required (the rules are recompiled with the new value, but the engine and
+database keep the startup setting). Command-line flags such as `--interval` also need a restart.
 
 ```
 /var/log/tuskd/audit.jsonl {

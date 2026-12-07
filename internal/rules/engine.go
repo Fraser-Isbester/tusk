@@ -596,12 +596,32 @@ func (e *Engine) UpdateRules(rules []Rule) {
 }
 
 // Reload replaces the rules and the safety limits as one unit. It waits for an
-// evaluation in progress, so no tick sees new rules with old limits or the
-// reverse. The per-minute action history and the role cache are kept: actions
-// already taken still count against the new limit, and a reload never resets
-// the budget.
+// evaluation in progress, and that tick completes under the old rules and
+// limits, so no tick sees new rules with old limits or the reverse. The
+// per-minute action history and the role cache are kept: actions already taken
+// still count against the new limit, and a reload never resets the budget.
+//
+// A tick can be slow (every action is a database round trip and an audit
+// gate may fsync), so the wait is unbounded; use ReloadNotifying to learn that
+// it is happening.
+//
+// ManualAction is not serialized with Reload: its guard check and its signal
+// guard each read the limits, so one manual action could straddle a swap. Only
+// tuskd calls Reload and it has no manual actions. If Reload is ever wired
+// into the TUI, ManualAction must take tickMu (or read one limits snapshot).
 func (e *Engine) Reload(rules []Rule, safety Safety) {
-	e.tickMu.Lock()
+	e.ReloadNotifying(rules, safety, nil)
+}
+
+// ReloadNotifying is Reload that calls onWait (when not nil) once, before it
+// blocks, if an evaluation is in progress. It returns after the swap.
+func (e *Engine) ReloadNotifying(rules []Rule, safety Safety, onWait func()) {
+	if !e.tickMu.TryLock() {
+		if onWait != nil {
+			onWait()
+		}
+		e.tickMu.Lock()
+	}
 	defer e.tickMu.Unlock()
 	e.mu.Lock()
 	e.rules = rules

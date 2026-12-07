@@ -12,6 +12,23 @@ import (
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
+// blockingAction records like scriptedAction but its first Execute announces
+// itself and waits for release.
+type blockingAction struct {
+	scriptedAction
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (a *blockingAction) Execute(ctx context.Context, d db.Source, t db.Target) error {
+	a.once.Do(func() {
+		close(a.entered)
+		<-a.release
+	})
+	return a.scriptedAction.Execute(ctx, d, t)
+}
+
 var _ = Describe("Engine.Reload", func() {
 	var (
 		ctx    = context.Background()
@@ -60,42 +77,53 @@ var _ = Describe("Engine.Reload", func() {
 		Expect(action.attempted()).To(Equal([]int{2}))
 	})
 
-	It("never lets a tick see new rules with old safety or the reverse", func() {
-		// Old pair: rule "a", nothing protected. New pair: rule "b",
-		// app_user protected. Any signal from rule "b" would be a torn pair,
-		// and so would any signal after Reload returned.
-		engine := rules.NewEngine([]rules.Rule{ruleWith("a")}, nil,
+	It("finishes a running tick under the old pair and runs the next under the new", func() {
+		// The first action of the tick blocks. Reload must wait for the tick,
+		// the tick's remaining actions must still run under the old caps and
+		// guards, and the next tick must use the new rules and limits.
+		blocker := &blockingAction{scriptedAction: scriptedAction{name: "terminate"}, entered: make(chan struct{}), release: make(chan struct{})}
+		action = &blocker.scriptedAction
+		mk := func(name string) rules.Rule {
+			r := compile(rules.RuleConfig{Name: name, Resource: "query", When: "true", Action: "terminate"}, false)
+			r.Action = blocker
+			return r
+		}
+		engine := rules.NewEngine([]rules.Rule{mk("a")}, nil,
 			rules.WithSafety(rules.Safety{}), rules.WithDirectory(dir))
 
-		stop := make(chan struct{})
-		var wg sync.WaitGroup
-		wg.Add(1)
+		tickDone := make(chan struct{})
 		go func() {
 			defer GinkgoRecover()
-			defer wg.Done()
-			for pid := 1; ; pid++ {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				engine.Evaluate(ctx, userSnap(pid))
-			}
+			defer close(tickDone)
+			engine.Evaluate(ctx, clientSnap(1, 2, 3))
 		}()
-		Eventually(action.attempted).ShouldNot(BeEmpty()) // ticks run under the old pair
-		engine.Reload([]rules.Rule{ruleWith("b")}, rules.Safety{Users: []string{"app_user"}})
-		after := len(action.attempted())
-		// Let several more ticks run under the new pair.
-		Consistently(func() int { return len(engine.RecentViolations()) }, 20*time.Millisecond).Should(BeNumerically(">", 0))
-		close(stop)
-		wg.Wait()
+		Eventually(blocker.entered).Should(BeClosed())
 
-		Expect(action.attempted()).To(HaveLen(after), "a signal went out after the swap although app_user is protected")
+		waiting := make(chan struct{})
+		reloadDone := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(reloadDone)
+			engine.ReloadNotifying([]rules.Rule{mk("b")},
+				rules.Safety{Users: []string{"app_user"}, MaxActionsPerTick: 1}, func() { close(waiting) })
+		}()
+		Eventually(waiting).Should(BeClosed(), "Reload must report that it is waiting for the tick")
+		Consistently(reloadDone, 100*time.Millisecond).ShouldNot(BeClosed(), "Reload returned while a tick was running")
+		Expect(engine.Safety()).To(Equal(rules.Safety{}), "the new limits must not be visible mid-tick")
+
+		close(blocker.release)
+		Eventually(tickDone).Should(BeClosed())
+		Eventually(reloadDone).Should(BeClosed())
+		Expect(action.attempted()).To(Equal([]int{1, 2, 3}), "the rest of the tick runs under the old caps")
 		for _, v := range engine.RecentViolations() {
-			if v.RuleName == "b" {
-				Expect(eventKinds(v)).NotTo(ContainElement(rules.EventSent))
-			}
+			Expect(v.RuleName).To(Equal("a"))
 		}
+
+		engine.Evaluate(ctx, clientSnap(4))
+		Expect(action.attempted()).To(Equal([]int{1, 2, 3}), "the next tick runs under the new guards")
+		v := violationFor(engine, 4)
+		Expect(v.RuleName).To(Equal("b"))
+		Expect(v.LastEvent().Message).To(HavePrefix("action skipped: blocked by guard protect.users"))
 	})
 
 	It("keeps the per-minute budget across a swap", func() {
