@@ -221,6 +221,51 @@ var _ = Describe("reloader", func() {
 		Expect(ruleNames()).To(Equal([]string{"slow-query", "long-tx"}))
 	})
 
+	Describe("protect: block", func() {
+		const protectedURL = "postgres://u:" + secretPassword + "@h/db"
+
+		It("applies a changed protect: block on reload and names only the fields", func() {
+			Expect(engine.Safety()).To(Equal(rules.DefaultSafety()))
+			writeConfig("default_profile: p\nprofiles:\n  p:\n    url: \"" + protectedURL + "\"\n" +
+				"    max_actions_per_tick: 2\n    max_actions_per_minute: 7\n" +
+				"    protect:\n      users: [billing-owner]\n      apps: ['pg_dump*']\n      superusers: false\n" + baseRules)
+			Expect(rl.Reload()).To(Succeed())
+
+			s := engine.Safety()
+			Expect(s.Users).To(Equal([]string{"billing-owner"}))
+			Expect(s.Apps).To(Equal([]string{"pg_dump*"}))
+			Expect(s.Superusers).To(BeFalse())
+			Expect(s.MaxActionsPerTick).To(Equal(2))
+			Expect(s.MaxActionsPerMinute).To(Equal(7))
+			out := logs.String()
+			Expect(out).To(ContainSubstring("safety settings changed and applied"))
+			Expect(out).To(ContainSubstring("protect.superusers,protect.users,protect.apps,max_actions_per_tick,max_actions_per_minute"))
+			Expect(out).NotTo(ContainSubstring("billing-owner"))
+			Expect(out).NotTo(ContainSubstring("pg_dump"))
+		})
+
+		It("does not log a safety change when protect: is unchanged", func() {
+			Expect(rl.Reload()).To(Succeed())
+			Expect(logs.String()).NotTo(ContainSubstring("safety settings"))
+		})
+
+		It("keeps the old rules and the old safety when protect: is invalid", func() {
+			writeConfig("default_profile: p\nprofiles:\n  p:\n    url: x\n    protect:\n      users: [\"\"]\n" +
+				strings.Replace(baseRules, "1s", "9s", 1))
+			err := rl.Reload()
+			Expect(err).To(MatchError(ContainSubstring("protect")))
+			Expect(engine.Safety()).To(Equal(rules.DefaultSafety()))
+			Expect(engine.Rules()[0].Expression).To(Equal("duration > duration('1s')"))
+			Expect(logs.String()).To(ContainSubstring("keeping previous rules"))
+		})
+
+		It("keeps everything when a cap is negative", func() {
+			writeConfig("default_profile: p\nprofiles:\n  p:\n    url: x\n    max_actions_per_minute: -1\n" + baseRules)
+			Expect(rl.Reload()).To(HaveOccurred())
+			Expect(engine.Safety()).To(Equal(rules.DefaultSafety()))
+		})
+	})
+
 	Describe("audit reopen", func() {
 		It("moves to a fresh file after the old one is renamed", func() {
 			dir := GinkgoT().TempDir()

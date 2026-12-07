@@ -130,6 +130,8 @@ Errors are classified with `health.ClassifyPlan` (SQLSTATE only). Specs: `sqlsca
 
 Cancel/terminate pass guards first (`internal/rules/safety.go`): only `client backend`, protected roles/apps, and per-tick/per-minute caps; configured by profile `protect:` and `max_actions_per_*`. `NewEngine` takes functional options (`WithSafety`, `WithDirectory`, `WithClock`, `WithRetention`).
 
+`Engine.Reload(rules, safety)` swaps both as one unit (`tuskd` SIGHUP calls it; an invalid `protect:` rejects the whole reload). It takes `tickMu`, so it waits for a running `Evaluate`: a tick never mixes configurations. The per-minute `actionWindow` lives on the engine, not in `Safety`, so history survives a swap; `Guards` swaps its `Safety` under its own lock and keeps its role cache. `UpdateRules` swaps rules only (the TUI rule editor).
+
 Rules are defined in YAML config per-profile using CEL expressions. The engine evaluates them every 2s against a snapshot of queries, transactions, and locks. Violations are recorded with an append-only event log. Actions (terminate, cancel, log) can be automatic or manually triggered from the Activity pane.
 
 CEL environments are typed per resource (`QueryEnv`, `TransactionEnv`, `LockEnv`) with fields mapped from the Go structs to `map[string]any` activations.
