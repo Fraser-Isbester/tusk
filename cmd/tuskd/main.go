@@ -177,6 +177,7 @@ func main() {
 				engine:      engine,
 				reopenAudit: aw.reopen,
 				conn:        connectionOf(profile),
+				readonly:    profile.Readonly,
 				obs:         tel,
 				notifier:    dispatcher,
 				notifyEnv:   notifyEnv,

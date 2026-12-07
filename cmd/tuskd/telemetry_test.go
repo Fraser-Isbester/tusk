@@ -351,6 +351,25 @@ var _ = Describe("telemetry", func() {
 			Expect(out).To(sample(`tuskd_config_reloads_total{result="success"}`, "0"))
 		})
 
+		It("counts a protect: the loader did not validate as a failed reload and keeps the old safety", func() {
+			rl.load = func() (*config.Config, error) {
+				return &config.Config{Profiles: map[string]config.Profile{"p": {
+					URL:     "x",
+					Protect: &rules.ProtectConfig{Users: []string{""}},
+					Rules:   []rules.RuleConfig{{Name: "only", Resource: "query", When: "true", Action: "log"}},
+				}}}, nil
+			}
+			before := engine.Safety()
+			err := rl.Reload()
+			Expect(err).To(MatchError(HavePrefix("protect:")))
+
+			Expect(engine.Safety()).To(Equal(before))
+			Expect(engine.Rules()).To(HaveLen(2))
+			out := scrape(tel)
+			Expect(out).To(sample(`tuskd_config_reloads_total{result="failure"}`, "1"))
+			Expect(out).To(sample(`tuskd_config_reloads_total{result="success"}`, "0"))
+		})
+
 		It("counts a failed reload and leaves the gauges and timestamp alone", func() {
 			clock.Advance(time.Hour)
 			write("not: [valid")

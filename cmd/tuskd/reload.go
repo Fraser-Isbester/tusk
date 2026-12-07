@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/notify"
@@ -22,6 +23,8 @@ import (
 // Reload replaces the rule slice and the safety limits together under the
 // engine's locks, waiting for an Evaluate in progress, so a tick never runs new
 // rules under old limits or the reverse; the per-minute action history is kept.
+// It waits for an evaluation tick in progress (which can be slow) and that tick
+// finishes under the old rules and limits; ReloadNotifying reports the wait.
 // It never mutates a slice it has handed out.
 // Violations are stored by value (rule name, expression, action name), so
 // existing violations of a removed or renamed rule stay in the store until
@@ -31,7 +34,7 @@ import (
 type ruleStore interface {
 	Rules() []rules.Rule
 	Safety() rules.Safety
-	Reload([]rules.Rule, rules.Safety)
+	ReloadNotifying([]rules.Rule, rules.Safety, func())
 }
 
 // planApplier is the part of *notify.Dispatcher a reload touches.
@@ -65,6 +68,7 @@ type reloader struct {
 	engine      ruleStore
 	reopenAudit func() error   // nil when there is nothing to reopen
 	conn        connSettings   // connection settings the daemon started with
+	readonly    bool           // the readonly setting the daemon started with
 	obs         reloadObserver // nil when metrics are off
 	notifier    planApplier    // nil when notifications are not wired (tests)
 	notifyEnv   notify.Env
@@ -146,12 +150,23 @@ func (r *reloader) reloadRules() error {
 	if r.notifier != nil {
 		r.notifier.Apply(plan)
 	}
-	r.engine.Reload(compiled, safety)
+	started := time.Now()
+	waited := false
+	r.engine.ReloadNotifying(compiled, safety, func() {
+		waited = true
+		slog.Info("reload: waiting for the current evaluation tick to finish; it completes under the previous rules and limits")
+	})
+	if waited {
+		slog.Info("reload: evaluation tick finished, new rules and limits are live", "waited", time.Since(started).Round(time.Millisecond))
+	}
 
 	if now := connectionOf(profile); !reflect.DeepEqual(now, r.conn) {
 		slog.Warn("reload: connection settings changed; restart tuskd to apply them (rule changes were applied)")
 	}
 
+	if profile.Readonly != r.readonly {
+		slog.Warn("reload: readonly changed; restart tuskd to apply it (the engine and database keep the startup setting; rules were recompiled with the new one)")
+	}
 	if fields := diffSafety(oldSafety, safety); len(fields) > 0 {
 		// Field names only: protected users and app patterns are not logged.
 		slog.Info("reload: safety settings changed and applied", "fields", strings.Join(fields, ","))
