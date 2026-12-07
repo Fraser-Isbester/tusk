@@ -21,6 +21,8 @@ func newBlockingAction() *blockingAction {
 	return &blockingAction{started: make(chan struct{}), release: make(chan struct{})}
 }
 
+// The doubles below are not *LogAction, so the engine treats them as any
+// gated action: they get a client-backend session and no protected roles.
 func (a *blockingAction) Name() string { return "log" }
 
 func (a *blockingAction) Execute(ctx context.Context, _ db.Source, _ db.Target) error {
@@ -51,14 +53,14 @@ func (a countingAction) Execute(context.Context, db.Source, db.Target) error {
 
 var _ = Describe("Engine action outcomes", func() {
 	snap := Snapshot{Queries: []db.Query{{
-		ResourceBase: db.ResourceBase{PID: 1, State: "active"}, Duration: time.Minute,
+		ResourceBase: db.ResourceBase{PID: 1, State: "active", BackendType: "client backend"}, Duration: time.Minute,
 	}}}
 
 	run := func(err error) Violation {
 		built, berr := BuildRules([]RuleConfig{{Name: "r", Resource: "query", When: "true", Action: "log"}}, false)
 		Expect(berr).NotTo(HaveOccurred())
 		built[0].Action = failingAction{err: err}
-		engine := NewEngine(built, nil, WithRetention(5*time.Minute, 100))
+		engine := NewEngine(built, nil, WithRetention(5*time.Minute, 100), WithSafety(Safety{}))
 		engine.Evaluate(context.Background(), snap)
 		vs := engine.RecentViolations()
 		Expect(vs).To(HaveLen(1))
@@ -82,7 +84,7 @@ var _ = Describe("Engine action outcomes", func() {
 		built, err := BuildRules([]RuleConfig{{Name: "r", Resource: "query", When: "true", Action: "log"}}, false)
 		Expect(err).NotTo(HaveOccurred())
 		built[0].Action = countingAction{calls: &calls}
-		engine := NewEngine(built, nil, WithRetention(5*time.Minute, 100))
+		engine := NewEngine(built, nil, WithRetention(5*time.Minute, 100), WithSafety(Safety{}))
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -105,7 +107,7 @@ var _ = Describe("Engine action context", func() {
 		engine *Engine
 		action *blockingAction
 		snap   = Snapshot{Queries: []db.Query{{
-			ResourceBase: db.ResourceBase{PID: 1, State: "active"}, Duration: time.Minute,
+			ResourceBase: db.ResourceBase{PID: 1, State: "active", BackendType: "client backend"}, Duration: time.Minute,
 		}}}
 	)
 
@@ -114,7 +116,7 @@ var _ = Describe("Engine action context", func() {
 		Expect(err).NotTo(HaveOccurred())
 		action = newBlockingAction()
 		built[0].Action = action
-		engine = NewEngine(built, nil, WithRetention(5*time.Minute, 100))
+		engine = NewEngine(built, nil, WithRetention(5*time.Minute, 100), WithSafety(Safety{}))
 	})
 
 	lastKind := func() EventKind {

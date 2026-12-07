@@ -63,9 +63,9 @@ func WithRetention(ttl time.Duration, maxViolations int) Option {
 // DefaultSafety.
 func WithSafety(s Safety) Option { return func(e *Engine, _ *engineSettings) { e.safety = s } }
 
-// WithReadOnly makes the engine never send a cancel or terminate: automatic
-// actions stay dry-run annotations (BuildRules forces that), ManualAction
-// refuses them, and log actions still run. Pair it with db.WithReadOnly, which
+// WithReadOnly makes the engine never send a gated action (cancel, terminate,
+// anything but log): automatic actions stay dry-run annotations (BuildRules
+// forces that), ManualAction refuses them, and log actions still run. Pair it with db.WithReadOnly, which
 // enforces the same thing at the lowest layer.
 func WithReadOnly() Option { return func(e *Engine, _ *engineSettings) { e.readOnly = true } }
 
@@ -119,7 +119,7 @@ func (e *Engine) Safety() Safety { return e.safety }
 // person's behalf applies exactly the checks manual actions do.
 func (e *Engine) Guards() *Guards { return e.guards }
 
-// pendingAction is a cancel or terminate that passed the guards and waits for
+// pendingAction is a gated action that passed the guards and waits for
 // the per-tick and per-minute caps at the end of the tick.
 type pendingAction struct {
 	vid    uint64
@@ -173,7 +173,7 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 	var pending []pendingAction
 	needsRoles := false
 	for i := range rules {
-		if rules[i].Enabled && signals(rules[i].Action.Name()) {
+		if rules[i].Enabled && gated(rules[i].Action) {
 			needsRoles = true
 		}
 	}
@@ -270,7 +270,7 @@ func (e *Engine) recordViolation(ctx context.Context, pending *[]pendingAction, 
 	}
 
 	var blocked *block
-	if signals(rule.Action.Name()) {
+	if gated(rule.Action) {
 		blocked = e.guards.check(subjectOf(v))
 	}
 	if blocked != nil && !rule.DryRun {
@@ -289,7 +289,7 @@ func (e *Engine) recordViolation(ctx context.Context, pending *[]pendingAction, 
 		}
 		return
 	}
-	if signals(rule.Action.Name()) {
+	if gated(rule.Action) {
 		// Deferred to flush, which applies the caps. Its action and cooldown
 		// events are written there, once the action is actually going out.
 		*pending = append(*pending, pendingAction{vid: vid, rule: rule, target: target})
@@ -412,14 +412,14 @@ func (e *Engine) execute(ctx context.Context, rule *Rule, target db.Target, vid 
 // be verified, or a guard refused it at signal time.
 func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint64, manual bool) (string, bool) {
 	pid := target.Backend.PID
-	if signals(rule.Action.Name()) && e.readOnly {
+	if gated(rule.Action) && e.readOnly {
 		// Automatic actions are dry-run in a read-only profile and never get
 		// here; this and db.ErrReadOnly are the backstops.
 		b := readOnlyBlock()
 		e.violations.AppendSkipOnce(vid, b.skipMessage())
 		return b.skipMessage(), false
 	}
-	if signals(rule.Action.Name()) {
+	if gated(rule.Action) {
 		// The same checks again, atomically with the signal: the role cache
 		// can be a minute stale.
 		target.Guard = e.guards.SignalGuard()
@@ -505,12 +505,6 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 		return e.skip(id, "manual action skipped: the violation changed since it was shown")
 	}
 
-	// First, before anything is recorded as triggered: a read-only profile
-	// never sends cancel or terminate, whatever the rule says.
-	if e.readOnly && signals(v.ActionName) {
-		return e.skip(id, readOnlyBlock().skipMessage())
-	}
-
 	e.mu.RLock()
 	var rule *Rule
 	for i := range e.rules {
@@ -521,6 +515,11 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 	}
 	e.mu.RUnlock()
 
+	// First, before anything is recorded as triggered: a read-only profile
+	// never sends a gated action, whatever the rule says.
+	if rule != nil && e.readOnly && gated(rule.Action) {
+		return e.skip(id, readOnlyBlock().skipMessage())
+	}
 	if rule == nil {
 		return e.skip(id, fmt.Sprintf("manual action skipped: rule %q no longer exists", v.RuleName))
 	}
@@ -545,7 +544,7 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 	// Not subject to the caps (a person is deciding), but never past the
 	// guards: a protected session needs an explicit confirmation that does not
 	// exist yet, so it is refused.
-	if signals(rule.Action.Name()) {
+	if gated(rule.Action) {
 		e.guards.Refresh(context.Background())
 		if b := e.guards.check(subjectOf(v)); b != nil {
 			return e.skip(id, b.skipMessage())
