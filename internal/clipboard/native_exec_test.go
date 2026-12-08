@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -36,6 +39,15 @@ var _ = Describe("the native tool process", func() {
 		}
 	}
 
+	// Specs that expect the tool to finish give it far longer than the
+	// production bound: on a loaded -race run, starting sh and cat alone can
+	// take seconds.
+	patient := func() clipboard.Env {
+		e := env()
+		e.Timeout = time.Minute
+		return e
+	}
+
 	BeforeEach(func() {
 		if runtime.GOOS == "windows" {
 			Skip("needs /bin/sh")
@@ -46,7 +58,7 @@ var _ = Describe("the native tool process", func() {
 
 	It("feeds the sanitized text on stdin and passes fixed arguments", func() {
 		install(`printf '%s\n' "$@" > '` + out + `.args'; cat > '` + out + `'`)
-		c := clipboard.Select(clipboard.Native, env(), nil).Clipboard
+		c := clipboard.Select(clipboard.Native, patient(), nil).Clipboard
 		Expect(c.Copy("SELECT '; rm -rf /' \x1b[0m $(touch pwned)")).To(Succeed())
 
 		got, err := os.ReadFile(out) //nolint:gosec // path is under the spec's temp dir
@@ -59,11 +71,27 @@ var _ = Describe("the native tool process", func() {
 	})
 
 	It("does not wait for a background process the tool leaves serving the selection", func() {
-		install(`cat > '` + out + `'; (sleep 30 &) ; exit 0`)
-		c := clipboard.Select(clipboard.Native, env(), nil).Clipboard
-		start := time.Now()
+		// The subshell reaps the sleep, so a copy that waited for it would
+		// find the pid gone rather than a zombie.
+		install(`cat > '` + out + `'; ( sleep 60 & echo $! > '` + out + `.pid'; wait ) & exit 0`)
+		c := clipboard.Select(clipboard.Native, patient(), nil).Clipboard
 		Expect(c.Copy("x")).To(Succeed())
-		Expect(time.Since(start)).To(BeNumerically("<", time.Second))
+
+		var child *os.Process
+		Eventually(func() error {
+			b, err := os.ReadFile(out + ".pid") //nolint:gosec // path is under the spec's temp dir
+			if err != nil {
+				return err
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+			if err != nil {
+				return err
+			}
+			child, err = os.FindProcess(pid)
+			return err
+		}).WithTimeout(30 * time.Second).Should(Succeed())
+		DeferCleanup(func() { _ = child.Kill() })
+		Expect(child.Signal(syscall.Signal(0))).To(Succeed(), "the copy returned only after the background process exited")
 	})
 
 	It("reports a failing tool", func() {
