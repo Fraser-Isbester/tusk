@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // Env is everything Select reads from the outside world, so specs can
@@ -16,6 +17,8 @@ type Env struct {
 	LookPath func(string) (string, error)
 	// Run executes a native tool; nil means the real thing.
 	Run RunFunc
+	// Timeout bounds one run of a native tool; zero means nativeTimeout.
+	Timeout time.Duration
 }
 
 // OSEnv is the real environment.
@@ -28,6 +31,13 @@ func (e Env) run() RunFunc {
 		return e.Run
 	}
 	return execRun
+}
+
+func (e Env) timeout() time.Duration {
+	if e.Timeout > 0 {
+		return e.Timeout
+	}
+	return nativeTimeout
 }
 
 // overSSH reports an SSH session: a native tool there would fill the remote
