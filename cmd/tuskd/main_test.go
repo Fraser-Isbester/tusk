@@ -99,6 +99,48 @@ var _ = Describe("evaluate", func() {
 		Expect(violations[0].RuleName).To(Equal("long-tx"))
 		Expect(violations[0].Target.Backend.PID).To(Equal(10))
 	})
+
+	It("neither closes violations nor acts on a tick whose fetches all failed", func() {
+		built, err := rules.BuildRules([]rules.RuleConfig{
+			{Name: "q", Resource: "query", When: "true", Action: "log", Cooldown: "1h"},
+			{Name: "tx", Resource: "transaction", When: "true", Action: "log", Cooldown: "1h"},
+		}, false)
+		Expect(err).NotTo(HaveOccurred())
+		engine.UpdateRules(built)
+		ctx := context.Background()
+		good := snapshot.Snapshot{
+			Queries:      []db.Query{{ResourceBase: db.ResourceBase{PID: 42, State: "active"}}},
+			Transactions: []db.Transaction{{ResourceBase: db.ResourceBase{PID: 10, State: "idle in transaction"}}},
+		}
+		sent := []rules.EventKind{rules.EventDetected, rules.EventAction, rules.EventCooldown, rules.EventSent}
+		kinds := func() [][]rules.EventKind {
+			var out [][]rules.EventKind
+			for _, v := range engine.RecentViolations() {
+				var k []rules.EventKind
+				for _, e := range v.Events {
+					k = append(k, e.Kind)
+				}
+				out = append(out, k)
+			}
+			return out
+		}
+
+		evaluate(ctx, engine, good)
+		Expect(kinds()).To(Equal([][]rules.EventKind{sent, sent}))
+
+		down := errors.New("connection reset")
+		res := evaluate(ctx, engine, snapshot.Snapshot{QueriesErr: down, TransactionsErr: down, LocksErr: down})
+		Expect(res.failed()).To(ConsistOf("queries", "transactions", "locks"))
+		Expect(kinds()).To(Equal([][]rules.EventKind{sent, sent}))
+		Expect(engine.ViolatedPIDs()).To(SatisfyAll(HaveKey(42), HaveKey(10)))
+
+		evaluate(ctx, engine, good)
+		Expect(kinds()).To(Equal([][]rules.EventKind{sent, sent}))
+
+		evaluate(ctx, engine, snapshot.Snapshot{Queries: []db.Query{}, Transactions: []db.Transaction{}, Locks: []db.Lock{}})
+		closed := append(sent, rules.EventClosed)
+		Expect(kinds()).To(Equal([][]rules.EventKind{closed, closed}))
+	})
 })
 
 var _ = Describe("runDaemon", func() {

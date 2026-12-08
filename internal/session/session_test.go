@@ -167,6 +167,38 @@ var _ = Describe("Session", func() {
 			Eventually(func() int { return len(s.Engine().RecentViolations()) }).Should(BeNumerically(">=", 1))
 			Expect(s.Engine().RecentViolations()[0].Target.Backend.PID).To(Equal(7))
 		})
+
+		It("keeps violations open and takes no action while the activity fetch fails", func() {
+			flaky := &flakySource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 7, State: "active"}}}}
+			p := parts()
+			p.Source = flaky
+			p.Rules = cooldownRule()
+			s := session.New(p)
+			s.Start()
+			DeferCleanup(s.Close)
+			e := s.Engine()
+
+			sent := []rules.EventKind{rules.EventDetected, rules.EventAction, rules.EventCooldown, rules.EventSent}
+			Eventually(func() [][]rules.EventKind { return kindsOf(e.RecentViolations()) }).WithTimeout(5 * time.Second).
+				Should(Equal([][]rules.EventKind{sent}))
+
+			// Every read fails, as on a dropped connection. Two failed polls
+			// started means the first one's snapshot has been evaluated.
+			flaky.setErr(errors.New("connection reset"))
+			Eventually(flaky.failedPolls).WithTimeout(5 * time.Second).Should(BeNumerically(">=", 2))
+			Expect(kindsOf(e.RecentViolations())).To(Equal([][]rules.EventKind{sent}))
+			Expect(e.ViolatedPIDs()).To(HaveKey(7))
+
+			// Recovered: still the same violation, still cooling down.
+			flaky.setErr(nil)
+			Eventually(flaky.goodPolls).WithTimeout(5 * time.Second).Should(BeNumerically(">=", 2))
+			Expect(kindsOf(e.RecentViolations())).To(Equal([][]rules.EventKind{sent}))
+
+			// A successful tick without the query closes it as usual.
+			flaky.setQueries(nil)
+			Eventually(func() [][]rules.EventKind { return kindsOf(e.RecentViolations()) }).WithTimeout(5 * time.Second).
+				Should(Equal([][]rules.EventKind{append(sent, rules.EventClosed)}))
+		})
 	})
 
 	It("takes the readonly setting from the profile", func() {
@@ -208,4 +240,72 @@ func (b *blockingSource) GetActiveQueries(ctx context.Context) ([]db.Query, erro
 		<-b.release
 	})
 	return nil, nil
+}
+
+// cooldownRule acts once per violation (log, so no database round trip) and
+// then cools down for longer than any spec runs.
+func cooldownRule() []rules.Rule {
+	r, err := rules.BuildRules([]rules.RuleConfig{{Name: "r", Resource: "query", When: `state == "active"`, Action: "log", Cooldown: "1h"}}, false)
+	Expect(err).NotTo(HaveOccurred())
+	return r
+}
+
+func kindsOf(vs []rules.Violation) [][]rules.EventKind {
+	out := make([][]rules.EventKind, 0, len(vs))
+	for _, v := range vs {
+		kinds := make([]rules.EventKind, 0, len(v.Events))
+		for _, ev := range v.Events {
+			kinds = append(kinds, ev.Kind)
+		}
+		out = append(out, kinds)
+	}
+	return out
+}
+
+// flakySource fails every activity read while err is set, and counts polls
+// by outcome. Safe to change while the poller reads it.
+type flakySource struct {
+	dbtest.Fake
+	mu           sync.Mutex
+	queries      []db.Query
+	err          error
+	good, failed int
+}
+
+func (f *flakySource) setErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err, f.good, f.failed = err, 0, 0
+}
+
+func (f *flakySource) setQueries(q []db.Query) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queries = q
+}
+
+func (f *flakySource) goodPolls() int   { f.mu.Lock(); defer f.mu.Unlock(); return f.good }
+func (f *flakySource) failedPolls() int { f.mu.Lock(); defer f.mu.Unlock(); return f.failed }
+
+func (f *flakySource) GetActiveQueries(context.Context) ([]db.Query, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		f.failed++
+		return nil, f.err
+	}
+	f.good++
+	return f.queries, nil
+}
+
+func (f *flakySource) GetTransactions(context.Context) ([]db.Transaction, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return nil, f.err
+}
+
+func (f *flakySource) GetLocks(context.Context) ([]db.Lock, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return nil, f.err
 }
