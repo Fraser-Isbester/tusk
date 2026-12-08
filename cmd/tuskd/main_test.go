@@ -114,9 +114,10 @@ var _ = Describe("evaluate", func() {
 		}
 		sent := []rules.EventKind{rules.EventDetected, rules.EventAction, rules.EventCooldown, rules.EventSent}
 		kinds := func() [][]rules.EventKind {
-			var out [][]rules.EventKind
-			for _, v := range engine.RecentViolations() {
-				var k []rules.EventKind
+			vs := engine.RecentViolations()
+			out := make([][]rules.EventKind, 0, len(vs))
+			for _, v := range vs {
+				k := make([]rules.EventKind, 0, len(v.Events))
 				for _, e := range v.Events {
 					k = append(k, e.Kind)
 				}
@@ -138,7 +139,7 @@ var _ = Describe("evaluate", func() {
 		Expect(kinds()).To(Equal([][]rules.EventKind{sent, sent}))
 
 		evaluate(ctx, engine, snapshot.Snapshot{Queries: []db.Query{}, Transactions: []db.Transaction{}, Locks: []db.Lock{}})
-		closed := append(sent, rules.EventClosed)
+		closed := []rules.EventKind{rules.EventDetected, rules.EventAction, rules.EventCooldown, rules.EventSent, rules.EventClosed}
 		Expect(kinds()).To(Equal([][]rules.EventKind{closed, closed}))
 	})
 })

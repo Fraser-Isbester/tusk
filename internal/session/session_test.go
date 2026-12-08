@@ -197,7 +197,7 @@ var _ = Describe("Session", func() {
 			// A successful tick without the query closes it as usual.
 			flaky.setQueries(nil)
 			Eventually(func() [][]rules.EventKind { return kindsOf(e.RecentViolations()) }).WithTimeout(5 * time.Second).
-				Should(Equal([][]rules.EventKind{append(sent, rules.EventClosed)}))
+				Should(Equal([][]rules.EventKind{{rules.EventDetected, rules.EventAction, rules.EventCooldown, rules.EventSent, rules.EventClosed}}))
 		})
 	})
 
