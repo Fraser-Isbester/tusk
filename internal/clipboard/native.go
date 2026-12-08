@@ -33,9 +33,10 @@ type RunFunc func(ctx context.Context, path string, args []string, stdin string)
 
 // NativeClipboard copies with a native tool found on PATH.
 type NativeClipboard struct {
-	t    tool
-	path string
-	run  RunFunc
+	t       tool
+	path    string
+	run     RunFunc
+	timeout time.Duration
 }
 
 // Name is the tool's name, for diagnostics.
@@ -44,7 +45,7 @@ func (n *NativeClipboard) Name() string { return n.t.name }
 // Copy runs the tool with the sanitized text on its stdin, never through a
 // shell, with a short timeout.
 func (n *NativeClipboard) Copy(text string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), nativeTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), n.timeout)
 	defer cancel()
 	if err := n.run(ctx, n.path, n.t.args, Sanitize(text)); err != nil {
 		return fmt.Errorf("%s: %w", n.t.name, err)
@@ -74,7 +75,7 @@ func execRun(ctx context.Context, path string, args []string, stdin string) erro
 func find(env Env, candidates ...tool) (*NativeClipboard, bool) {
 	for _, t := range candidates {
 		if path, err := env.LookPath(t.name); err == nil && path != "" {
-			return &NativeClipboard{t: t, path: path, run: env.run()}, true
+			return &NativeClipboard{t: t, path: path, run: env.run(), timeout: env.timeout()}, true
 		}
 	}
 	return nil, false
