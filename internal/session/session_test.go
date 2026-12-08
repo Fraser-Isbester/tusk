@@ -182,16 +182,18 @@ var _ = Describe("Session", func() {
 			Eventually(func() [][]rules.EventKind { return kindsOf(e.RecentViolations()) }).WithTimeout(5 * time.Second).
 				Should(Equal([][]rules.EventKind{sent}))
 
-			// Every read fails, as on a dropped connection. Two failed polls
-			// started means the first one's snapshot has been evaluated.
-			flaky.setErr(errors.New("connection reset"))
-			Eventually(flaky.failedPolls).WithTimeout(5 * time.Second).Should(BeNumerically(">=", 2))
+			// Query and lock reads fail, as on a dropped connection. Wait until
+			// the session has consumed a snapshot from a poll that ran wholly
+			// in this mode: Hub.Publish is latest-wins, so counting polls alone
+			// would not prove a failed snapshot was ever evaluated.
+			base := flaky.setErr(errors.New("connection reset"))
+			Eventually(func() bool { return flaky.consumed(s.History, true, base) }).WithTimeout(5 * time.Second).Should(BeTrue())
 			Expect(kindsOf(e.RecentViolations())).To(Equal([][]rules.EventKind{sent}))
 			Expect(e.ViolatedPIDs()).To(HaveKey(7))
 
 			// Recovered: still the same violation, still cooling down.
-			flaky.setErr(nil)
-			Eventually(flaky.goodPolls).WithTimeout(5 * time.Second).Should(BeNumerically(">=", 2))
+			base = flaky.setErr(nil)
+			Eventually(func() bool { return flaky.consumed(s.History, false, base) }).WithTimeout(5 * time.Second).Should(BeTrue())
 			Expect(kindsOf(e.RecentViolations())).To(Equal([][]rules.EventKind{sent}))
 
 			// A successful tick without the query closes it as usual.
@@ -262,20 +264,29 @@ func kindsOf(vs []rules.Violation) [][]rules.EventKind {
 	return out
 }
 
-// flakySource fails every activity read while err is set, and counts polls
-// by outcome. Safe to change while the poller reads it.
+// flakySource fails query and lock reads while err is set. Transaction reads
+// always succeed with one probe transaction per poll, whose PID encodes the
+// mode and poll number, so a spec can see in the session's history which
+// polls' snapshots were consumed. Safe to change while the poller reads it.
 type flakySource struct {
 	dbtest.Fake
-	mu           sync.Mutex
-	queries      []db.Query
-	err          error
-	good, failed int
+	mu      sync.Mutex
+	queries []db.Query
+	err     error
+	polls   int
 }
 
-func (f *flakySource) setErr(err error) {
+const (
+	probeGood   = 1_000_000
+	probeFailed = 2_000_000
+)
+
+// setErr switches mode and returns the poll count at the switch.
+func (f *flakySource) setErr(err error) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.err, f.good, f.failed = err, 0, 0
+	f.err = err
+	return f.polls
 }
 
 func (f *flakySource) setQueries(q []db.Query) {
@@ -284,24 +295,44 @@ func (f *flakySource) setQueries(q []db.Query) {
 	f.queries = q
 }
 
-func (f *flakySource) goodPolls() int   { f.mu.Lock(); defer f.mu.Unlock(); return f.good }
-func (f *flakySource) failedPolls() int { f.mu.Lock(); defer f.mu.Unlock(); return f.failed }
+// consumed reports whether h holds the probe of a poll in the given mode that
+// started after the switch at base. The poll in flight at the switch may mix
+// modes, so it is skipped.
+func (f *flakySource) consumed(h *db.QueryHistory, failed bool, base int) bool {
+	f.mu.Lock()
+	n := f.polls
+	f.mu.Unlock()
+	tag := probeGood
+	if failed {
+		tag = probeFailed
+	}
+	for i := base + 2; i <= n; i++ {
+		if len(h.Get(tag+i, time.Time{})) > 0 {
+			return true
+		}
+	}
+	return false
+}
 
 func (f *flakySource) GetActiveQueries(context.Context) ([]db.Query, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
-		f.failed++
 		return nil, f.err
 	}
-	f.good++
 	return f.queries, nil
 }
 
 func (f *flakySource) GetTransactions(context.Context) ([]db.Transaction, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return nil, f.err
+	f.polls++
+	tag := probeGood
+	if f.err != nil {
+		tag = probeFailed
+	}
+	probe := db.Transaction{ResourceBase: db.ResourceBase{PID: tag + f.polls, State: "idle"}, QueryText: "probe"}
+	return []db.Transaction{probe}, nil
 }
 
 func (f *flakySource) GetLocks(context.Context) ([]db.Lock, error) {
