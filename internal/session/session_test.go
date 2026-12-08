@@ -167,6 +167,40 @@ var _ = Describe("Session", func() {
 			Eventually(func() int { return len(s.Engine().RecentViolations()) }).Should(BeNumerically(">=", 1))
 			Expect(s.Engine().RecentViolations()[0].Target.Backend.PID).To(Equal(7))
 		})
+
+		It("keeps violations open and takes no action while the activity fetch fails", func() {
+			flaky := &flakySource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 7, State: "active"}}}}
+			p := parts()
+			p.Source = flaky
+			p.Rules = cooldownRule()
+			s := session.New(p)
+			s.Start()
+			DeferCleanup(s.Close)
+			e := s.Engine()
+
+			sent := []rules.EventKind{rules.EventDetected, rules.EventAction, rules.EventCooldown, rules.EventSent}
+			Eventually(func() [][]rules.EventKind { return kindsOf(e.RecentViolations()) }).WithTimeout(5 * time.Second).
+				Should(Equal([][]rules.EventKind{sent}))
+
+			// Query and lock reads fail, as on a dropped connection. Wait until
+			// the session has consumed a snapshot from a poll that ran wholly
+			// in this mode: Hub.Publish is latest-wins, so counting polls alone
+			// would not prove a failed snapshot was ever evaluated.
+			base := flaky.setErr(errors.New("connection reset"))
+			Eventually(func() bool { return flaky.consumed(s.History, true, base) }).WithTimeout(5 * time.Second).Should(BeTrue())
+			Expect(kindsOf(e.RecentViolations())).To(Equal([][]rules.EventKind{sent}))
+			Expect(e.ViolatedPIDs()).To(HaveKey(7))
+
+			// Recovered: still the same violation, still cooling down.
+			base = flaky.setErr(nil)
+			Eventually(func() bool { return flaky.consumed(s.History, false, base) }).WithTimeout(5 * time.Second).Should(BeTrue())
+			Expect(kindsOf(e.RecentViolations())).To(Equal([][]rules.EventKind{sent}))
+
+			// A successful tick without the query closes it as usual.
+			flaky.setQueries(nil)
+			Eventually(func() [][]rules.EventKind { return kindsOf(e.RecentViolations()) }).WithTimeout(5 * time.Second).
+				Should(Equal([][]rules.EventKind{{rules.EventDetected, rules.EventAction, rules.EventCooldown, rules.EventSent, rules.EventClosed}}))
+		})
 	})
 
 	It("takes the readonly setting from the profile", func() {
@@ -208,4 +242,101 @@ func (b *blockingSource) GetActiveQueries(ctx context.Context) ([]db.Query, erro
 		<-b.release
 	})
 	return nil, nil
+}
+
+// cooldownRule acts once per violation (log, so no database round trip) and
+// then cools down for longer than any spec runs.
+func cooldownRule() []rules.Rule {
+	r, err := rules.BuildRules([]rules.RuleConfig{{Name: "r", Resource: "query", When: `state == "active"`, Action: "log", Cooldown: "1h"}}, false)
+	Expect(err).NotTo(HaveOccurred())
+	return r
+}
+
+func kindsOf(vs []rules.Violation) [][]rules.EventKind {
+	out := make([][]rules.EventKind, 0, len(vs))
+	for _, v := range vs {
+		kinds := make([]rules.EventKind, 0, len(v.Events))
+		for _, ev := range v.Events {
+			kinds = append(kinds, ev.Kind)
+		}
+		out = append(out, kinds)
+	}
+	return out
+}
+
+// flakySource fails query and lock reads while err is set. Transaction reads
+// always succeed with one probe transaction per poll, whose PID encodes the
+// mode and poll number, so a spec can see in the session's history which
+// polls' snapshots were consumed. Safe to change while the poller reads it.
+type flakySource struct {
+	dbtest.Fake
+	mu      sync.Mutex
+	queries []db.Query
+	err     error
+	polls   int
+}
+
+const (
+	probeGood   = 1_000_000
+	probeFailed = 2_000_000
+)
+
+// setErr switches mode and returns the poll count at the switch.
+func (f *flakySource) setErr(err error) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+	return f.polls
+}
+
+func (f *flakySource) setQueries(q []db.Query) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queries = q
+}
+
+// consumed reports whether h holds the probe of a poll in the given mode that
+// started after the switch at base. The poll in flight at the switch may mix
+// modes, so it is skipped.
+func (f *flakySource) consumed(h *db.QueryHistory, failed bool, base int) bool {
+	f.mu.Lock()
+	n := f.polls
+	f.mu.Unlock()
+	tag := probeGood
+	if failed {
+		tag = probeFailed
+	}
+	for i := base + 2; i <= n; i++ {
+		if len(h.Get(tag+i, time.Time{})) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *flakySource) GetActiveQueries(context.Context) ([]db.Query, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.queries, nil
+}
+
+func (f *flakySource) GetTransactions(context.Context) ([]db.Transaction, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.polls++
+	tag := probeGood
+	if f.err != nil {
+		tag = probeFailed
+	}
+	probe := db.Transaction{ResourceBase: db.ResourceBase{PID: tag + f.polls, State: "idle"}, QueryText: "probe"}
+	return []db.Transaction{probe}, nil
+}
+
+func (f *flakySource) GetLocks(context.Context) ([]db.Lock, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return nil, f.err
 }
