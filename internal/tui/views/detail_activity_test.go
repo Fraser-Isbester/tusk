@@ -31,6 +31,10 @@ var _ = Describe("activity pane lock rows", func() {
 	lockRows := func(locks []db.Lock, queries []db.Query) map[int]activityItem {
 		feed.hub.Publish(snapshot.Snapshot{At: time.Now(), Locks: locks, Queries: queries})
 		items := renderActivityTable(table, shown.ID(), feed, nil)
+		// The app's event loop never runs here, so a detail view that received a
+		// replayed snapshot would block in QueueUpdateDraw. A closed hub still
+		// answers Latest but hands new subscribers a closed channel.
+		feed.hub.Close()
 		lock := map[int]activityItem{}
 		for row, it := range items {
 			if it.kind == actLockPID {
