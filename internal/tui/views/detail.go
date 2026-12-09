@@ -739,15 +739,15 @@ func renderTxnQueriesTable(table *tview.Table, t db.Transaction, history *db.Que
 type activityKind int
 
 const (
-	actLockPID   activityKind = iota // navigate to this PID
+	actLockPID   activityKind = iota // navigate to this backend
 	actViolation                     // manually fire the action
 	actEvent                         // informational, no action
 )
 
 type activityItem struct {
 	kind        activityKind
-	pid         int    // for actLockPID: the target PID to navigate to
-	violationID uint64 // for actViolation: the violation the row shows
+	backend     db.BackendID // for actLockPID: the session to navigate to
+	violationID uint64       // for actViolation: the violation the row shows
 }
 
 // renderActivityTable populates the activity table and returns a row→item map.
@@ -786,7 +786,7 @@ func renderActivityTable(table *tview.Table, id db.BackendID, poller snapshot.Fe
 					fmt.Sprintf("→ blocked by PID %d (%s)", l.BlockingPID, l.BlockingApp)).
 					SetTextColor(theme.ColorRed))
 				table.SetCell(row, 1, tview.NewTableCell(q).SetTextColor(theme.ColorDim).SetExpansion(1))
-				rowMap[row] = activityItem{kind: actLockPID, pid: l.BlockingPID}
+				rowMap[row] = activityItem{kind: actLockPID, backend: l.BlockingID()}
 				row++
 			}
 			for _, l := range blocking {
@@ -794,7 +794,7 @@ func renderActivityTable(table *tview.Table, id db.BackendID, poller snapshot.Fe
 					fmt.Sprintf("→ blocking PID %d (%s)", l.BlockedPID, l.BlockedApp)).
 					SetTextColor(theme.ColorYellow))
 				table.SetCell(row, 1, tview.NewTableCell("").SetExpansion(1))
-				rowMap[row] = activityItem{kind: actLockPID, pid: l.BlockedPID}
+				rowMap[row] = activityItem{kind: actLockPID, backend: l.BlockedID()}
 				row++
 			}
 
@@ -888,7 +888,7 @@ func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, 
 			return
 		}
 		for _, q := range snap.Queries {
-			if q.PID == item.pid {
+			if q.ID().Equal(item.backend) {
 				detail := NewQueryDetailView(q, dbConn, poller, nil, app, engine, k, nav)
 				nav("query-detail", detail)
 				return
