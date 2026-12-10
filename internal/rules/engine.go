@@ -451,7 +451,7 @@ func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint
 	case errors.Is(err, db.ErrBackendGone):
 		return e.skip(vid, fmt.Sprintf("action skipped: target on PID %d is gone or was reused by another backend, transaction or query", pid)), false
 	case errors.Is(err, db.ErrIdentityUnknown):
-		return e.skip(vid, fmt.Sprintf("action skipped: cannot verify the identity of PID %d (its start times are hidden from the monitoring role; grant it pg_read_all_stats or pg_monitor)", pid)), false
+		return e.skip(vid, unknownIdentity(target)), false
 	case db.IsInsufficientPrivilege(err):
 		msg := fmt.Sprintf("action failed: insufficient privilege to signal PID %d (the monitoring role needs pg_signal_backend or membership in the session's role): %s", pid, err.Error())
 		e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventError, Manual: manual, Message: msg})
@@ -464,6 +464,18 @@ func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint
 	msg := fmt.Sprintf("executed %s on PID %d", rule.Action.Name(), pid)
 	e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSent, Manual: manual, Message: msg})
 	return msg, true
+}
+
+// unknownIdentity says why a target could not be verified. A visible session
+// with no transaction or query start (a background worker, or a session that
+// has not run one) has nothing to pin to, and no grant would change that.
+func unknownIdentity(t db.Target) string {
+	pid := t.Backend.PID
+	if t.Scope != db.ScopeBackend && !t.Backend.BackendStart.IsZero() && t.Backend.BackendStart.Unix() != 0 {
+		return fmt.Sprintf("action skipped: PID %d has no %s start recorded (a background worker, or a session that has not run one), so there is no %s to signal", pid, t.Scope, t.Scope)
+	}
+
+	return fmt.Sprintf("action skipped: cannot verify the identity of PID %d (its start times are hidden from the monitoring role; grant it pg_read_all_stats or pg_monitor)", pid)
 }
 
 // NoteSkipped records in the violation's log that an action on it was refused

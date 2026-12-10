@@ -77,6 +77,21 @@ var _ = Describe("Engine action outcomes", func() {
 		Expect(v.LastEvent().Message).To(ContainSubstring("pg_read_all_stats"))
 	})
 
+	It("says a visible session with no query start has none, not that a grant is missing", func() {
+		built, berr := BuildRules([]RuleConfig{{Name: "r", Resource: "query", When: "true", Action: "log"}}, false)
+		Expect(berr).NotTo(HaveOccurred())
+		built[0].Action = failingAction{err: db.ErrIdentityUnknown}
+		engine := NewEngine(built, nil, WithRetention(5*time.Minute, 100))
+		visible := db.ResourceBase{PID: 1, State: "active", BackendStart: time.Now().Add(-time.Hour)}
+		engine.Evaluate(context.Background(), Snapshot{Queries: []db.Query{{ResourceBase: visible, Duration: time.Minute}}})
+
+		vs := engine.RecentViolations()
+		Expect(vs).To(HaveLen(1))
+		Expect(vs[0].LastEvent().Kind).To(Equal(EventSkipped))
+		Expect(vs[0].LastEvent().Message).To(ContainSubstring("no query start"))
+		Expect(vs[0].LastEvent().Message).NotTo(ContainSubstring("pg_read_all_stats"))
+	})
+
 	It("starts no action once the caller is canceled", func() {
 		calls := 0
 		built, err := BuildRules([]RuleConfig{{Name: "r", Resource: "query", When: "true", Action: "log"}}, false)
