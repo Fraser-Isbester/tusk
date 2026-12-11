@@ -46,20 +46,29 @@ var _ = Describe("refresh_interval", func() {
 			Expect(cfg.Profiles["b"].RefreshInterval).To(Equal(2 * time.Second))
 		})
 
-		It("rejects an interval below 500ms and names the profile", func() {
-			_, err := load("profiles:\n  fast: {host: x, refresh_interval: 100ms}\n")
+		resolve := func(body, name string) error {
+			GinkgoHelper()
+			cfg, err := load(body)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = cfg.ResolveProfile(name)
+			return err
+		}
+
+		It("rejects an interval below 500ms when the profile is resolved, and names it", func() {
+			err := resolve("profiles:\n  fast: {host: x, refresh_interval: 100ms}\n", "fast")
 			Expect(err).To(MatchError(ContainSubstring(`profile "fast"`)))
 			Expect(err).To(MatchError(ContainSubstring("below the 500ms minimum")))
 		})
 
-		It("rejects a negative interval", func() {
-			_, err := load("profiles:\n  neg: {host: x, refresh_interval: -1s}\n")
+		It("rejects a negative interval when the profile is resolved", func() {
+			err := resolve("profiles:\n  neg: {host: x, refresh_interval: -1s}\n", "neg")
 			Expect(err).To(MatchError(ContainSubstring(`profile "neg"`)))
 		})
 
-		It("names the first bad profile in name order when several are bad", func() {
-			_, err := load("profiles:\n  zeta: {host: x, refresh_interval: 1ms}\n  alpha: {host: y, refresh_interval: 2ms}\n")
-			Expect(err).To(MatchError(ContainSubstring(`profile "alpha"`)))
+		It("still loads, and resolves a good profile, when another profile is bad", func() {
+			body := "profiles:\n  good: {host: x}\n  fast: {host: y, refresh_interval: 1ms}\n"
+			Expect(resolve(body, "good")).To(Succeed())
+			Expect(resolve(body, "fast")).To(MatchError(ContainSubstring(`profile "fast"`)))
 		})
 	})
 

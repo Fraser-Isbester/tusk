@@ -39,8 +39,11 @@ var _ = Describe("clipboard", func() {
 		Expect(err).To(MatchError(And(ContainSubstring(`"xclip"`), ContainSubstring("auto, osc52, native or off"))))
 	})
 
-	It("rejects an unknown profile value and names the profile", func() {
-		_, err := load("profiles:\n  good: {host: x}\n  odd: {host: y, clipboard: pbcopy}\n")
+	It("rejects an unknown profile value when that profile is resolved, and names it", func() {
+		cfg, err := load("profiles:\n  good: {host: x}\n  odd: {host: y, clipboard: pbcopy}\n")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cfg.ResolveProfile("good")).Error().NotTo(HaveOccurred())
+		_, err = cfg.ResolveProfile("odd")
 		Expect(err).To(MatchError(And(ContainSubstring(`profile "odd"`), ContainSubstring(`"pbcopy"`))))
 	})
 
