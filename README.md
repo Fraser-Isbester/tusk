@@ -274,7 +274,7 @@ There is no TLS or authentication. Bind to localhost or a private interface, nev
 | `tuskd_violations_active` | gauge | `rule` | Violations currently open. |
 | `tuskd_actions_total` | counter | `rule`, `action`, `result` = `executed`, `failed`, `dry_run`, `blocked_audit` | Actions taken. `dry_run` counts firings suppressed by `dry_run: true`; actions triggered manually from the TUI count as `executed` or `failed`. `blocked_audit` (only with `--audit-required`) counts each attempt refused because its intent could not be recorded. Firings suppressed by `cooldown` are not counted. |
 | `tuskd_rules` | gauge | `state` = `enabled`, `disabled` | Rules in the running config. |
-| `tuskd_config_reloads_total` | counter | `result` = `success`, `failure` | `SIGHUP` rule reloads. |
+| `tuskd_config_reloads_total` | counter | `result` = `success`, `failure` | `SIGHUP` reloads of rules, notifiers and `protect:` / action caps. |
 | `tuskd_config_last_reload_success_timestamp_seconds` | gauge | | Last successful config load (startup counts). |
 | `tuskd_audit_write_errors_total` | counter | | Failed audit writes and fsyncs; each failed write is a lost audit event. |
 | `tuskd_audit_healthy` | gauge | | 1 while the last audit write and fsync succeeded, 0 while the audit log is failing (or its reopen failed). |
@@ -412,15 +412,24 @@ Send `SIGHUP` (`systemctl reload tuskd`, or `kill -HUP <pid>`) to:
 - **Reload rules.** `tuskd` re-reads the config file, re-resolves the profile it was started with, and
   swaps in the recompiled rules (honoring `readonly`) and [notifiers](#notifications). It logs one line with the rule counts before and
   after and the names of rules added, removed and changed.
+- **Apply `protect:` and the action caps.** The `protect:` block (`users`, `apps`, `superusers`, `replication`) and
+  `max_actions_per_tick` / `max_actions_per_minute` are swapped in together with the rules, so a tick never runs
+  new rules under old limits. Tightening and loosening both apply. Actions already taken in the current minute
+  still count against the new per-minute cap; a reload does not reset the budget. When they changed, `tuskd`
+  logs which fields (names only, never the protected users or app patterns). A reload waits for the
+  evaluation tick in progress, which can be slow, and that tick finishes under the **old** rules and limits;
+  `tuskd` logs `waiting for the current evaluation tick to finish` and how long it waited.
 - **Reopen the audit file**, so `logrotate` can rotate it by renaming. Stdout auditing is unaffected.
 
-If the config can't be loaded, the profile is missing, a rule fails to compile, a notifier is invalid, or the profile now has no
-rules, `tuskd` logs the reason at error level and keeps running the previous rules. Violations already
+If the config can't be loaded, the profile is missing, a rule fails to compile, a notifier is invalid, `protect:` or a cap is invalid, or the profile now has no
+rules, `tuskd` logs the reason at error level, counts a failed reload, and keeps running the previous rules and safety limits. Violations already
 recorded for a removed rule stay in the history until they expire.
 
 Connection settings (`url`, `host`, `port`, `user`, `password`, `database`, `sslmode`, `connect`) are
 **not** reloaded: if they changed, `tuskd` logs a warning (without the values) that a restart is
-required, and still applies the rule changes. Command-line flags such as `--interval` also need a restart.
+required, and still applies the rule changes. `readonly` is likewise fixed at startup: if it changed,
+`tuskd` logs a warning that a restart is required (the rules are recompiled with the new value, but the engine and
+database keep the startup setting). Command-line flags such as `--interval` also need a restart.
 
 ```
 /var/log/tuskd/audit.jsonl {

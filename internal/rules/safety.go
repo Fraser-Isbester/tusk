@@ -256,6 +256,7 @@ func (c *roleCache) lookup(name string) (db.RoleAttr, error) {
 // uses it for rule actions; the TUI uses the same code to refuse a kill before
 // offering a confirmation, so the two cannot drift.
 type Guards struct {
+	smu     sync.RWMutex // guards safety, which Engine.Reload replaces
 	safety  Safety
 	dir     Directory
 	roles   *roleCache
@@ -273,7 +274,24 @@ func newGuards(s Safety, dir Directory, now func() time.Time, timeout time.Durat
 	return &Guards{safety: s, dir: dir, roles: &roleCache{dir: dir, now: now}, timeout: timeout}
 }
 
-func (g *Guards) needsRoles() bool { return g.safety.Superusers || g.safety.Replication }
+// limits returns the current safety settings.
+func (g *Guards) limits() Safety {
+	g.smu.RLock()
+	defer g.smu.RUnlock()
+	return g.safety
+}
+
+// setSafety replaces the limits. The role cache and its history are kept.
+func (g *Guards) setSafety(s Safety) {
+	g.smu.Lock()
+	g.safety = s
+	g.smu.Unlock()
+}
+
+func (g *Guards) needsRoles() bool {
+	s := g.limits()
+	return s.Superusers || s.Replication
+}
 
 // Refresh reloads the role attributes when they are due. It queries the
 // database, so call it off the UI goroutine (Check never does).
@@ -306,10 +324,11 @@ func (g *Guards) Check(s Subject) *Refusal {
 // SignalGuard is the guard to put on a db.Target, so the database re-checks
 // the session's role and backend type atomically with the signal.
 func (g *Guards) SignalGuard() db.Guard {
+	s := g.limits()
 	return db.Guard{
 		ClientBackendOnly: true,
-		NotSuperuser:      g.safety.Superusers,
-		NotReplication:    g.safety.Replication,
+		NotSuperuser:      s.Superusers,
+		NotReplication:    s.Replication,
 	}
 }
 
@@ -324,6 +343,7 @@ func (v Violation) Subject() Subject { return subjectOf(v) }
 
 // check returns the guard that stops a cancel/terminate of subj, or nil.
 func (g *Guards) check(subj Subject) *block {
+	safety := g.limits()
 	if subj.BackendType != clientBackend {
 		if subj.BackendType == "" {
 			// Hidden from roles without pg_read_all_stats, like start times.
@@ -335,23 +355,23 @@ func (g *Guards) check(subj Subject) *block {
 	if subj.App == ownAppName || (g.dir != nil && g.dir.OwnBackend(subj.PID)) {
 		return &block{guardSelf, fmt.Sprintf("PID %d is one of tusk's own connections", subj.PID)}
 	}
-	if slices.Contains(g.safety.Users, subj.User) {
+	if slices.Contains(safety.Users, subj.User) {
 		return &block{guardUsers, fmt.Sprintf("role %q is listed in protect.users", subj.User)}
 	}
-	for _, pat := range g.safety.Apps {
+	for _, pat := range safety.Apps {
 		if matchGlob(pat, subj.App) {
 			return &block{guardApps, fmt.Sprintf("application_name %q matches protect.apps pattern %q", subj.App, pat)}
 		}
 	}
-	if g.needsRoles() {
+	if safety.Superusers || safety.Replication {
 		attr, err := g.roles.lookup(subj.User)
 		if err != nil {
 			return &block{guardRoleLookup, fmt.Sprintf("cannot check protected roles for PID %d: %v", subj.PID, err)}
 		}
-		if g.safety.Superusers && attr.Superuser {
+		if safety.Superusers && attr.Superuser {
 			return &block{guardSuperusers, fmt.Sprintf("role %q is a superuser", subj.User)}
 		}
-		if g.safety.Replication && attr.Replication {
+		if safety.Replication && attr.Replication {
 			return &block{guardReplication, fmt.Sprintf("role %q has the replication attribute", subj.User)}
 		}
 	}
