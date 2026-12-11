@@ -726,7 +726,7 @@ profiles:
 **Defaults apply when the block is absent.** Existing configs whose rules target sessions
 of superusers or replication roles stop acting on them after upgrading; set
 `protect: {superusers: false}` to restore the old behavior. The active protections are
-logged at startup. `protect.self` cannot be disabled (the config is rejected). Managed
+logged at startup. `protect.self` cannot be disabled (a profile that tries is rejected when it is used). Managed
 services' admin roles (`rds_superuser`, `cloudsqlsuperuser`) are not `rolsuper`: list the
 roles that carry them under `users:`. Role attributes are read from `pg_roles` and
 refreshed about once a minute; if they cannot be read, cancel and terminate are skipped.

@@ -76,11 +76,15 @@ profiles:
 		Expect(s.Replication).To(BeFalse())
 	})
 
-	DescribeTable("rejects at load",
+	DescribeTable("rejects when the profile is resolved, while other profiles still load",
 		func(body, msg string) {
-			write(body)
-			_, err := config.Load()
+			write(body + "  ok:\n    host: x\n")
+			cfg, err := config.Load()
+			Expect(err).NotTo(HaveOccurred())
+			_, err = cfg.ResolveProfile("dev")
 			Expect(err).To(MatchError(And(ContainSubstring(`profile "dev"`), ContainSubstring(msg))))
+			_, err = cfg.ResolveProfile("ok")
+			Expect(err).NotTo(HaveOccurred())
 		},
 		Entry("protect.self: false", "profiles:\n  dev:\n    protect:\n      self: false\n", "protect.self cannot be disabled"),
 		Entry("a negative cap", "profiles:\n  dev:\n    max_actions_per_tick: -1\n", "max_actions_per_tick"),
