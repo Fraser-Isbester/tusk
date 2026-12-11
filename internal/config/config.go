@@ -157,7 +157,7 @@ func Load() (*Config, error) {
 			if loadErr != nil {
 				return nil, loadErr
 			}
-			if err := validateProfiles(cfg); err != nil {
+			if err := validateTopLevel(cfg); err != nil {
 				return nil, fmt.Errorf("config %s: %w", cfgPath, err)
 			}
 			return cfg, nil
@@ -261,6 +261,9 @@ func (c *Config) ResolveProfile(name string) (Profile, error) {
 		return Profile{}, fmt.Errorf("profile %q not found", name)
 	}
 	if err := p.Validate(name); err != nil {
+		return Profile{}, err
+	}
+	if err := validateProfile(name, p); err != nil {
 		return Profile{}, err
 	}
 	return p, nil

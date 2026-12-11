@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -37,35 +36,44 @@ func ResolveRefreshInterval(override, profile time.Duration) (time.Duration, err
 	return d, nil
 }
 
-// validateProfiles checks every profile, in name order so the reported error
-// is stable, and names the offending profile: its refresh_interval, and its
-// safety settings, so a bad protect: block fails at load rather than at the
-// first action.
-func validateProfiles(cfg *Config) error {
+// validateTopLevel checks the settings that apply to every profile, so a bad
+// one fails at load.
+func validateTopLevel(cfg *Config) error {
 	if _, err := clipboard.ParseMode(cfg.Clipboard); err != nil {
 		return err
 	}
 	if _, err := ParseExplain(cfg.Explain); err != nil {
 		return err
 	}
-	names := make([]string, 0, len(cfg.Profiles))
-	for name := range cfg.Profiles {
-		names = append(names, name)
+	return nil
+}
+
+// InvalidProfileError reports a profile whose own settings are bad. Unlike a
+// missing profile, the setup screen cannot fix it, so callers fail on it.
+type InvalidProfileError struct {
+	Name string
+	Err  error
+}
+
+func (e *InvalidProfileError) Error() string { return fmt.Sprintf("profile %q: %s", e.Name, e.Err) }
+func (e *InvalidProfileError) Unwrap() error { return e.Err }
+
+// validateProfile checks one profile's refresh_interval, safety, clipboard and
+// explain settings and names the profile. It runs when the profile is
+// resolved, not at load, so one bad profile does not stop another from
+// starting.
+func validateProfile(name string, p Profile) error {
+	if _, err := ResolveRefreshInterval(0, p.RefreshInterval); err != nil {
+		return &InvalidProfileError{Name: name, Err: err}
 	}
-	sort.Strings(names)
-	for _, name := range names {
-		if _, err := ResolveRefreshInterval(0, cfg.Profiles[name].RefreshInterval); err != nil {
-			return fmt.Errorf("profile %q: %w", name, err)
-		}
-		if _, err := cfg.Profiles[name].Safety(); err != nil {
-			return fmt.Errorf("profile %q: %w", name, err)
-		}
-		if _, err := clipboard.ParseMode(cfg.Profiles[name].Clipboard); err != nil {
-			return fmt.Errorf("profile %q: %w", name, err)
-		}
-		if _, err := ParseExplain(cfg.Profiles[name].Explain); err != nil {
-			return fmt.Errorf("profile %q: %w", name, err)
-		}
+	if _, err := p.Safety(); err != nil {
+		return &InvalidProfileError{Name: name, Err: err}
+	}
+	if _, err := clipboard.ParseMode(p.Clipboard); err != nil {
+		return &InvalidProfileError{Name: name, Err: err}
+	}
+	if _, err := ParseExplain(p.Explain); err != nil {
+		return &InvalidProfileError{Name: name, Err: err}
 	}
 	return nil
 }
