@@ -92,7 +92,11 @@ var _ = Describe("Safety", func() {
 		cfg.Name, cfg.Resource, cfg.When, cfg.Action = "r", "query", "true", name
 		rule := compile(cfg, false)
 		action = &recordingAction{name: name}
-		rule.Action = action
+		if name != "log" {
+			// The log action is the one executor the guards and caps never apply
+			// to, so it stays the real *LogAction; assert on its events instead.
+			rule.Action = action
+		}
 		opts := append([]rules.Option{rules.WithSafety(safety), rules.WithDirectory(dir)}, extra...)
 		return rules.NewEngine([]rules.Rule{rule}, nil, opts...)
 	}
@@ -131,7 +135,7 @@ var _ = Describe("Safety", func() {
 			q := clientQuery(1, "root", "tusk")
 			q.BackendType = "walsender"
 			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q}})
-			Expect(action.signaled()).To(Equal([]int{1}))
+			Expect(violationFor(engine, 1).LastEvent().Kind).To(Equal(rules.EventSent))
 			Expect(eventMessages(violationFor(engine, 1), rules.EventSkipped)).To(BeEmpty())
 		})
 
@@ -211,7 +215,7 @@ var _ = Describe("Safety", func() {
 		It("never applies to the log action", func() {
 			engine := build("log", rules.RuleConfig{}, rules.Safety{Users: []string{"root"}, Superusers: true})
 			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{clientQuery(1, "root", "tusk")}})
-			Expect(action.signaled()).To(Equal([]int{1}))
+			Expect(violationFor(engine, 1).LastEvent().Kind).To(Equal(rules.EventSent))
 		})
 	})
 
@@ -368,7 +372,9 @@ var _ = Describe("Safety", func() {
 		It("does not cap the log action or dry-run", func() {
 			engine := build("log", rules.RuleConfig{}, rules.Safety{MaxActionsPerTick: 1})
 			engine.Evaluate(ctx, clientSnap(1, 2, 3))
-			Expect(action.signaled()).To(Equal([]int{1, 2, 3}))
+			for _, pid := range []int{1, 2, 3} {
+				Expect(violationFor(engine, pid).LastEvent().Kind).To(Equal(rules.EventSent))
+			}
 
 			engine = build("terminate", rules.RuleConfig{DryRun: true}, rules.Safety{MaxActionsPerTick: 1})
 			engine.Evaluate(ctx, clientSnap(1, 2, 3))
