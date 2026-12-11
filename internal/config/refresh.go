@@ -48,22 +48,32 @@ func validateTopLevel(cfg *Config) error {
 	return nil
 }
 
+// InvalidProfileError reports a profile whose own settings are bad. Unlike a
+// missing profile, the setup screen cannot fix it, so callers fail on it.
+type InvalidProfileError struct {
+	Name string
+	Err  error
+}
+
+func (e *InvalidProfileError) Error() string { return fmt.Sprintf("profile %q: %s", e.Name, e.Err) }
+func (e *InvalidProfileError) Unwrap() error { return e.Err }
+
 // validateProfile checks one profile's refresh_interval, safety, clipboard and
 // explain settings and names the profile. It runs when the profile is
 // resolved, not at load, so one bad profile does not stop another from
 // starting.
 func validateProfile(name string, p Profile) error {
 	if _, err := ResolveRefreshInterval(0, p.RefreshInterval); err != nil {
-		return fmt.Errorf("profile %q: %w", name, err)
+		return &InvalidProfileError{Name: name, Err: err}
 	}
 	if _, err := p.Safety(); err != nil {
-		return fmt.Errorf("profile %q: %w", name, err)
+		return &InvalidProfileError{Name: name, Err: err}
 	}
 	if _, err := clipboard.ParseMode(p.Clipboard); err != nil {
-		return fmt.Errorf("profile %q: %w", name, err)
+		return &InvalidProfileError{Name: name, Err: err}
 	}
 	if _, err := ParseExplain(p.Explain); err != nil {
-		return fmt.Errorf("profile %q: %w", name, err)
+		return &InvalidProfileError{Name: name, Err: err}
 	}
 	return nil
 }

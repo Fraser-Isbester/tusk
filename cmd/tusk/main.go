@@ -153,6 +153,10 @@ func establish(opener session.Opener, cfg *config.Config, profileFlag string, ar
 		spec.Profile.URL = args[0]
 	} else {
 		profile, err := cfg.ResolveProfile(profileFlag)
+		var bad *config.InvalidProfileError
+		if errors.As(err, &bad) {
+			return nil, "", err
+		}
 		if err != nil {
 			return nil, err.Error(), nil
 		}
