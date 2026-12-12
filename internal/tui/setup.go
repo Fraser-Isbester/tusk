@@ -11,6 +11,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/health"
+	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/session"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
@@ -61,6 +62,7 @@ func RunSetup(cfg *config.Config, opener session.Opener, reason string) (*SetupR
 	command := ""
 	user, pass, dbname, sslmode := "", "", "", "disable"
 	save := true
+	starter := true
 
 	var result *SetupResult
 	var rebuild func()
@@ -121,6 +123,13 @@ func RunSetup(cfg *config.Config, opener session.Opener, reason string) (*SetupR
 				if cfg.Profiles == nil {
 					cfg.Profiles = map[string]config.Profile{}
 				}
+				if starter {
+					// The session already runs without them; they are all
+					// dry_run, so they take effect from the next start.
+					if p, err := addStarterRules(profileName, profile); err == nil {
+						profile = p
+					}
+				}
 				cfg.Profiles[profileName] = profile
 				if cfg.DefaultProfile == "" {
 					cfg.DefaultProfile = profileName
@@ -155,6 +164,7 @@ func RunSetup(cfg *config.Config, opener session.Opener, reason string) (*SetupR
 			addCredFields(form, &user, &pass, &dbname, &sslmode)
 		}
 		form.AddCheckbox("Save profile", save, func(c bool) { save = c })
+		form.AddCheckbox("Add starter rules (dry run)", starter, func(c bool) { starter = c })
 		form.AddButton("Connect", connectFn)
 		form.AddButton("Quit", func() { app.Stop() })
 		app.SetFocus(form)
@@ -184,6 +194,24 @@ func RunSetup(cfg *config.Config, opener session.Opener, reason string) (*SetupR
 		return nil, false
 	}
 	return result, result != nil
+}
+
+// addStarterRules adds the starter rule pack, every rule dry_run, to a profile
+// saved from setup, on disk and in the returned profile. A profile that
+// already has rules of its own is left as it is.
+func addStarterRules(name string, p config.Profile) (config.Profile, error) {
+	if len(p.Rules) > 0 {
+		return p, nil
+	}
+	pack, err := rules.StarterRules()
+	if err != nil {
+		return p, err
+	}
+	if err := config.AddProfileRulesYAML(name, rules.StarterYAML()); err != nil {
+		return p, err
+	}
+	p.Rules = pack
+	return p, nil
 }
 
 // addCredFields adds the shared credential/database fields used by tunnel methods.
