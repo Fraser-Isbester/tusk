@@ -60,7 +60,9 @@ type App struct {
 	// invalid. colorWarning holds the one-time notice for an invalid value.
 	profileColor tcell.Color
 	colorWarning string
-	config       *config.Config
+	// startupNotice is shown once when Run starts (WithStartupNotice).
+	startupNotice string
+	config        *config.Config
 
 	layout    *tview.Flex
 	header    *tview.TextView
@@ -163,6 +165,13 @@ type options struct {
 	open      func(ctx context.Context, spec session.Spec) (*session.Session, error)
 
 	explainOff bool
+	notice     string
+}
+
+// WithStartupNotice has the main screen open with msg in a message box, for a
+// problem found before it started, such as one setup hit after connecting.
+func WithStartupNotice(msg string) Option {
+	return func(o *options) { o.notice = msg }
 }
 
 // WithOpener sets how :profile and :db build the next session. cmd/tusk
@@ -197,6 +206,7 @@ func NewApp(sess *session.Session, cfg *config.Config, opts ...Option) *App {
 		explainerOverride: o.explainer,
 		explainOffForced:  o.explainOff,
 		clipOverride:      o.clip,
+		startupNotice:     o.notice,
 	}
 	if a.open == nil {
 		a.open = session.Opener{Config: cfg}.Open
@@ -835,6 +845,13 @@ func (a *App) profileLabel() string {
 		return fmt.Sprintf("[white]%s[-]", a.profile)
 	}
 	return fmt.Sprintf("[%s:%s:b] %s [-:-:-]", theme.ContrastFg(a.profileColor), theme.Hex(a.profileColor), a.profile)
+}
+
+// takeStartupNotice returns the startup notice once, then "".
+func (a *App) takeStartupNotice() string {
+	n := a.startupNotice
+	a.startupNotice = ""
+	return n
 }
 
 // takeColorWarning returns the invalid-color notice once, then "".
@@ -1711,6 +1728,9 @@ func (a *App) Run() error {
 	if w := a.takeColorWarning(); w != "" {
 		// Queued from a goroutine: QueueUpdate blocks until the loop runs.
 		go a.ui.QueueUpdate(func() { a.showMessage("Invalid profile color", w) })
+	}
+	if n := a.takeStartupNotice(); n != "" {
+		go a.ui.QueueUpdate(func() { a.showMessage("Setup", n) })
 	}
 
 	a.app.SetRoot(a.layout, true)

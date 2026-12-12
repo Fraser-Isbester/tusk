@@ -54,4 +54,41 @@ var _ = Describe("Setup's starter rules", func() {
 		Expect(got.Rules).To(Equal(own))
 		Expect(saved("old").Rules).To(HaveLen(1))
 	})
+
+	It("reports, rather than drops, a starter pack that could not be added", func() {
+		// On disk the profile has rules the in-memory copy does not, as when
+		// the file was edited after tusk read it: the pack is refused.
+		own := []rules.RuleConfig{{Name: "mine", Resource: "query", When: "true", Action: "log"}}
+		Expect(config.SaveProfile("edited", config.Profile{Host: "h"})).To(Succeed())
+		Expect(config.SaveProfileRules("edited", own)).To(Succeed())
+
+		cfg := &config.Config{}
+		conn := config.Profile{Host: "h"}
+		got, warning := saveFromSetup(cfg, "edited", conn, conn, true)
+		Expect(warning).To(ContainSubstring("starter rules were not added"))
+		Expect(got.Rules).To(BeEmpty())
+		Expect(cfg.Profiles).To(HaveKey("edited"), "the profile itself was saved")
+	})
+
+	It("saves with the starter pack and no warning", func() {
+		cfg := &config.Config{}
+		conn := config.Profile{Host: "h"}
+		got, warning := saveFromSetup(cfg, "fresh", conn, conn, true)
+		Expect(warning).To(BeEmpty())
+		Expect(got.Rules).NotTo(BeEmpty())
+		Expect(cfg.DefaultProfile).To(Equal("fresh"))
+	})
+})
+
+var _ = Describe("startup notice", func() {
+	It("is shown once", func() {
+		a := NewApp(testSession("prod", ""), nil, WithStartupNotice("connected, but the starter rules were not added"))
+		DeferCleanup(func() {
+			for _, v := range a.viewMap {
+				v.Stop()
+			}
+		})
+		Expect(a.takeStartupNotice()).To(ContainSubstring("starter rules"))
+		Expect(a.takeStartupNotice()).To(BeEmpty())
+	})
 })
