@@ -847,11 +847,20 @@ func (a *App) profileLabel() string {
 	return fmt.Sprintf("[%s:%s:b] %s [-:-:-]", theme.ContrastFg(a.profileColor), theme.Hex(a.profileColor), a.profile)
 }
 
-// takeStartupNotice returns the startup notice once, then "".
-func (a *App) takeStartupNotice() string {
-	n := a.startupNotice
+// takeStartupMessage returns, once, what Run shows in a message box at
+// start: the invalid-color warning, the startup notice, or both in one box,
+// since two boxes would share one page and the first would be lost.
+func (a *App) takeStartupMessage() (title, msg string) {
+	color, notice := a.takeColorWarning(), a.startupNotice
 	a.startupNotice = ""
-	return n
+	switch {
+	case color != "" && notice != "":
+		return "Before you start", color + "\n\n" + notice
+	case color != "":
+		return "Invalid profile color", color
+	default:
+		return "Setup", notice
+	}
 }
 
 // takeColorWarning returns the invalid-color notice once, then "".
@@ -1725,12 +1734,9 @@ func (a *App) Run() error {
 	a.sess.Start()
 	a.startRuntime()
 
-	if w := a.takeColorWarning(); w != "" {
+	if title, msg := a.takeStartupMessage(); msg != "" {
 		// Queued from a goroutine: QueueUpdate blocks until the loop runs.
-		go a.ui.QueueUpdate(func() { a.showMessage("Invalid profile color", w) })
-	}
-	if n := a.takeStartupNotice(); n != "" {
-		go a.ui.QueueUpdate(func() { a.showMessage("Setup", n) })
+		go a.ui.QueueUpdate(func() { a.showMessage(title, msg) })
 	}
 
 	a.app.SetRoot(a.layout, true)

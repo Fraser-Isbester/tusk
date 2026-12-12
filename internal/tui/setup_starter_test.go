@@ -88,7 +88,23 @@ var _ = Describe("startup notice", func() {
 				v.Stop()
 			}
 		})
-		Expect(a.takeStartupNotice()).To(ContainSubstring("starter rules"))
-		Expect(a.takeStartupNotice()).To(BeEmpty())
+		title, msg := a.takeStartupMessage()
+		Expect(title).To(Equal("Setup"))
+		Expect(msg).To(ContainSubstring("starter rules"))
+		_, msg = a.takeStartupMessage()
+		Expect(msg).To(BeEmpty())
+	})
+
+	It("shares one message box with an invalid profile color, so neither replaces the other", func() {
+		a := NewApp(testSession("prod", "not-a-color"), nil, WithStartupNotice("the starter rules were not added"))
+		DeferCleanup(func() {
+			for _, v := range a.viewMap {
+				v.Stop()
+			}
+		})
+		_, msg := a.takeStartupMessage()
+		Expect(msg).To(And(ContainSubstring(`"not-a-color"`), ContainSubstring("starter rules were not added")))
+		_, msg = a.takeStartupMessage()
+		Expect(msg).To(BeEmpty())
 	})
 })
