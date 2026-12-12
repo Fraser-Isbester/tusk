@@ -73,7 +73,10 @@ profile's `refresh_interval`.
 profile (`tusk -P nope`), or an unreachable database — tusk drops into an
 interactive setup screen instead of erroring out. Enter a connection (or a
 tunnel, see below), and tusk validates it and optionally saves it as a profile
-so the next launch connects straight through.
+so the next launch connects straight through. When it saves a profile that has
+no rules yet, setup also adds the starter rule pack (see `tusk rules init`),
+every rule `dry_run: true`, unless you untick **Add starter rules**. The rules
+take effect from the next launch.
 
 ## Required privileges
 
