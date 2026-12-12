@@ -60,12 +60,13 @@ func main() {
 			if err != nil {
 				return err
 			}
+			var notice string
 			if sess == nil {
 				res, ok := tui.RunSetup(cfg, opener, reason)
 				if !ok {
 					return nil // user quit setup
 				}
-				sess = res.Session
+				sess, notice = res.Session, res.Warning
 			}
 			// The TUI closes whichever session is current when it exits; this
 			// covers the paths that never get that far. Close is idempotent.
@@ -78,7 +79,7 @@ func main() {
 				}
 			}
 
-			app := tui.NewApp(sess, cfg, tui.WithOpener(opener.Open))
+			app := tui.NewApp(sess, cfg, tui.WithOpener(opener.Open), tui.WithStartupNotice(notice))
 			if err := app.Run(); err != nil {
 				return fmt.Errorf("running tusk: %w", err)
 			}
