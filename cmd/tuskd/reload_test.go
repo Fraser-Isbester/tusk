@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,24 @@ import (
 	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
+
+// blockingAction is a signal action whose first Execute announces itself and
+// waits for release, to hold an evaluation tick open.
+type blockingAction struct {
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (a *blockingAction) Name() string { return "terminate" }
+
+func (a *blockingAction) Execute(context.Context, db.Source, db.Target) error {
+	a.once.Do(func() {
+		close(a.entered)
+		<-a.release
+	})
+	return nil
+}
 
 const secretPassword = "hunter2-s3cret"
 
@@ -66,7 +85,7 @@ var _ = Describe("reloader", func() {
 		built, err := rules.BuildRules(p.Rules, p.Readonly)
 		Expect(err).NotTo(HaveOccurred())
 		engine = rules.NewEngine(built, nil, rules.WithRetention(5*time.Minute, 100))
-		return &reloader{load: config.Load, profile: resolvedProfileName(cfg, profile), engine: engine, reopenAudit: reopen, conn: connectionOf(p)}
+		return &reloader{load: config.Load, profile: resolvedProfileName(cfg, profile), engine: engine, reopenAudit: reopen, conn: connectionOf(p), readonly: p.Readonly}
 	}
 
 	BeforeEach(func() {
@@ -219,6 +238,148 @@ var _ = Describe("reloader", func() {
 		writeConfig("default_profile: q\nprofiles:\n  q:\n    url: x\n    rules:\n      - {name: q-rule, resource: query, when: 'true', action: log}\n  p:\n    url: x\n" + baseRules)
 		Expect(rl.Reload()).To(Succeed())
 		Expect(ruleNames()).To(Equal([]string{"slow-query", "long-tx"}))
+	})
+
+	Describe("protect: block", func() {
+		const protectedURL = "postgres://u:" + secretPassword + "@h/db"
+
+		It("applies a changed protect: block on reload and names only the fields", func() {
+			Expect(engine.Safety()).To(Equal(rules.DefaultSafety()))
+			writeConfig("default_profile: p\nprofiles:\n  p:\n    url: \"" + protectedURL + "\"\n" +
+				"    max_actions_per_tick: 2\n    max_actions_per_minute: 7\n" +
+				"    protect:\n      users: [billing-owner]\n      apps: ['pg_dump*']\n      superusers: false\n" + baseRules)
+			Expect(rl.Reload()).To(Succeed())
+
+			s := engine.Safety()
+			Expect(s.Users).To(Equal([]string{"billing-owner"}))
+			Expect(s.Apps).To(Equal([]string{"pg_dump*"}))
+			Expect(s.Superusers).To(BeFalse())
+			Expect(s.MaxActionsPerTick).To(Equal(2))
+			Expect(s.MaxActionsPerMinute).To(Equal(7))
+			out := logs.String()
+			Expect(out).To(ContainSubstring("safety settings changed and applied"))
+			Expect(out).To(ContainSubstring("protect.superusers,protect.users,protect.apps,max_actions_per_tick,max_actions_per_minute"))
+			Expect(out).NotTo(ContainSubstring("billing-owner"))
+			Expect(out).NotTo(ContainSubstring("pg_dump"))
+		})
+
+		It("does not log a safety change when protect: is unchanged", func() {
+			Expect(rl.Reload()).To(Succeed())
+			Expect(logs.String()).NotTo(ContainSubstring("safety settings"))
+		})
+
+		It("keeps the old rules and the old safety when protect: is invalid", func() {
+			writeConfig("default_profile: p\nprofiles:\n  p:\n    url: x\n    protect:\n      users: [\"\"]\n" +
+				strings.Replace(baseRules, "1s", "9s", 1))
+			err := rl.Reload()
+			Expect(err).To(MatchError(ContainSubstring("protect")))
+			Expect(engine.Safety()).To(Equal(rules.DefaultSafety()))
+			Expect(engine.Rules()[0].Expression).To(Equal("duration > duration('1s')"))
+			Expect(logs.String()).To(ContainSubstring("keeping previous rules"))
+		})
+
+		It("keeps everything when a cap is negative", func() {
+			writeConfig("default_profile: p\nprofiles:\n  p:\n    url: x\n    max_actions_per_minute: -1\n" + baseRules)
+			Expect(rl.Reload()).To(HaveOccurred())
+			Expect(engine.Safety()).To(Equal(rules.DefaultSafety()))
+		})
+
+		// The config package validates protect: on load, so these specs inject
+		// profiles that bypass it and reach the reloader's own check.
+		injected := func(p config.Profile) func() (*config.Config, error) {
+			p.URL = "x"
+			p.Rules = []rules.RuleConfig{{Name: "slow-query", Resource: "query", When: "true", Action: "log"}}
+			return func() (*config.Config, error) {
+				return &config.Config{Profiles: map[string]config.Profile{"p": p}}, nil
+			}
+		}
+		neg := -1
+
+		DescribeTable("fails closed on a protect: block the loader did not validate",
+			func(p config.Profile) {
+				rl.load = injected(p)
+				before := engine.Safety()
+				err := rl.Reload()
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(HavePrefix("protect:"))
+				Expect(err.Error()).NotTo(ContainSubstring("loading config"))
+				Expect(engine.Safety()).To(Equal(before))
+				Expect(ruleNames()).To(Equal([]string{"slow-query", "long-tx"}))
+				Expect(engine.Rules()[0].Expression).To(Equal("duration > duration('1s')"))
+			},
+			Entry("empty protected user", config.Profile{Protect: &rules.ProtectConfig{Users: []string{""}}}),
+			Entry("glob in protected user", config.Profile{Protect: &rules.ProtectConfig{Users: []string{"a*"}}}),
+			Entry("negative per-minute cap", config.Profile{MaxActionsPerMinute: &neg}),
+		)
+
+		It("warns, and reports the wait, when a reload has to wait for the tick in progress", func() {
+			built, err := rules.BuildRules([]rules.RuleConfig{{Name: "blk", Resource: "query", When: "true", Action: "terminate"}}, false)
+			Expect(err).NotTo(HaveOccurred())
+			blocker := &blockingAction{entered: make(chan struct{}), release: make(chan struct{})}
+			built[0].Action = blocker
+			eng := rules.NewEngine(built, nil, rules.WithSafety(rules.Safety{}))
+			wrl := &reloader{load: config.Load, profile: "p", engine: eng}
+
+			tickDone := make(chan struct{})
+			go func() {
+				defer GinkgoRecover()
+				defer close(tickDone)
+				eng.Evaluate(context.Background(), rules.Snapshot{Queries: []db.Query{{
+					ResourceBase: db.ResourceBase{PID: 1, State: "active", BackendType: "client backend"},
+				}}})
+			}()
+			Eventually(blocker.entered).Should(BeClosed())
+
+			reloaded := make(chan error, 1)
+			go func() { reloaded <- wrl.Reload() }()
+			Eventually(logs.String).Should(ContainSubstring("waiting for the current evaluation tick to finish"))
+			Consistently(reloaded, 100*time.Millisecond).ShouldNot(Receive())
+			Expect(logs.String()).NotTo(ContainSubstring("new rules and limits are live"))
+
+			close(blocker.release)
+			Eventually(tickDone).Should(BeClosed())
+			Eventually(reloaded).Should(Receive(BeNil()))
+			Expect(logs.String()).To(ContainSubstring("new rules and limits are live"))
+			Expect(logs.String()).To(ContainSubstring("waited="))
+		})
+
+		It("does not mention waiting when no tick is running", func() {
+			Expect(rl.Reload()).To(Succeed())
+			Expect(logs.String()).NotTo(ContainSubstring("waiting for the current evaluation tick"))
+		})
+	})
+
+	Describe("readonly", func() {
+		It("warns that a changed readonly needs a restart, and says nothing when unchanged", func() {
+			Expect(rl.Reload()).To(Succeed())
+			Expect(logs.String()).NotTo(ContainSubstring("readonly changed"))
+
+			writeConfig("default_profile: p\nprofiles:\n  p:\n    url: x\n    readonly: true\n" + baseRules)
+			Expect(rl.Reload()).To(Succeed())
+			out := logs.String()
+			Expect(out).To(ContainSubstring("level=WARN"))
+			Expect(out).To(ContainSubstring("readonly changed; restart tuskd to apply it"))
+		})
+	})
+
+	It("diffSafety covers every field of rules.Safety", func() {
+		t := reflect.TypeOf(rules.Safety{})
+		for i := 0; i < t.NumField(); i++ {
+			after := reflect.New(t).Elem()
+			f := after.Field(i)
+			switch f.Kind() {
+			case reflect.Bool:
+				f.SetBool(true)
+			case reflect.Int:
+				f.SetInt(3)
+			case reflect.Slice:
+				f.Set(reflect.ValueOf([]string{"x"}))
+			default:
+				Fail("unhandled Safety field kind for " + t.Field(i).Name + "; teach this spec and diffSafety about it")
+			}
+			Expect(diffSafety(rules.Safety{}, after.Interface().(rules.Safety))).NotTo(BeEmpty(),
+				"diffSafety does not report a change to Safety.%s", t.Field(i).Name)
+		}
 	})
 
 	Describe("audit reopen", func() {

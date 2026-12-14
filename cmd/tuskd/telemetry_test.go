@@ -329,6 +329,47 @@ var _ = Describe("telemetry", func() {
 			Expect(out).To(sample(`tuskd_violations_active{rule="long-tx"}`, "0"))
 		})
 
+		It("counts a reload that only changes protect: as a success", func() {
+			clock.Advance(time.Hour)
+			write("default_profile: p\nprofiles:\n  p:\n    url: \"postgres://u@h/db\"\n    protect:\n      users: [ops]\n" + baseRules)
+			Expect(rl.Reload()).To(Succeed())
+
+			Expect(engine.Safety().Users).To(Equal([]string{"ops"}))
+			out := scrape(tel)
+			Expect(out).To(sample(`tuskd_config_reloads_total{result="success"}`, "1"))
+			Expect(out).To(sample(`tuskd_config_reloads_total{result="failure"}`, "0"))
+			Expect(out).To(sample("tuskd_config_last_reload_success_timestamp_seconds", "1.7000036e+09"))
+		})
+
+		It("counts an invalid protect: as a failed reload, like an invalid rule", func() {
+			write("default_profile: p\nprofiles:\n  p:\n    url: x\n    protect:\n      apps: [\"\"]\n" + baseRules)
+			Expect(rl.Reload()).To(HaveOccurred())
+
+			Expect(engine.Safety()).To(Equal(rules.DefaultSafety()))
+			out := scrape(tel)
+			Expect(out).To(sample(`tuskd_config_reloads_total{result="failure"}`, "1"))
+			Expect(out).To(sample(`tuskd_config_reloads_total{result="success"}`, "0"))
+		})
+
+		It("counts a protect: the loader did not validate as a failed reload and keeps the old safety", func() {
+			rl.load = func() (*config.Config, error) {
+				return &config.Config{Profiles: map[string]config.Profile{"p": {
+					URL:     "x",
+					Protect: &rules.ProtectConfig{Users: []string{""}},
+					Rules:   []rules.RuleConfig{{Name: "only", Resource: "query", When: "true", Action: "log"}},
+				}}}, nil
+			}
+			before := engine.Safety()
+			err := rl.Reload()
+			Expect(err).To(MatchError(HavePrefix("protect:")))
+
+			Expect(engine.Safety()).To(Equal(before))
+			Expect(engine.Rules()).To(HaveLen(2))
+			out := scrape(tel)
+			Expect(out).To(sample(`tuskd_config_reloads_total{result="failure"}`, "1"))
+			Expect(out).To(sample(`tuskd_config_reloads_total{result="success"}`, "0"))
+		})
+
 		It("counts a failed reload and leaves the gauges and timestamp alone", func() {
 			clock.Advance(time.Hour)
 			write("not: [valid")
