@@ -159,14 +159,11 @@ type block struct{ guard, detail string }
 func (b block) skipMessage() string   { return fmt.Sprintf(blockedMessageFmt, b.guard, b.detail) }
 func (b block) dryRunMessage() string { return fmt.Sprintf(wouldBlockMessageFmt, b.guard, b.detail) }
 
-// readOnlyBlock is the refusal of a cancel or terminate in a read-only profile.
+// readOnlyBlock is the refusal of a gated action (cancel, terminate, or any
+// executor the engine does not know) in a read-only profile.
 func readOnlyBlock() block {
-	return block{guardReadOnly, "the profile is read-only; cancel and terminate are never sent (log actions still run)"}
+	return block{guardReadOnly, "the profile is read-only; only log actions run; nothing else is sent"}
 }
-
-// signals reports whether an action name sends a signal to a backend. The
-// guards never apply to anything else (log).
-func signals(action string) bool { return action == "cancel" || action == "terminate" }
 
 // matchGlob matches s against pattern, where `*` matches any run of
 // characters (including none) and everything else is literal.
