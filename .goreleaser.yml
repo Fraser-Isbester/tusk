@@ -115,9 +115,9 @@ homebrew_casks:
     description: k9s-style terminal UI for PostgreSQL monitoring
     skip_upload: '{{ if and (index .Env "HOMEBREW_TAP_TOKEN") (not .Prerelease) }}false{{ else }}true{{ end }}'
     repository:
-      owner: fraser-isbester
+      owner: Fraser-Isbester
       name: homebrew-tap
-      token: '{{ index .Env "HOMEBREW_TAP_TOKEN" }}'
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
 
 checksum:
   name_template: checksums.txt
