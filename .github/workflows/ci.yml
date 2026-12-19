@@ -74,7 +74,9 @@ jobs:
           go-version-file: go.mod
 
       - name: Build
-        run: go build -o /dev/null ./cmd/tusk
+        run: |
+          go build -o /dev/null ./cmd/tusk
+          go build -o /dev/null ./cmd/tuskd
 
   vuln:
     name: Vulnerability Check

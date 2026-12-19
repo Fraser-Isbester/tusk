@@ -19,10 +19,12 @@ task run        # build + run against dev profile
 ## Testing
 
 ```bash
-task test             # unit tests; integration specs skip without a database
-task test:integration # everything, against the docker-compose Postgres (task db:up)
-task test:cover       # run tests with coverage report
-task check            # run vet + fmt check + tests
+go build ./cmd/tusk ./cmd/tuskd   # build both CLI and daemon binaries
+go test ./...                     # unit tests (integration specs skip without a database)
+task test                         # run tests via Taskfile
+task test:integration             # full suite against docker-compose Postgres (task db:up)
+task test:cover                   # run tests with coverage report
+task check                        # run vet + fmt check + tests
 ```
 
 Integration specs (Ginkgo label `integration`) run against a real server when

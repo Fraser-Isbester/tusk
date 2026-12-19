@@ -6,8 +6,26 @@
     <title>Tusk — real-time PostgreSQL monitoring in your terminal</title>
     <meta
       name="description"
-      content="Tusk is a k9s-style terminal UI for real-time PostgreSQL monitoring and management. Live views, a CEL rules engine, and auto-remediation."
+      content="Tusk is a k9s-style terminal UI and headless daemon (tuskd) for real-time PostgreSQL monitoring and policy-based remediation. 12 live views, CEL rules engine, EXPLAIN, and demo mode."
     />
+    <meta property="og:type" content="website" />
+    <meta
+      property="og:title"
+      content="Tusk — real-time PostgreSQL monitoring in your terminal"
+    />
+    <meta
+      property="og:description"
+      content="A k9s-style terminal UI and headless daemon (tuskd) for real-time PostgreSQL monitoring, 12 live views, CEL rules engine, EXPLAIN, and safe remediation."
+    />
+    <meta
+      property="og:url"
+      content="https://fraser-isbester.github.io/tusk/"
+    />
+    <meta
+      property="og:image"
+      content="https://fraser-isbester.github.io/tusk/assets/tusk-queries-view.png"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
@@ -32,9 +50,10 @@
         >
         <p class="tagline">Real-time PostgreSQL monitoring in your terminal.</p>
         <p class="sub">
-          A k9s-style terminal UI for observing and acting on live database
-          activity. Not a database client — a tool for watching what your
-          Postgres is <em>actually doing</em>, and stepping in when it misbehaves.
+          A k9s-style terminal UI and headless daemon for observing and acting
+          on live database activity. Not a SQL client — a tool for watching what
+          PostgreSQL is <em>actually doing</em>, and stepping in when it
+          misbehaves.
         </p>
 
         <div class="terminal">
@@ -42,19 +61,22 @@
             <span class="dot r"></span><span class="dot y"></span
             ><span class="dot g"></span>
           </div>
-          <pre><code><span class="prompt">$</span> go install github.com/fraser-isbester/tusk/cmd/tusk@latest
+          <pre><code><span class="prompt">$</span> brew install --cask fraser-isbester/tap/tusk
+<span class="prompt">$</span> tusk --demo                                        # try with no database
+<span class="prompt">$</span> tusk doctor -P production                          # check role privileges
 <span class="prompt">$</span> tusk 'postgres://user:pass@localhost:5432/mydb'</code></pre>
         </div>
 
         <div class="btn-row">
-          <a class="btn btn-primary" href="./documentation.html">Read the docs</a>
+          <a class="btn btn-primary" href="./features.html">Explore features</a>
+          <a class="btn" href="./documentation.html">Read the docs</a>
           <a class="btn" href="https://github.com/Fraser-Isbester/tusk"
             >View on GitHub</a
           >
           <a
             class="btn"
             href="https://github.com/Fraser-Isbester/tusk/releases"
-            >Download binaries</a
+            >Download releases</a
           >
         </div>
       </div>
@@ -64,12 +86,16 @@
         <div class="wrap">
           <h2>What is Tusk?</h2>
           <p>
-            Tusk connects to a live PostgreSQL instance and gives you
-            auto-refreshing views of what's happening right now — queries,
-            transactions, sessions, locks, tables, and indexes. On top of that,
-            a <span class="accent">CEL-based rules engine</span> lets you define
-            policies that evaluate against live state and can automatically
-            terminate, cancel, or log offending activity.
+            Tusk connects to PostgreSQL 14–18 and gives you 12 auto-refreshing
+            views of live database state: queries, transactions, sessions,
+            locks, blocking trees, tables, indexes, slow statements
+            (<code>pg_stat_statements</code>), databases, roles, replication,
+            and maintenance. On top of that, a
+            <span class="accent">CEL-based rules engine</span> evaluates
+            policies in both the TUI and the headless
+            <code>tuskd</code> daemon to <code>log</code>, <code>cancel</code>,
+            or <code>terminate</code> offending activity with built-in safety
+            guards.
           </p>
           <figure class="shot">
             <img
@@ -88,47 +114,55 @@
           <h2>Highlights</h2>
           <div class="grid">
             <div class="card">
-              <h3><span class="tag">01</span>Live views</h3>
+              <h3><span class="tag">01</span>12 live views</h3>
               <p>
-                Queries, transactions, sessions, locks, tables, and indexes —
-                all refreshing every 2 seconds.
+                Queries, transactions, sessions, locks, blocking tree, tables,
+                indexes, slow statements, databases, roles, replication, and
+                maintenance.
               </p>
             </div>
             <div class="card">
-              <h3><span class="tag">02</span>Rules engine</h3>
+              <h3><span class="tag">02</span>CEL rules &amp; safety guards</h3>
               <p>
-                Define policy rules in YAML using
-                <a href="https://cel.dev/">CEL</a> expressions evaluated against
-                live database state.
+                YAML policies evaluated with
+                <a href="https://cel.dev/">CEL</a>, per-target cooldowns,
+                dry-run mode, <code>readonly</code> profiles, protected roles,
+                and per-tick/per-minute action caps.
               </p>
             </div>
             <div class="card">
-              <h3><span class="tag">03</span>Auto remediation</h3>
+              <h3><span class="tag">03</span>Headless daemon (tuskd)</h3>
               <p>
-                Automatically <code>terminate</code>, <code>cancel</code>, or
-                <code>log</code> on rule violations — with dry-run and read-only
-                safety.
+                Run the same rules under systemd or Kubernetes with JSONL audit
+                logs (<code>--audit-required</code>), Prometheus
+                <code>/metrics</code>, Slack/webhook notifications, and
+                <code>SIGHUP</code> reload.
               </p>
             </div>
             <div class="card">
-              <h3><span class="tag">04</span>Violation tracking</h3>
+              <h3><span class="tag">04</span>Safe EXPLAIN &amp; clipboard</h3>
               <p>
-                Audit log of violations with a timestamped lifecycle: detected →
-                action → cooldown → closed.
+                Press <code>e</code> for plain <code>EXPLAIN</code> in a
+                rolled-back read-only transaction on a throwaway connection;
+                press <code>y</code> / <code>Y</code> to copy SQL or rows over
+                SSH via OSC 52.
               </p>
             </div>
             <div class="card">
-              <h3><span class="tag">05</span>Split-pane detail</h3>
+              <h3><span class="tag">05</span>Demo mode &amp; doctor</h3>
               <p>
-                Formatted SQL, transaction query history, and lock
-                blocker/blocked shown side-by-side.
+                Run <code>tusk --demo</code> against a deterministic in-memory
+                server with no database, or <code>tusk doctor</code> to audit
+                role grants and extensions.
               </p>
             </div>
             <div class="card">
-              <h3><span class="tag">06</span>Fast navigation</h3>
+              <h3><span class="tag">06</span>Install anywhere</h3>
               <p>
-                Tab through views, sort any column with Shift+letter, and filter
-                instantly with <code>/</code>.
+                Available via Homebrew, <code>go install</code>,
+                <code>.deb</code> / <code>.rpm</code> packages (with systemd
+                unit), Windows <code>.zip</code>, and
+                <code>ghcr.io/fraser-isbester/tuskd</code>.
               </p>
             </div>
           </div>
