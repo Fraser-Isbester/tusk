@@ -110,7 +110,7 @@ func TestSecretStringAndRedactor(t *testing.T) {
 		t.Fatalf("Value() did not return raw secret")
 	}
 	for _, formatted := range []string{
-		fmt.Sprintf("%s", sec),
+		sec.String(),
 		fmt.Sprintf("%v", sec),
 		fmt.Sprintf("%#v", sec),
 	} {

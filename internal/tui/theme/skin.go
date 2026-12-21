@@ -222,7 +222,7 @@ func LoadSkin(nameOrPath string, searchDirs ...string) (Skin, error) {
 }
 
 func loadSkinFile(path, fallbackName string) (Skin, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G304: skin file path is explicitly configured by the user.
 	if err != nil {
 		return Skin{}, fmt.Errorf("read skin %q: %w", path, err)
 	}

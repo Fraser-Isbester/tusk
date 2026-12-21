@@ -159,7 +159,7 @@ func Reduce(cur State, ev Event) (State, []Effect) {
 		}
 		next.ActiveView = e.View
 		next.Revision++
-		effects = append(effects, EffectSwitchView{View: e.View})
+		effects = append(effects, EffectSwitchView(e))
 		return next, effects
 
 	case OpenDetailEvent:
@@ -168,7 +168,7 @@ func Reduce(cur State, ev Event) (State, []Effect) {
 		}
 		next.DetailPage = e.Page
 		next.Revision++
-		return next, []Effect{EffectOpenDetail{Page: e.Page}}
+		return next, []Effect{EffectOpenDetail(e)}
 
 	case CloseDetailEvent:
 		if next.DetailPage == "" {
@@ -185,7 +185,7 @@ func Reduce(cur State, ev Event) (State, []Effect) {
 		}
 		next.Modal = e.Modal
 		next.Revision++
-		return next, []Effect{EffectOpenModal{Modal: e.Modal}}
+		return next, []Effect{EffectOpenModal(e)}
 
 	case CloseModalEvent:
 		if next.Modal == "" {
@@ -214,7 +214,7 @@ func Reduce(cur State, ev Event) (State, []Effect) {
 		}
 		next.Drawer = e.State
 		next.Revision++
-		return next, []Effect{EffectSetDrawer{State: e.State}}
+		return next, []Effect{EffectSetDrawer(e)}
 
 	case EscEvent:
 		if next.Modal != "" {

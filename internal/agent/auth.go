@@ -112,6 +112,7 @@ func runKeyCommand(ctx context.Context, argv []string, timeout time.Duration) (S
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	//nolint:gosec // G204: apiKeyCommand is explicitly configured by the user.
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	// Never pass agent API keys to child processes.
 	cmd.Env = ScrubEnv(os.Environ())
