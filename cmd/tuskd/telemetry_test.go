@@ -361,7 +361,7 @@ var _ = Describe("telemetry", func() {
 			}
 			before := engine.Safety()
 			err := rl.Reload()
-			Expect(err).To(MatchError(HavePrefix("protect:")))
+			Expect(err).To(MatchError(Or(HavePrefix("resolving profile:"), HavePrefix("protect:"))))
 
 			Expect(engine.Safety()).To(Equal(before))
 			Expect(engine.Rules()).To(HaveLen(2))

@@ -123,6 +123,8 @@ func (r *reloader) reloadRules() error {
 		return fmt.Errorf("compiling rules: %w", err)
 	}
 	// An invalid protect: block rejects the whole reload, like an invalid rule.
+	// ResolveProfile already validated it; this is the backstop, because
+	// carrying on with the zero Safety would switch every guard and cap off.
 	safety, err := profile.Safety()
 	if err != nil {
 		return fmt.Errorf("protect: %w", err)

@@ -284,8 +284,10 @@ var _ = Describe("reloader", func() {
 			Expect(engine.Safety()).To(Equal(rules.DefaultSafety()))
 		})
 
-		// The config package validates protect: on load, so these specs inject
-		// profiles that bypass it and reach the reloader's own check.
+		// config.Load validates protect:, so these specs inject profiles that
+		// bypass it. ResolveProfile validates again, and the reloader's own
+		// Safety() check is the last layer; whichever rejects it, the reload
+		// must fail after loading and leave the rules and safety untouched.
 		injected := func(p config.Profile) func() (*config.Config, error) {
 			p.URL = "x"
 			p.Rules = []rules.RuleConfig{{Name: "slow-query", Resource: "query", When: "true", Action: "log"}}
@@ -301,7 +303,7 @@ var _ = Describe("reloader", func() {
 				before := engine.Safety()
 				err := rl.Reload()
 				Expect(err).To(HaveOccurred())
-				Expect(err.Error()).To(HavePrefix("protect:"))
+				Expect(err.Error()).To(Or(HavePrefix("resolving profile:"), HavePrefix("protect:")))
 				Expect(err.Error()).NotTo(ContainSubstring("loading config"))
 				Expect(engine.Safety()).To(Equal(before))
 				Expect(ruleNames()).To(Equal([]string{"slow-query", "long-tx"}))
