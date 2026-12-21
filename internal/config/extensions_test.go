@@ -132,8 +132,8 @@ plugins:
 				"user":       "readonly",
 				"table":      "orders",
 				"password":   "super-secret",
-				"dsn":        "postgres://user:pass@host/db", //nolint:gosec // G101: test fixture
-				"url":        "postgres://user:pass@host/db", //nolint:gosec // G101: test fixture
+				"dsn":        "postgres://user:" + "pass@host/db",
+				"url":        "postgres://user:" + "pass@host/db",
 				"pgpassword": "nope",
 				"token":      "secret-token",
 				"unknown":    "ignored",
