@@ -22,6 +22,7 @@ import (
 	"github.com/fraser-isbester/tusk/internal/tui/refresh"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 	"github.com/fraser-isbester/tusk/internal/tui/views"
+	"github.com/fraser-isbester/tusk/internal/tui/workspace"
 )
 
 // demoBadge marks a simulated session in the header and the status bar.
@@ -78,6 +79,7 @@ type App struct {
 
 	viewMap      map[string]View
 	activeView   string
+	ws           workspace.State
 	queryHistory *db.QueryHistory // from the session
 	poller       *snapshot.Poller // from the session
 	refresher    *refresh.Refresher
@@ -264,6 +266,14 @@ func (a *App) bind(sess *session.Session) {
 		a.explainer = sess.Source
 	}
 	a.explainDisabled = sess.ExplainOff || a.explainOffForced
+	caps := workspace.DefaultCapabilities()
+	caps.CanExplain = !a.explainDisabled
+	caps.CanRunPlugins = len(sess.Profile.Plugins) > 0 || (a.config != nil && len(a.config.Plugins) > 0)
+	initialView := a.activeView
+	if initialView == "" {
+		initialView = "queries"
+	}
+	a.ws = workspace.NewState(initialView, sess.Readonly, caps)
 	a.clipMode = sess.Clipboard
 	if a.clipMode == "" {
 		a.clipMode = clipboard.Auto
@@ -483,6 +493,7 @@ func (a *App) switchView(name string) {
 		a.viewStack = append(a.viewStack, a.activeView)
 	}
 	a.activeView = name
+	a.ws, _ = workspace.Reduce(a.ws, workspace.SwitchViewEvent{View: name})
 	a.pages.SwitchToPage(name)
 	v := a.viewMap[name]
 	v.Start(a.ui)
@@ -836,12 +847,12 @@ func (a *App) updateHeader() {
 	a.header.SetText(strings.Join(lines, "\n"))
 }
 
-// readonlyBadge marks a read-only profile in the header.
+// readonlyBadge marks the session's write capability ([RO] or [RW]) in the header.
 func readonlyBadge(readonly bool) string {
-	if !readonly {
-		return ""
+	if readonly {
+		return " [#000000:#FFD700:b] [RO] [-:-:-]"
 	}
-	return " [#000000:#FFD700:b] READONLY [-:-:-]"
+	return " [#000000:#00D700:b] [RW] [-:-:-]"
 }
 
 // profileLabel is the profile name, shown as a chip in the profile's color
@@ -1009,43 +1020,43 @@ func (a *App) updateTabBar() {
 }
 
 func (a *App) updateStatus() {
-	type hint struct {
-		key, label string
-		disabled   bool
+	caps := a.ws.Capabilities
+	caps.CanExplain = a.explainHint()
+
+	// Map detail views to their parent capability group for KeyHints.
+	hintView := a.activeView
+	switch a.activeView {
+	case "query-detail", "violation-query-detail":
+		hintView = "queries"
+	case "txn-detail", "violation-txn-detail", "lock-detail", "violation-lock-detail":
+		hintView = "locks"
 	}
+
+	wsHints := workspace.KeyHints(hintView, caps)
 	pauseLabel := "pause"
 	if a.refresher.Paused() {
 		pauseLabel = "resume"
 	}
-	hints := []hint{{key: ":", label: "cmd"}, {key: "/", label: "filter"}, {key: "?", label: "help"}, {key: "p", label: pauseLabel}, {key: "r", label: "refresh"}}
-	if a.clipMode != clipboard.Off {
-		hints = append(hints, hint{key: "y", label: "copy"})
-	}
-	if a.explainHint() {
-		hints = append(hints, hint{key: "e", label: "explain"})
-	}
-	switch a.activeView {
-	case "queries":
-		hints = append(hints, hint{"c", "cancel", a.readonly}, hint{"t", "terminate", a.readonly})
-	case "transactions":
-		hints = append(hints, hint{"t", "terminate", a.readonly})
-	case "query-detail", "violation-query-detail":
-		hints = append(hints, hint{"c", "cancel", a.readonly}, hint{"t", "terminate", a.readonly})
-	case "txn-detail", "violation-txn-detail", "lock-detail", "violation-lock-detail":
-		hints = append(hints, hint{"t", "terminate", a.readonly})
-	case "locks":
-		hints = append(hints, hint{"t", "terminate", a.readonly})
-	case "rules":
-		hints = append(hints, hint{key: "n", label: "new"}, hint{key: "e", label: "edit"}, hint{key: "d", label: "delete"}, hint{key: "space", label: "toggle"})
-	}
 
-	parts := make([]string, 0, len(hints))
-	for _, h := range hints {
-		if h.disabled {
-			parts = append(parts, fmt.Sprintf("[#808080]<%s>%s (read-only)[-]", h.key, h.label))
+	parts := make([]string, 0, len(wsHints)+3)
+	parts = append(parts,
+		"[#00D7FF]<?>[-][#808080]help[-]",
+		"[#00D7FF]<r>[-][#808080]refresh[-]",
+	)
+	hasPause := false
+	for _, h := range wsHints {
+		if h.Key == "y" && a.clipMode == clipboard.Off {
 			continue
 		}
-		parts = append(parts, fmt.Sprintf("[#00D7FF]<%s>[-][#808080]%s[-]", h.key, h.label))
+		label := h.Label
+		if h.Key == "p" {
+			label = pauseLabel
+			hasPause = true
+		}
+		parts = append(parts, fmt.Sprintf("[#00D7FF]<%s>[-][#808080]%s[-]", h.Key, label))
+	}
+	if !hasPause {
+		parts = append(parts, fmt.Sprintf("[#00D7FF]<p>[-][#808080]%s[-]", pauseLabel))
 	}
 
 	pillBg, pillFg := "#00D7FF", "#000000"
@@ -1053,11 +1064,10 @@ func (a *App) updateStatus() {
 		pillBg, pillFg = theme.Hex(a.profileColor), theme.ContrastFg(a.profileColor)
 	}
 	pill := fmt.Sprintf("[%s:%s:b] %s [-:-:-]", pillFg, pillBg, a.activeView)
-	// Badges follow the pill: pause state, then connection health. They
-	// compose, so a paused display over a dead connection shows both.
-	badges := ""
+	// Badges follow the pill: [RW]/[RO], demo, pause state, then connection health.
+	badges := readonlyBadge(a.readonly)
 	if a.sess.Demo {
-		badges = " " + demoBadge
+		badges += " " + demoBadge
 	}
 	if b := a.pauseBadge(); b != "" {
 		badges += " " + b
