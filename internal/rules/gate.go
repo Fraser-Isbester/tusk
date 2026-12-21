@@ -2,10 +2,10 @@ package rules
 
 import "context"
 
-// ActionGate is consulted before the engine sends a cancel or terminate,
-// automatic or manual. It is separate from EventSink on purpose: a sink is
-// fire-and-forget and cannot veto anything, while a gate's error stops the
-// action.
+// ActionGate is consulted before the engine sends a gated action (cancel,
+// terminate or any executor other than log), automatic or manual. It is
+// separate from EventSink on purpose: a sink is fire-and-forget and cannot veto
+// anything, while a gate's error stops the action.
 //
 // Authorize receives the violation (without its Events, like an EventSink) and
 // an event of Kind EventIntent describing the action about to be sent: its Seq
@@ -29,8 +29,12 @@ func WithActionGate(g ActionGate) Option {
 	return func(e *Engine, _ *engineSettings) { e.gate = g }
 }
 
-// gated reports whether sending a must pass the gate. Everything except the
-// log action does, so an executor the engine does not know fails closed.
+// gated is the one predicate that decides whether an action is enforcement:
+// everything except the log action is. A gated action is deferred to flush,
+// which applies the guards (client backend only, protected roles and apps), the
+// per-tick and per-minute caps and then the gate; a read-only engine refuses it.
+// There is no list of known signaling actions, so an executor the engine does
+// not know fails closed, under the strictest treatment.
 func gated(a Executor) bool {
 	_, isLog := a.(*LogAction)
 	return !isLog
