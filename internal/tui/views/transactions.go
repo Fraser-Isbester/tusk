@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
 
 	"github.com/gdamore/tcell/v2"
@@ -280,18 +279,9 @@ func (v *Transactions) render() {
 		txnAge := formatDuration(txn.XactDuration)
 		qAge := formatDuration(txn.QueryDuration)
 
-		if v.filterText != "" {
-			match := false
-			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{pid, txn.User, txn.App, txn.State, txnAge, qAge} {
-				if strings.Contains(strings.ToLower(val), searchText) {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
+		filter := ParseFilter(v.filterText)
+		if !filter.Match(pid, txn.User, txn.App, txn.State, txnAge, qAge) {
+			continue
 		}
 
 		v.visibleData = append(v.visibleData, txn)
@@ -327,6 +317,7 @@ func (v *Transactions) render() {
 	}
 
 	// Completed transactions in grey
+	completedFilter := ParseFilter(v.filterText)
 	for _, txn := range v.completed {
 		if txn.User == "(system)" {
 			continue
@@ -335,18 +326,8 @@ func (v *Transactions) render() {
 		txnAge := formatDuration(txn.XactDuration)
 		qAge := formatDuration(txn.QueryDuration)
 
-		if v.filterText != "" {
-			match := false
-			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{pid, txn.User, txn.App, "completed", txnAge, qAge} {
-				if strings.Contains(strings.ToLower(val), searchText) {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
+		if !completedFilter.Match(pid, txn.User, txn.App, "completed", txnAge, qAge) {
+			continue
 		}
 
 		v.visibleData = append(v.visibleData, txn)

@@ -3,7 +3,6 @@ package views
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -155,22 +154,13 @@ func (v *Connections) render() {
 	v.visible = v.visible[:0]
 	v.status.placeholder(v.table)
 
+	filter := ParseFilter(v.filterText)
 	row := 1
 	for _, c := range v.conns {
 		count := fmt.Sprintf("%d", c.Count)
 
-		if v.filterText != "" {
-			match := false
-			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{c.User, c.App, c.State, count} {
-				if strings.Contains(strings.ToLower(val), searchText) {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
+		if !filter.Match(c.User, c.App, c.State, count) {
+			continue
 		}
 
 		v.visible = append(v.visible, c)

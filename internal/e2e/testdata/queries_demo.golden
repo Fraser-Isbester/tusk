@@ -1,0 +1,40 @@
+  DEMO  simulated data: nothing is connected  PAUSED ~age
+ Tusk      PostgreSQL 16.4 (simulated) on x86_64-pc-linux-gnu
+ Profile: demo  db: appdb  [RW]
+ User:    demo                                                                                             _______ _     _ _______ _     _
+ Uptime:  ~age                                                                                                |    |     | |______ |____/
+ Conns:   7 active / 3 blocked / 6 idle / 1 idle-in-txn (max: 200)                                            |    |_____| ______| |    \_
+ Cache:   ~pct     TPS: --
+ Refresh: ~age
+ queries(14) │ transactions │ sessions │ tables │ locks │ blocking │ indexes │ slow │ databases │ roles │ replication │ maintenance │ rules
+╔══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
+║ PID  USER    APP                                QHASH  STATE  WAIT                                         DURATION STMTS BLOCKED RULES  ║
+║ 4201 analyst metabase                           2c8081 active IO:DataFileRead                              ~age     1                    ║
+║ 4302 app     api                                202d49 active Lock:transactionid                           ~age     1     4301           ║
+║ 4303 app     api                                20e6e3 active Lock:transactionid                           ~age     1     4302           ║
+║ 4304 app     worker                             1c8d45 active Lock:transactionid                           ~age     1     4301           ║
+║ 5000 app     api                                ~age   active                                              ~dur     1                    ║
+║ 5008 app     api                                ~age   active                                              ~dur     1                    ║
+║ 5005 app     worker                             23329e active                                              ~dur     1                    ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+╚══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+  queries   [RW]   DEMO   PAUSED ~age ● ok          <?>help <r>refresh <Enter>detail <y>copy <e>explain <c>cancel <t>terminate </>filter

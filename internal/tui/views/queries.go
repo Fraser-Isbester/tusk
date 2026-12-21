@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
 
 	"github.com/gdamore/tcell/v2"
@@ -302,18 +301,9 @@ func (v *Queries) render() {
 			durStr = formatDuration(q.Duration)
 		}
 
-		if v.filterText != "" {
-			match := false
-			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{pid, q.User, q.App, q.Database, q.State, wait, durStr} {
-				if strings.Contains(strings.ToLower(val), searchText) {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
+		filter := ParseFilter(v.filterText)
+		if !filter.Match(pid, q.User, q.App, q.Database, q.State, wait, durStr) {
+			continue
 		}
 
 		// Only rows that are drawn count, so row N of the table is
@@ -355,24 +345,15 @@ func (v *Queries) render() {
 	}
 
 	// Render completed queries in grey below active ones
+	completedFilter := ParseFilter(v.filterText)
 	for _, q := range v.completed {
 		if v.userFilter != "" && q.User != v.userFilter {
 			continue
 		}
 
 		pid := fmt.Sprintf("%d", q.PID)
-		if v.filterText != "" {
-			match := false
-			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{pid, q.User, q.App, q.Database, "completed"} {
-				if strings.Contains(strings.ToLower(val), searchText) {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
+		if !completedFilter.Match(pid, q.User, q.App, q.Database, "completed") {
+			continue
 		}
 
 		v.visibleData = append(v.visibleData, q)

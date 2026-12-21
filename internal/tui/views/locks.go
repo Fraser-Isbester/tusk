@@ -2,7 +2,6 @@ package views
 
 import (
 	"fmt"
-	"strings"
 	"sync"
 
 	"github.com/gdamore/tcell/v2"
@@ -165,23 +164,14 @@ func (v *Locks) render() {
 	v.status.placeholder(v.table)
 
 	row := 1
+	filter := ParseFilter(v.filterText)
 	for _, l := range v.data {
 		blockedPid := fmt.Sprintf("%d", l.BlockedPID)
 		blockerPid := fmt.Sprintf("%d", l.BlockingPID)
 		wait := formatDuration(l.WaitDuration)
 
-		if v.filterText != "" {
-			match := false
-			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{blockedPid, blockerPid, l.LockType, l.Mode, wait, l.BlockingApp} {
-				if strings.Contains(strings.ToLower(val), searchText) {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
+		if !filter.Match(blockedPid, blockerPid, l.LockType, l.Mode, wait, l.BlockingApp) {
+			continue
 		}
 
 		v.visible = append(v.visible, l)

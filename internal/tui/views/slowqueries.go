@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -224,18 +223,9 @@ func (v *SlowQueries) render() {
 			text = restrictedLabel
 		}
 
-		if v.filterText != "" {
-			match := false
-			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{text, s.Database, s.User, calls, totalStr, meanStr, rowsStr, hitStr} {
-				if strings.Contains(strings.ToLower(val), searchText) {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
+		filter := ParseFilter(v.filterText)
+		if !filter.Match(text, s.Database, s.User, calls, totalStr, meanStr, rowsStr, hitStr) {
+			continue
 		}
 
 		values := []string{truncate(text, 80), orDash(s.Database), calls, totalStr, meanStr, rowsStr, hitStr}
