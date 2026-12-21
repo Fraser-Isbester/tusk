@@ -243,6 +243,12 @@ func (a *App) bind(sess *session.Session) {
 	// and confirm_kills (setupKiller, below, builds guards and Killer on them).
 	a.safety = sess.Safety
 	a.confirmKills = sess.ConfirmKills
+	// Apply configured skin (profile overrides top-level; invalid falls back to default).
+	if skin, err := theme.LoadSkin(config.ResolveSkin(a.config, sess.Profile.Skin)); err == nil {
+		theme.ApplySkin(skin)
+	}
+	// Register configured command aliases (profile overrides top-level).
+	a.registry.SetAliases(config.ResolveAliases(a.config, sess.Profile))
 	// The rule editor's preview shows this server's snapshots, never the last.
 	a.snapshots = views.NewSnapshotCache()
 

@@ -45,6 +45,9 @@ func validateTopLevel(cfg *Config) error {
 	if _, err := ParseExplain(cfg.Explain); err != nil {
 		return err
 	}
+	if err := ValidateExtensions(cfg.Extensions); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -58,10 +61,10 @@ type InvalidProfileError struct {
 func (e *InvalidProfileError) Error() string { return fmt.Sprintf("profile %q: %s", e.Name, e.Err) }
 func (e *InvalidProfileError) Unwrap() error { return e.Err }
 
-// validateProfile checks one profile's refresh_interval, safety, clipboard and
-// explain settings and names the profile. It runs when the profile is
-// resolved, not at load, so one bad profile does not stop another from
-// starting.
+// validateProfile checks one profile's refresh_interval, safety, clipboard,
+// explain, and extensions settings and names the profile. It runs when the
+// profile is resolved, not at load, so one bad profile does not stop another
+// from starting.
 func validateProfile(name string, p Profile) error {
 	if _, err := ResolveRefreshInterval(0, p.RefreshInterval); err != nil {
 		return &InvalidProfileError{Name: name, Err: err}
@@ -73,6 +76,9 @@ func validateProfile(name string, p Profile) error {
 		return &InvalidProfileError{Name: name, Err: err}
 	}
 	if _, err := ParseExplain(p.Explain); err != nil {
+		return &InvalidProfileError{Name: name, Err: err}
+	}
+	if err := ValidateExtensions(p.Extensions); err != nil {
 		return &InvalidProfileError{Name: name, Err: err}
 	}
 	return nil
@@ -110,4 +116,37 @@ func ResolveExplain(cfg *Config, profile string) (bool, error) {
 		raw = cfg.Explain
 	}
 	return ParseExplain(raw)
+}
+
+// ResolveSkin picks the effective skin name or path: the profile's value, else
+// the top-level one, else empty (meaning the default skin).
+func ResolveSkin(cfg *Config, profileSkin string) string {
+	if s := strings.TrimSpace(profileSkin); s != "" {
+		return s
+	}
+	if cfg != nil {
+		return strings.TrimSpace(cfg.Skin)
+	}
+	return ""
+}
+
+// ResolveAliases merges top-level and profile-level command aliases, with
+// profile aliases taking precedence over top-level ones.
+func ResolveAliases(cfg *Config, p Profile) map[string]string {
+	var out map[string]string
+	if cfg != nil && len(cfg.Aliases) > 0 {
+		out = make(map[string]string, len(cfg.Aliases)+len(p.Aliases))
+		for k, v := range cfg.Aliases {
+			out[k] = v
+		}
+	}
+	if len(p.Aliases) > 0 {
+		if out == nil {
+			out = make(map[string]string, len(p.Aliases))
+		}
+		for k, v := range p.Aliases {
+			out[k] = v
+		}
+	}
+	return out
 }

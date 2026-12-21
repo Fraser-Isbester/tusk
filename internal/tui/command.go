@@ -15,7 +15,8 @@ type Command struct {
 
 // CommandRegistry holds all registered colon-commands.
 type CommandRegistry struct {
-	commands []Command
+	commands    []Command
+	userAliases map[string]string
 }
 
 // NewCommandRegistry creates a CommandRegistry populated with the MVP commands.
@@ -40,6 +41,23 @@ func NewCommandRegistry() *CommandRegistry {
 	}
 }
 
+// SetAliases replaces the user-configured command aliases (alias -> target
+// command or view name). Keys and values are normalized to lowercase.
+func (r *CommandRegistry) SetAliases(aliases map[string]string) {
+	if len(aliases) == 0 {
+		r.userAliases = nil
+		return
+	}
+	r.userAliases = make(map[string]string, len(aliases))
+	for k, v := range aliases {
+		a := strings.ToLower(strings.TrimSpace(k))
+		t := strings.ToLower(strings.TrimSpace(v))
+		if a != "" && t != "" {
+			r.userAliases[a] = t
+		}
+	}
+}
+
 // Match performs a fuzzy-prefix match on the input against all command names
 // and aliases. It returns the view name of the matched command and true if a
 // unique match is found. If the input is ambiguous or matches nothing, it
@@ -54,6 +72,11 @@ func (r *CommandRegistry) Match(input string) (string, bool) {
 	input = strings.TrimSpace(strings.ToLower(input))
 	if input == "" {
 		return "", false
+	}
+
+	// Resolve user-configured aliases first (single hop to prevent cycles).
+	if target, ok := r.userAliases[input]; ok {
+		input = target
 	}
 
 	// An exact name or alias always wins, so a single letter that was once a
