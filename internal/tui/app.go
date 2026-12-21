@@ -11,6 +11,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
+	"github.com/fraser-isbester/tusk/internal/agent"
 	"github.com/fraser-isbester/tusk/internal/blocking"
 	"github.com/fraser-isbester/tusk/internal/clipboard"
 	"github.com/fraser-isbester/tusk/internal/config"
@@ -65,12 +66,14 @@ type App struct {
 	startupNotice string
 	config        *config.Config
 
-	layout    *tview.Flex
-	header    *tview.TextView
-	tabBar    *tview.TextView
-	status    *tview.TextView
-	pages     *tview.Pages
-	viewOrder []string
+	layout      *tview.Flex
+	body        *tview.Flex
+	header      *tview.TextView
+	tabBar      *tview.TextView
+	status      *tview.TextView
+	pages       *tview.Pages
+	agentDrawer *views.AgentDrawer
+	viewOrder   []string
 
 	cmdPrompt   *tview.InputField
 	cmdBox      *tview.Flex
@@ -274,6 +277,18 @@ func (a *App) bind(sess *session.Session) {
 		initialView = "queries"
 	}
 	a.ws = workspace.NewState(initialView, sess.Readonly, caps)
+	agentSess := agent.NewSession(agent.SessionConfig{
+		Authorizer: agent.Authorizer{
+			Mode:            agent.ModeSafety,
+			SessionReadOnly: sess.Readonly,
+		},
+		Registry: agent.NewPostgresTools(sess.Source, a.display),
+		Provider: agent.OfflineProvider{},
+	})
+	a.agentDrawer = views.NewAgentDrawer(agentSess, a.ui, sess.Readonly)
+	a.agentDrawer.SetOnClose(a.closeAgentDrawer)
+	a.agentDrawer.SetOnToggle(a.toggleAgentDrawer)
+	a.applyDrawerLayout()
 	a.clipMode = sess.Clipboard
 	if a.clipMode == "" {
 		a.clipMode = clipboard.Auto
@@ -396,12 +411,56 @@ func (a *App) buildLayout() {
 	a.pages = tview.NewPages()
 	a.pages.SetBackgroundColor(tcell.ColorDefault)
 
+	a.body = tview.NewFlex().SetDirection(tview.FlexColumn).
+		AddItem(a.pages, 0, 1, true)
+	a.body.SetBackgroundColor(tcell.ColorDefault)
+
 	a.layout = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(a.header, 8, 0, false).
 		AddItem(a.tabBar, 1, 0, false).
-		AddItem(a.pages, 0, 1, true).
+		AddItem(a.body, 0, 1, true).
 		AddItem(a.status, 1, 0, false)
 	a.layout.SetBackgroundColor(tcell.ColorDefault)
+}
+
+func (a *App) toggleAgentDrawer() {
+	a.ws, _ = workspace.Reduce(a.ws, workspace.ToggleDrawerEvent{})
+	a.applyDrawerLayout()
+}
+
+func (a *App) closeAgentDrawer() {
+	if a.ws.Drawer == workspace.DrawerClosed {
+		return
+	}
+	a.ws, _ = workspace.Reduce(a.ws, workspace.SetDrawerEvent{State: workspace.DrawerClosed})
+	a.applyDrawerLayout()
+}
+
+func (a *App) applyDrawerLayout() {
+	if a.body == nil {
+		return
+	}
+	a.body.Clear()
+	switch a.ws.Drawer {
+	case workspace.DrawerSide:
+		a.body.AddItem(a.pages, 0, 2, false)
+		if a.agentDrawer != nil {
+			a.body.AddItem(a.agentDrawer.Primitive(), 0, 1, true)
+			a.app.SetFocus(a.agentDrawer.InputField())
+		}
+	case workspace.DrawerTakeover:
+		if a.agentDrawer != nil {
+			a.body.AddItem(a.agentDrawer.Primitive(), 0, 1, true)
+			a.app.SetFocus(a.agentDrawer.InputField())
+		} else {
+			a.body.AddItem(a.pages, 0, 1, true)
+		}
+	default:
+		a.body.AddItem(a.pages, 0, 1, true)
+		if v, ok := a.viewMap[a.activeView]; ok {
+			a.app.SetFocus(v.Table())
+		}
+	}
 }
 
 func (a *App) registerViews() {
@@ -536,6 +595,10 @@ func (a *App) setupKeys() {
 		if a.promptActive {
 			return evt
 		}
+		if evt.Key() == tcell.KeyCtrlY {
+			a.toggleAgentDrawer()
+			return nil
+		}
 		// Typing into a form field must not trigger global keys, but Esc still
 		// closes the page the field is on.
 		if a.textInputFocused() && evt.Key() != tcell.KeyEscape {
@@ -544,6 +607,10 @@ func (a *App) setupKeys() {
 
 		switch evt.Key() {
 		case tcell.KeyEscape:
+			if a.ws.Drawer != workspace.DrawerClosed {
+				a.closeAgentDrawer()
+				return nil
+			}
 			if len(a.viewStack) > 0 {
 				oldView := a.activeView
 				prev := a.viewStack[len(a.viewStack)-1]
@@ -648,10 +715,10 @@ func (a *App) showPrompt(mode string) {
 	a.promptMode = mode
 	a.cmdPrompt.SetText("")
 
-	a.layout.RemoveItem(a.pages)
+	a.layout.RemoveItem(a.body)
 	a.layout.RemoveItem(a.status)
 	a.layout.AddItem(a.cmdBox, 3, 0, true)
-	a.layout.AddItem(a.pages, 0, 1, false)
+	a.layout.AddItem(a.body, 0, 1, false)
 	a.layout.AddItem(a.status, 1, 0, false)
 	a.app.SetFocus(a.cmdPrompt)
 
@@ -686,11 +753,11 @@ func (a *App) showFilter() {
 		a.updateTabBar()
 	})
 
-	// Insert filterBox between crumbs and pages
-	a.layout.RemoveItem(a.pages)
+	// Insert filterBox between crumbs and body
+	a.layout.RemoveItem(a.body)
 	a.layout.RemoveItem(a.status)
 	a.layout.AddItem(a.filterBox, 3, 0, true)
-	a.layout.AddItem(a.pages, 0, 1, false)
+	a.layout.AddItem(a.body, 0, 1, false)
 	a.layout.AddItem(a.status, 1, 0, false)
 	a.app.SetFocus(a.filterInput)
 }
@@ -727,10 +794,10 @@ func (a *App) applyFilter(text string) {
 
 	// Show filter box if not already visible
 	a.layout.RemoveItem(a.filterBox)
-	a.layout.RemoveItem(a.pages)
+	a.layout.RemoveItem(a.body)
 	a.layout.RemoveItem(a.status)
 	a.layout.AddItem(a.filterBox, 3, 0, false)
-	a.layout.AddItem(a.pages, 0, 1, true)
+	a.layout.AddItem(a.body, 0, 1, true)
 	a.layout.AddItem(a.status, 1, 0, false)
 
 	// Don't focus the filter input — keep focus on the table
@@ -850,9 +917,9 @@ func (a *App) updateHeader() {
 // readonlyBadge marks the session's write capability ([RO] or [RW]) in the header.
 func readonlyBadge(readonly bool) string {
 	if readonly {
-		return " [#000000:#FFD700:b] [RO] [-:-:-]"
+		return " [#000000:#FFD700:b] " + tview.Escape("[RO]") + " [-:-:-]"
 	}
-	return " [#000000:#00D700:b] [RW] [-:-:-]"
+	return " [#000000:#00D700:b] " + tview.Escape("[RW]") + " [-:-:-]"
 }
 
 // profileLabel is the profile name, shown as a chip in the profile's color
