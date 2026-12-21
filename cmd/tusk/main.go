@@ -79,7 +79,7 @@ func main() {
 				}
 			}
 
-			app := tui.NewApp(sess, cfg, tui.WithOpener(opener.Open), tui.WithStartupNotice(notice), tui.WithSplash(version.Version, 1200*time.Millisecond))
+			app := tui.NewApp(sess, cfg, tui.WithOpener(opener.Open), tui.WithStartupNotice(notice), splashOpt())
 			if err := app.Run(); err != nil {
 				return fmt.Errorf("running tusk: %w", err)
 			}
@@ -137,10 +137,17 @@ func runDemo(seed int64, refresh time.Duration) error {
 	refuse := func(context.Context, session.Spec) (*session.Session, error) {
 		return nil, errors.New("demo mode does not connect anywhere")
 	}
-	if err := tui.NewApp(sess, nil, tui.WithOpener(refuse)).Run(); err != nil {
+	if err := tui.NewApp(sess, nil, tui.WithOpener(refuse), splashOpt()).Run(); err != nil {
 		return fmt.Errorf("running tusk: %w", err)
 	}
 	return nil
+}
+
+func splashOpt() tui.Option {
+	if os.Getenv("TUSK_NO_SPLASH") != "" {
+		return tui.WithSplash("", 0)
+	}
+	return tui.WithSplash(version.Version, 1200*time.Millisecond)
 }
 
 // establish attempts to open and validate a connection. It returns a live

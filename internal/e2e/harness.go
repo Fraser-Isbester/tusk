@@ -173,6 +173,7 @@ func (h *Harness) env(overrides map[string]string) []string {
 		"XDG_DATA_HOME":   filepath.Join(h.Dir, "xdg", "data"),
 		"XDG_STATE_HOME":  filepath.Join(h.Dir, "xdg", "state"),
 		"TERM":            "xterm-256color",
+		"TUSK_NO_SPLASH":  "1",
 		"LC_ALL":          "C.UTF-8",
 		"TZ":              "UTC",
 	}
