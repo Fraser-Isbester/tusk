@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/notify"
@@ -18,9 +20,12 @@ import (
 
 // ruleStore is the part of *rules.Engine a reload touches.
 //
-// UpdateRules replaces the engine's rule slice under its lock and never
-// mutates a slice it has handed out, so an Evaluate already running keeps
-// iterating the old rules to completion and the next tick sees the new ones.
+// Reload replaces the rule slice and the safety limits together under the
+// engine's locks, waiting for an Evaluate in progress, so a tick never runs new
+// rules under old limits or the reverse; the per-minute action history is kept.
+// It waits for an evaluation tick in progress (which can be slow) and that tick
+// finishes under the old rules and limits; ReloadNotifying reports the wait.
+// It never mutates a slice it has handed out.
 // Violations are stored by value (rule name, expression, action name), so
 // existing violations of a removed or renamed rule stay in the store until
 // they expire and never reference freed rule state. Only Engine.ManualAction
@@ -28,7 +33,8 @@ import (
 // and tuskd has no manual actions in any case.
 type ruleStore interface {
 	Rules() []rules.Rule
-	UpdateRules([]rules.Rule)
+	Safety() rules.Safety
+	ReloadNotifying([]rules.Rule, rules.Safety, func())
 }
 
 // planApplier is the part of *notify.Dispatcher a reload touches.
@@ -62,6 +68,7 @@ type reloader struct {
 	engine      ruleStore
 	reopenAudit func() error   // nil when there is nothing to reopen
 	conn        connSettings   // connection settings the daemon started with
+	readonly    bool           // the readonly setting the daemon started with
 	obs         reloadObserver // nil when metrics are off
 	notifier    planApplier    // nil when notifications are not wired (tests)
 	notifyEnv   notify.Env
@@ -115,6 +122,11 @@ func (r *reloader) reloadRules() error {
 	if err != nil {
 		return fmt.Errorf("compiling rules: %w", err)
 	}
+	// An invalid protect: block rejects the whole reload, like an invalid rule.
+	safety, err := profile.Safety()
+	if err != nil {
+		return fmt.Errorf("protect: %w", err)
+	}
 
 	// Build (and so validate) the notifier plan before touching anything, so a
 	// bad notifier definition keeps the old rules and the old notifiers.
@@ -127,6 +139,7 @@ func (r *reloader) reloadRules() error {
 	}
 
 	before := r.engine.Rules()
+	oldSafety := r.engine.Safety()
 	// Routes first, then rules. Between the two calls the old rules still
 	// run against the new routes: a rule that only exists in the new set has
 	// no events yet, so its extra routes are never consulted, and a rule that
@@ -137,10 +150,26 @@ func (r *reloader) reloadRules() error {
 	if r.notifier != nil {
 		r.notifier.Apply(plan)
 	}
-	r.engine.UpdateRules(compiled)
+	started := time.Now()
+	waited := false
+	r.engine.ReloadNotifying(compiled, safety, func() {
+		waited = true
+		slog.Info("reload: waiting for the current evaluation tick to finish; it completes under the previous rules and limits")
+	})
+	if waited {
+		slog.Info("reload: evaluation tick finished, new rules and limits are live", "waited", time.Since(started).Round(time.Millisecond))
+	}
 
 	if now := connectionOf(profile); !reflect.DeepEqual(now, r.conn) {
 		slog.Warn("reload: connection settings changed; restart tuskd to apply them (rule changes were applied)")
+	}
+
+	if profile.Readonly != r.readonly {
+		slog.Warn("reload: readonly changed; restart tuskd to apply it (the engine and database keep the startup setting; rules were recompiled with the new one)")
+	}
+	if fields := diffSafety(oldSafety, safety); len(fields) > 0 {
+		// Field names only: protected users and app patterns are not logged.
+		slog.Info("reload: safety settings changed and applied", "fields", strings.Join(fields, ","))
 	}
 
 	added, removed, changed := diffRules(before, compiled)
@@ -150,6 +179,30 @@ func (r *reloader) reloadRules() error {
 		"removed", strings.Join(removed, ","),
 		"changed", strings.Join(changed, ","))
 	return nil
+}
+
+// diffSafety names the safety fields that differ, in a fixed order.
+func diffSafety(before, after rules.Safety) []string {
+	var fields []string
+	if before.Superusers != after.Superusers {
+		fields = append(fields, "protect.superusers")
+	}
+	if before.Replication != after.Replication {
+		fields = append(fields, "protect.replication")
+	}
+	if !slices.Equal(before.Users, after.Users) {
+		fields = append(fields, "protect.users")
+	}
+	if !slices.Equal(before.Apps, after.Apps) {
+		fields = append(fields, "protect.apps")
+	}
+	if before.MaxActionsPerTick != after.MaxActionsPerTick {
+		fields = append(fields, "max_actions_per_tick")
+	}
+	if before.MaxActionsPerMinute != after.MaxActionsPerMinute {
+		fields = append(fields, "max_actions_per_minute")
+	}
+	return fields
 }
 
 // diffRules reports rule names that were added, removed, or kept with a
