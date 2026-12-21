@@ -3,7 +3,6 @@ package views
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -188,18 +187,9 @@ func (v *Roles) render() {
 		createdb := boolIcon(r.CanCreateDB)
 		login := boolIcon(r.CanLogin)
 
-		if v.filterText != "" {
-			match := false
-			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{r.Name, superuser, createrole, createdb, login, connLimit} {
-				if strings.Contains(strings.ToLower(val), searchText) {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
+		filter := ParseFilter(v.filterText)
+		if !filter.Match(r.Name, superuser, createrole, createdb, login, connLimit) {
+			continue
 		}
 
 		v.table.SetCell(row, 0, tview.NewTableCell(escapeTags(r.Name)).SetTextColor(color).SetExpansion(1))

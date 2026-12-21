@@ -2,7 +2,6 @@ package views
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"time"
 
@@ -180,18 +179,9 @@ func (v *Databases) render() {
 			sizeStr = formatSize(d.Size)
 		}
 
-		if v.filterText != "" {
-			match := false
-			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{d.Name, sizeStr, d.Owner} {
-				if strings.Contains(strings.ToLower(val), searchText) {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
+		filter := ParseFilter(v.filterText)
+		if !filter.Match(d.Name, sizeStr, d.Owner) {
+			continue
 		}
 
 		color := theme.ColorFg
