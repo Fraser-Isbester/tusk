@@ -3,7 +3,6 @@ package views
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -132,23 +131,14 @@ func (v *Indexes) render() {
 
 	v.status.placeholder(v.table)
 
+	filter := ParseFilter(v.filterText)
 	row := 1
 	for _, idx := range v.data {
 		scans := fmt.Sprintf("%d", idx.Scans)
 		size := formatSize(idx.Size)
 
-		if v.filterText != "" {
-			match := false
-			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{idx.Table, idx.IndexName, scans, size} {
-				if strings.Contains(strings.ToLower(val), searchText) {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
+		if !filter.Match(idx.Table, idx.IndexName, scans, size) {
+			continue
 		}
 
 		var rowColor tcell.Color

@@ -25,7 +25,8 @@ type Config struct {
 	Clipboard string `yaml:"clipboard,omitempty"`
 	// Explain is the default for profiles that do not set their own: on
 	// (the default) or off. Off removes the e key's EXPLAIN.
-	Explain string `yaml:"explain,omitempty"`
+	Explain    string `yaml:"explain,omitempty"`
+	Extensions `yaml:",inline"`
 }
 
 // Profile represents a single PostgreSQL connection profile. Optional fields
@@ -71,6 +72,7 @@ type Profile struct {
 	Protect             *rules.ProtectConfig `yaml:"protect,omitempty"`
 	MaxActionsPerTick   *int                 `yaml:"max_actions_per_tick,omitempty"`
 	MaxActionsPerMinute *int                 `yaml:"max_actions_per_minute,omitempty"`
+	Extensions          `yaml:",inline"`
 }
 
 // ConfirmKillsEnabled reports whether cancel and terminate ask for
@@ -369,7 +371,7 @@ func SaveProfile(name string, p Profile) error {
 	}
 	// The setup screen only knows connection details; never drop the rest.
 	if existing := mapValue(profiles, name); existing != nil && existing.Kind == yaml.MappingNode {
-		for _, key := range []string{"protect", "max_actions_per_tick", "max_actions_per_minute", "readonly", "confirm_kills", "color", "refresh_interval"} {
+		for _, key := range []string{"protect", "max_actions_per_tick", "max_actions_per_minute", "readonly", "confirm_kills", "color", "refresh_interval", "skin", "aliases", "hotkeys", "plugins"} {
 			if mapValue(profNode, key) == nil {
 				if n := mapValue(existing, key); n != nil {
 					setMapValue(profNode, key, n)

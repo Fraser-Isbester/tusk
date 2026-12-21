@@ -3,7 +3,6 @@ package views
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -171,18 +170,9 @@ func (v *Tables) render() {
 		sizeStr := formatSize(t.TotalSize)
 		rows := fmt.Sprintf("%d", t.LiveTuples)
 
-		if v.filterText != "" {
-			match := false
-			searchText := strings.ToLower(v.filterText)
-			for _, val := range []string{t.Schema, t.Name, sizeStr, rows, deadStr, seqIdx, lastVac} {
-				if strings.Contains(strings.ToLower(val), searchText) {
-					match = true
-					break
-				}
-			}
-			if !match {
-				continue
-			}
+		filter := ParseFilter(v.filterText)
+		if !filter.Match(t.Schema, t.Name, sizeStr, rows, deadStr, seqIdx, lastVac) {
+			continue
 		}
 
 		// Row color
