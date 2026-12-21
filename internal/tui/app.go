@@ -80,9 +80,13 @@ type App struct {
 	filterInput *tview.InputField
 	filterBox   *tview.Flex
 
-	viewMap      map[string]View
-	activeView   string
-	ws           workspace.State
+	viewMap        map[string]View
+	activeView     string
+	ws             workspace.State
+	headerExpanded bool
+	splashDuration time.Duration
+	splashVersion  string
+	splashActive   bool
 	queryHistory *db.QueryHistory // from the session
 	poller       *snapshot.Poller // from the session
 	refresher    *refresh.Refresher
@@ -169,14 +173,25 @@ type options struct {
 	explainer views.Explainer
 	open      func(ctx context.Context, spec session.Spec) (*session.Session, error)
 
-	explainOff bool
-	notice     string
+	explainOff     bool
+	notice         string
+	splashVersion  string
+	splashDuration time.Duration
 }
 
 // WithStartupNotice has the main screen open with msg in a message box, for a
 // problem found before it started, such as one setup hit after connecting.
 func WithStartupNotice(msg string) Option {
 	return func(o *options) { o.notice = msg }
+}
+
+// WithSplash shows the elephant/tusk splash screen for duration on startup
+// (dismissed early on any keypress). Zero disables the splash.
+func WithSplash(version string, duration time.Duration) Option {
+	return func(o *options) {
+		o.splashVersion = version
+		o.splashDuration = duration
+	}
 }
 
 // WithOpener sets how :profile and :db build the next session. cmd/tusk
@@ -212,6 +227,8 @@ func NewApp(sess *session.Session, cfg *config.Config, opts ...Option) *App {
 		explainOffForced:  o.explainOff,
 		clipOverride:      o.clip,
 		startupNotice:     o.notice,
+		splashVersion:     o.splashVersion,
+		splashDuration:    o.splashDuration,
 	}
 	if a.open == nil {
 		a.open = session.Opener{Config: cfg}.Open
@@ -416,11 +433,32 @@ func (a *App) buildLayout() {
 	a.body.SetBackgroundColor(tcell.ColorDefault)
 
 	a.layout = tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(a.header, 8, 0, false).
+		AddItem(a.header, 3, 0, false).
 		AddItem(a.tabBar, 1, 0, false).
 		AddItem(a.body, 0, 1, true).
 		AddItem(a.status, 1, 0, false)
 	a.layout.SetBackgroundColor(tcell.ColorDefault)
+}
+
+func (a *App) toggleHeader() {
+	a.headerExpanded = !a.headerExpanded
+	height := 3
+	if a.headerExpanded {
+		height = 8
+	}
+	a.layout.ResizeItem(a.header, height, 0)
+	a.updateHeader()
+}
+
+func (a *App) dismissSplash() {
+	if !a.splashActive {
+		return
+	}
+	a.splashActive = false
+	a.app.SetRoot(a.layout, true)
+	if v, ok := a.viewMap[a.activeView]; ok {
+		a.app.SetFocus(v.Table())
+	}
 }
 
 func (a *App) toggleAgentDrawer() {
@@ -592,11 +630,19 @@ func (a *App) setupKeys() {
 			return evt
 		}
 
+		if a.splashActive {
+			a.dismissSplash()
+			return nil
+		}
 		if a.promptActive {
 			return evt
 		}
 		if evt.Key() == tcell.KeyCtrlY {
 			a.toggleAgentDrawer()
+			return nil
+		}
+		if evt.Key() == tcell.KeyCtrlE {
+			a.toggleHeader()
 			return nil
 		}
 		// Typing into a form field must not trigger global keys, but Esc still
@@ -874,6 +920,45 @@ func (a *App) updateHeader() {
 		tpsStr = fmt.Sprintf("%d/s", a.tps)
 	}
 
+	_, _, headerWidth, _ := a.header.GetInnerRect()
+	if headerWidth <= 0 {
+		headerWidth = 120
+	}
+
+	if !a.headerExpanded {
+		badges := strings.TrimSpace(a.headerBadges())
+		line1Left := fmt.Sprintf(" %sProfile:[-] %s%s%s", l, a.profileLabel(), a.databaseLabel(), readonlyBadge(a.readonly))
+		if badges != "" {
+			line1Left += "  " + badges
+		}
+		wordmark := "[#00D7FF::b]TUSK[-]"
+		pad := headerWidth - tview.TaggedStringWidth(line1Left) - tview.TaggedStringWidth(wordmark) - 1
+		if pad < 2 {
+			pad = 2
+		}
+		line1 := line1Left + strings.Repeat(" ", pad) + wordmark
+
+		ver := a.serverVersion
+		if ver == "" {
+			ver = "--"
+		}
+		line2 := fmt.Sprintf(" %sUser:[-] %s%s[-]  %sPG:[-] %s%s[-]  %sConns:[-] %s (max %d)  %sCache:[-] %s  %sTPS:[-] %s%s[-]  %sUp:[-] %s%s[-]  %sRefresh:[-] %s%s[-]",
+			l, v, a.connUser,
+			l, v, ver,
+			l, connParts, a.connMax,
+			l, cacheStr,
+			l, v, tpsStr,
+			l, v, uptimeStr,
+			l, v, a.refresher.Interval(),
+		)
+
+		hints := workspace.FormatKeyHints(workspace.KeyHints(a.activeView, a.ws.Capabilities))
+		line3 := fmt.Sprintf(" [#808080]%s  <ctrl-y> agent  <ctrl-e> more[-]", hints)
+
+		a.header.SetText(strings.Join([]string{line1, line2, line3}, "\n"))
+		return
+	}
+
 	infoLines := []string{
 		a.headerBadges(),
 		fmt.Sprintf(" %sTusk[-]      %s%s[-]", c, v, a.serverVersion),
@@ -886,11 +971,6 @@ func (a *App) updateHeader() {
 		"",
 	}
 
-	// Get terminal width for right-justification
-	_, _, headerWidth, _ := a.header.GetInnerRect()
-	if headerWidth <= 0 {
-		headerWidth = 120
-	}
 	logoWidth := 34 // visual width of cyberlarge logo
 
 	var lines []string
@@ -1822,7 +1902,17 @@ func (a *App) Run() error {
 		go a.ui.QueueUpdate(func() { a.showMessage(title, msg) })
 	}
 
-	a.app.SetRoot(a.layout, true)
+	if a.splashDuration > 0 {
+		a.splashActive = true
+		splash := NewSplash(a.splashVersion)
+		a.app.SetRoot(splash, true)
+		timer := time.AfterFunc(a.splashDuration, func() {
+			a.ui.QueueUpdateDraw(a.dismissSplash)
+		})
+		defer timer.Stop()
+	} else {
+		a.app.SetRoot(a.layout, true)
+	}
 	err := a.app.Run()
 	a.shutdown()
 	return err

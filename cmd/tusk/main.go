@@ -79,7 +79,7 @@ func main() {
 				}
 			}
 
-			app := tui.NewApp(sess, cfg, tui.WithOpener(opener.Open), tui.WithStartupNotice(notice))
+			app := tui.NewApp(sess, cfg, tui.WithOpener(opener.Open), tui.WithStartupNotice(notice), tui.WithSplash(version.Version, 1200*time.Millisecond))
 			if err := app.Run(); err != nil {
 				return fmt.Errorf("running tusk: %w", err)
 			}
