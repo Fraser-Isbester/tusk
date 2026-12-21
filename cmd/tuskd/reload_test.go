@@ -301,7 +301,7 @@ var _ = Describe("reloader", func() {
 				before := engine.Safety()
 				err := rl.Reload()
 				Expect(err).To(HaveOccurred())
-				Expect(err.Error()).To(HavePrefix("protect:"))
+				Expect(err.Error()).To(HavePrefix("resolving profile:"))
 				Expect(err.Error()).NotTo(ContainSubstring("loading config"))
 				Expect(engine.Safety()).To(Equal(before))
 				Expect(ruleNames()).To(Equal([]string{"slow-query", "long-tx"}))
