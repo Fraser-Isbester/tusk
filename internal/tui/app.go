@@ -83,7 +83,6 @@ type App struct {
 	viewMap        map[string]View
 	activeView     string
 	ws             workspace.State
-	headerExpanded bool
 	splashDuration time.Duration
 	splashVersion  string
 	splashActive   bool
@@ -433,21 +432,11 @@ func (a *App) buildLayout() {
 	a.body.SetBackgroundColor(tcell.ColorDefault)
 
 	a.layout = tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(a.header, 3, 0, false).
+		AddItem(a.header, 8, 0, false).
 		AddItem(a.tabBar, 1, 0, false).
 		AddItem(a.body, 0, 1, true).
 		AddItem(a.status, 1, 0, false)
 	a.layout.SetBackgroundColor(tcell.ColorDefault)
-}
-
-func (a *App) toggleHeader() {
-	a.headerExpanded = !a.headerExpanded
-	height := 3
-	if a.headerExpanded {
-		height = 8
-	}
-	a.layout.ResizeItem(a.header, height, 0)
-	a.updateHeader()
 }
 
 func (a *App) dismissSplash() {
@@ -639,10 +628,6 @@ func (a *App) setupKeys() {
 		}
 		if evt.Key() == tcell.KeyCtrlY {
 			a.toggleAgentDrawer()
-			return nil
-		}
-		if evt.Key() == tcell.KeyCtrlE {
-			a.toggleHeader()
 			return nil
 		}
 		// Typing into a form field must not trigger global keys, but Esc still
@@ -923,40 +908,6 @@ func (a *App) updateHeader() {
 	_, _, headerWidth, _ := a.header.GetInnerRect()
 	if headerWidth <= 0 {
 		headerWidth = 120
-	}
-
-	if !a.headerExpanded {
-		badges := strings.TrimSpace(a.headerBadges())
-		line1Left := fmt.Sprintf(" %sProfile:[-] %s%s%s", l, a.profileLabel(), a.databaseLabel(), readonlyBadge(a.readonly))
-		if badges != "" {
-			line1Left += "  " + badges
-		}
-		wordmark := "[#00D7FF::b]TUSK[-]"
-		pad := headerWidth - tview.TaggedStringWidth(line1Left) - tview.TaggedStringWidth(wordmark) - 1
-		if pad < 2 {
-			pad = 2
-		}
-		line1 := line1Left + strings.Repeat(" ", pad) + wordmark
-
-		ver := a.serverVersion
-		if ver == "" {
-			ver = "--"
-		}
-		line2 := fmt.Sprintf(" %sUser:[-] %s%s[-]  %sPG:[-] %s%s[-]  %sConns:[-] %s (max %d)  %sCache:[-] %s  %sTPS:[-] %s%s[-]  %sUp:[-] %s%s[-]  %sRefresh:[-] %s%s[-]",
-			l, v, a.connUser,
-			l, v, ver,
-			l, connParts, a.connMax,
-			l, cacheStr,
-			l, v, tpsStr,
-			l, v, uptimeStr,
-			l, v, a.refresher.Interval(),
-		)
-
-		hints := workspace.FormatKeyHints(workspace.KeyHints(a.activeView, a.ws.Capabilities))
-		line3 := fmt.Sprintf(" [#808080]%s  <ctrl-y> agent  <ctrl-e> more[-]", hints)
-
-		a.header.SetText(strings.Join([]string{line1, line2, line3}, "\n"))
-		return
 	}
 
 	infoLines := []string{

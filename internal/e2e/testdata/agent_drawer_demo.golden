@@ -1,6 +1,11 @@
- Profile: demo  db: appdb  [RW]    DEMO  simulated data: nothing is connected  PAUSED ~age                                             TUSK
- User: demo  PG: PostgreSQL 16.4 (simulated) on x86_64-pc-linux-gnu  Conns: 7 active / 3 blocked / 6 idle / 1 idle-in-txn (max 200)  Cache:
-~pct    TPS: --  Up: ~age    Refresh: ~age
+  DEMO  simulated data: nothing is connected  PAUSED ~age
+ Tusk      PostgreSQL 16.4 (simulated) on x86_64-pc-linux-gnu
+ Profile: demo  db: appdb  [RW]
+ User:    demo                                                                                             _______ _     _ _______ _     _
+ Uptime:  ~age                                                                                                |    |     | |______ |____/
+ Conns:   7 active / 3 blocked / 6 idle / 1 idle-in-txn (max: 200)                                            |    |_____| ______| |    \_
+ Cache:   ~pct     TPS: --
+ Refresh: ~age
  queries(14) │ transactions │ sessions │ tables │ locks │ blocking │ indexes │ slow │ databases │ roles │ replication │ maintenance │ rules
 ┌───────────────────────────────────────────────────────────────────────────────────────────┐╔══════════════ Agent (Ctrl-Y) ═══════════════╗
 │ PID  USER    APP        QHASH  STATE  WAIT                  DURATION STMTS BLOCKED RULES  │║  [SAFETY]                                   ║
@@ -11,11 +16,6 @@
 │ 5000 app     api        ~age   active                       ~dur     1                    │║                                             ║
 │ 5008 app     api        ~age   active                       ~dur     1                    │║                                             ║
 │ 5005 app     worker     23329e active                       ~dur     1                    │║                                             ║
-│                                                                                           │║                                             ║
-│                                                                                           │║                                             ║
-│                                                                                           │║                                             ║
-│                                                                                           │║                                             ║
-│                                                                                           │║                                             ║
 │                                                                                           │║                                             ║
 │                                                                                           │║                                             ║
 │                                                                                           │║                                             ║
