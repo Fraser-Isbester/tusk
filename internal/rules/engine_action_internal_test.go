@@ -83,8 +83,8 @@ var _ = Describe("Engine action outcomes", func() {
 		built, berr := BuildRules([]RuleConfig{{Name: "r", Resource: "query", When: "true", Action: "log"}}, false)
 		Expect(berr).NotTo(HaveOccurred())
 		built[0].Action = failingAction{err: db.ErrIdentityUnknown}
-		engine := NewEngine(built, nil, WithRetention(5*time.Minute, 100))
-		visible := db.ResourceBase{PID: 1, State: "active", BackendStart: time.Now().Add(-time.Hour)}
+		engine := NewEngine(built, nil, WithRetention(5*time.Minute, 100), WithSafety(Safety{}))
+		visible := db.ResourceBase{PID: 1, State: "active", BackendType: "client backend", BackendStart: time.Now().Add(-time.Hour)}
 		engine.Evaluate(context.Background(), Snapshot{Queries: []db.Query{{ResourceBase: visible, Duration: time.Minute}}})
 
 		vs := engine.RecentViolations()
