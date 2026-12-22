@@ -66,12 +66,15 @@ type reloader struct {
 	load        func() (*config.Config, error)
 	profile     string // resolved at startup; never re-derived from default_profile
 	engine      ruleStore
-	reopenAudit func() error   // nil when there is nothing to reopen
-	conn        connSettings   // connection settings the daemon started with
-	readonly    bool           // the readonly setting the daemon started with
-	obs         reloadObserver // nil when metrics are off
-	notifier    planApplier    // nil when notifications are not wired (tests)
-	notifyEnv   notify.Env
+	reopenAudit func() error // nil when there is nothing to reopen
+	conn        connSettings // connection settings the daemon started with
+	readonly    bool         // the readonly setting the daemon started with
+	// forceReadonly is --readonly: the reloaded profile is readonly whatever
+	// the file now says, as it was at startup.
+	forceReadonly bool
+	obs           reloadObserver // nil when metrics are off
+	notifier      planApplier    // nil when notifications are not wired (tests)
+	notifyEnv     notify.Env
 
 	mu sync.Mutex
 }
@@ -111,7 +114,7 @@ func (r *reloader) reloadRules() error {
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-	profile, err := cfg.ResolveProfile(r.profile)
+	profile, err := resolveDaemonProfile(cfg, r.profile, r.forceReadonly)
 	if err != nil {
 		return fmt.Errorf("resolving profile: %w", err)
 	}
@@ -242,6 +245,19 @@ func ruleSignature(r rules.Rule) string {
 // default_profile, else "default". It is fixed at startup so a reload never
 // switches a running daemon to another profile's rules when default_profile
 // is edited.
+// resolveDaemonProfile resolves the profile the daemon runs. forceReadonly is
+// --readonly, which makes the profile readonly whatever its readonly: key says.
+func resolveDaemonProfile(cfg *config.Config, name string, forceReadonly bool) (config.Profile, error) {
+	p, err := cfg.ResolveProfile(name)
+	if err != nil {
+		return p, err
+	}
+	if forceReadonly {
+		p.Readonly = true
+	}
+	return p, nil
+}
+
 func resolvedProfileName(cfg *config.Config, flag string) string {
 	switch {
 	case flag != "":
