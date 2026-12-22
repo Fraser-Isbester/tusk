@@ -360,6 +360,28 @@ var _ = Describe("reloader", func() {
 			Expect(out).To(ContainSubstring("level=WARN"))
 			Expect(out).To(ContainSubstring("readonly changed; restart tuskd to apply it"))
 		})
+
+		It("makes the profile readonly with --readonly, and leaves it as the file says without", func() {
+			cfg, err := config.Load()
+			Expect(err).NotTo(HaveOccurred())
+			p, err := resolveDaemonProfile(cfg, "p", false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(p.Readonly).To(BeFalse())
+			p, err = resolveDaemonProfile(cfg, "p", true)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(p.Readonly).To(BeTrue())
+			Expect(p.DBOptions()).To(HaveLen(1), "the database layer refuses signals too")
+		})
+
+		It("keeps --readonly through a reload of a profile that is not readonly", func() {
+			rl.forceReadonly = true
+			rl.readonly = true
+			Expect(rl.Reload()).To(Succeed())
+			for _, r := range engine.Rules() {
+				Expect(r.DryRun).To(BeTrue())
+			}
+			Expect(logs.String()).NotTo(ContainSubstring("readonly changed"))
+		})
 	})
 
 	It("diffSafety covers every field of rules.Safety", func() {

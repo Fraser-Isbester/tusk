@@ -145,7 +145,7 @@ profiles:
 
 ## Read-only profiles
 
-`readonly: true` on a profile (or `tusk --readonly` for an ad-hoc connection string) means tusk never cancels a query or terminates a backend through that connection, by any path:
+`readonly: true` on a profile (or `--readonly` on `tusk` or `tuskd`, for any profile or an ad-hoc connection string) means tusk never cancels a query or terminates a backend through that connection, by any path:
 
 - the `c` and `t` keys in the list and detail views show "profile is read-only" instead of opening a confirmation, and their hints are dimmed;
 - rule actions `cancel` and `terminate` are forced to `dry_run`: violations are recorded and annotated, nothing is sent;
