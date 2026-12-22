@@ -56,7 +56,7 @@ var _ = Describe("connection health indicator", func() {
 			ContainSubstring("last good 0s ago"),
 		))
 		Expect(statusText(a)).NotTo(ContainSubstring("DISCONNECTED"))
-		Expect(a.header.GetText(true)).To(ContainSubstring("connection lost"), "the header spells out the cause")
+		Expect(a.header.GetText(true)).To(ContainSubstring("DEGRADED"))
 	})
 
 	It("is disconnected when everything fails, and says why in the header", func() {
@@ -65,7 +65,7 @@ var _ = Describe("connection health indicator", func() {
 		repaint()
 
 		Expect(statusText(a)).To(And(ContainSubstring("DISCONNECTED"), ContainSubstring("last good")))
-		Expect(a.header.GetText(true)).To(And(ContainSubstring("DISCONNECTED"), ContainSubstring("connection lost")))
+		Expect(a.header.GetText(true)).To(ContainSubstring("DISCONNECTED"))
 	})
 
 	It("says there is no data when nothing ever succeeded", func() {

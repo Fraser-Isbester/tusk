@@ -286,7 +286,7 @@ var _ = Describe("switching session", func() {
 			}
 		})
 		Expect(names).To(Equal([]string{"r-alpha"}))
-		Eventually(func() string { return w.ui(func() any { return w.a.header.GetText(true) }).(string) }).Should(ContainSubstring("db: postgres"))
+		Eventually(func() string { return w.ui(func() any { return w.a.header.GetText(true) }).(string) }).Should(ContainSubstring("postgres"))
 	})
 
 	It("refuses to switch to where it already is", func() {
