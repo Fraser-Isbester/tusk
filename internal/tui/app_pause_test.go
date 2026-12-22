@@ -53,7 +53,7 @@ var _ = Describe("pause and refresh keys", func() {
 		Expect(statusText(a)).To(ContainSubstring("PAUSED 0s"))
 		Expect(statusText(a)).To(ContainSubstring("<p>resume"))
 		Expect(statusText(a)).NotTo(ContainSubstring("<p>pause"))
-		Expect(a.header.GetText(true)).To(ContainSubstring("PAUSED 0s"))
+		Expect(a.header.GetText(true)).To(ContainSubstring("PAUSED"))
 	})
 
 	It("p again resumes and clears the badge", func() {

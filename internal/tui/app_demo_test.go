@@ -67,7 +67,10 @@ var _ = Describe("the demo", func() {
 
 	It("badges the header and the status bar as DEMO", func() {
 		Eventually(w.text).Should(ContainSubstring("DEMO"))
-		Expect(w.text()).To(ContainSubstring("nothing is connected"))
+		w.onUI(func() {
+			Expect(w.a.header.GetText(true)).To(ContainSubstring("DEMO"))
+			Expect(w.a.status.GetText(true)).To(ContainSubstring("DEMO"))
+		})
 	})
 
 	// Each view opens, fetches from the simulation and shows its data, with the

@@ -1,11 +1,6 @@
-  DEMO  simulated data: nothing is connected  PAUSED ~age
- Tusk      PostgreSQL 16.4 (simulated) on x86_64-pc-linux-gnu
- Profile: demo  db: appdb  [RW]
- User:    demo                                                                                             _______ _     _ _______ _     _
- Uptime:  ~age                                                                                                |    |     | |______ |____/
- Conns:   7 active / 3 blocked / 6 idle / 1 idle-in-txn (max: 200)                                            |    |_____| ______| |    \_
- Cache:   ~pct     TPS: --
- Refresh: ~age
+demo · appdb [RW]  DEMO   PAUSED                                                                  Conns [█░░░░░] 14/200   Cache ~pct    TUSK
+PostgreSQL 16.4 (simulated) on x86_64-pc-linux-gnu · 7 active · 3 blocked · 6 idle · 1 idle-in-txn · Uptime ~age   · Refresh ~age
+Enter detail  y copy  / filter  : cmd  <ctrl-y> agent  <ctrl-e> more
  queries │ transactions │ sessions │ tables │ locks │ blocking(0) │ indexes │ slow │ databases │ roles │ replication │ maintenance │ rules
 ╔══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
 ║ SESSION    USER    APP            STATE               TXN AGE WAIT DETAIL                                                                ║
@@ -13,6 +8,11 @@
 ║ ├─ 4302    app     api            active                      ~age waits transactionid ShareLock · blocks 1 · UPDATE accounts SET statu… ║
 ║ │  └─ 4303 app     api            active                      ~age waits transactionid ShareLock · UPDATE accounts SET balance = balanc… ║
 ║ └─ 4304    app     worker         active                      ~age waits transactionid ShareLock · SELECT * FROM accounts WHERE id = 42… ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
+║                                                                                                                                          ║
 ║                                                                                                                                          ║
 ║                                                                                                                                          ║
 ║                                                                                                                                          ║

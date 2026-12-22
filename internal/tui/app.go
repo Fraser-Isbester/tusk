@@ -83,9 +83,11 @@ type App struct {
 	viewMap        map[string]View
 	activeView     string
 	ws             workspace.State
+	headerExpanded bool
 	splashDuration time.Duration
 	splashVersion  string
 	splashActive   bool
+	splash         *Splash
 	queryHistory *db.QueryHistory // from the session
 	poller       *snapshot.Poller // from the session
 	refresher    *refresh.Refresher
@@ -432,11 +434,17 @@ func (a *App) buildLayout() {
 	a.body.SetBackgroundColor(tcell.ColorDefault)
 
 	a.layout = tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(a.header, 8, 0, false).
+		AddItem(a.header, HeaderHeight(a.headerExpanded), 0, false).
 		AddItem(a.tabBar, 1, 0, false).
 		AddItem(a.body, 0, 1, true).
 		AddItem(a.status, 1, 0, false)
 	a.layout.SetBackgroundColor(tcell.ColorDefault)
+}
+
+func (a *App) toggleHeader() {
+	a.headerExpanded = !a.headerExpanded
+	a.layout.ResizeItem(a.header, HeaderHeight(a.headerExpanded), 0)
+	a.updateHeader()
 }
 
 func (a *App) dismissSplash() {
@@ -444,6 +452,10 @@ func (a *App) dismissSplash() {
 		return
 	}
 	a.splashActive = false
+	if a.splash != nil {
+		a.splash.Stop()
+		a.splash = nil
+	}
 	a.app.SetRoot(a.layout, true)
 	if v, ok := a.viewMap[a.activeView]; ok {
 		a.app.SetFocus(v.Table())
@@ -628,6 +640,10 @@ func (a *App) setupKeys() {
 		}
 		if evt.Key() == tcell.KeyCtrlY {
 			a.toggleAgentDrawer()
+			return nil
+		}
+		if evt.Key() == tcell.KeyCtrlE {
+			a.toggleHeader()
 			return nil
 		}
 		// Typing into a form field must not trigger global keys, but Esc still
@@ -850,99 +866,55 @@ func (a *App) updateHeader() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	l := "[#D78700]"
-	v := "[white]"
-	c := "[#00D7FF]"
-	g := "[#00D700]"
-	y := "[#FFD700]"
-	r := "[#FF5F5F]"
-
-	logo := []string{
-		"",
-		"",
-		"",
-		c + ` _______ _     _ _______ _     _` + "[-]",
-		c + `    |    |     | |______ |____/ ` + "[-]",
-		c + `    |    |_____| ______| |    \_` + "[-]",
-		"",
-		"",
-		"",
-	}
-
-	uptimeStr := "--"
-	if a.serverUptime > 0 {
-		uptimeStr = views.FormatDuration(a.serverUptime)
-	}
-
-	connParts := fmt.Sprintf("%s%d active[-]", g, a.activeConns)
-	if n := a.blockedSessions(); n > 0 {
-		connParts += fmt.Sprintf(" / %s%d blocked[-]", r, n)
-	}
-	if a.idleConns > 0 {
-		connParts += fmt.Sprintf(" / %s%d idle[-]", y, a.idleConns)
-	}
-	if a.idleTxnConns > 0 {
-		connParts += fmt.Sprintf(" / %s%d idle-in-txn[-]", r, a.idleTxnConns)
-	}
-	other := a.connCount - a.activeConns - a.idleConns - a.idleTxnConns
-	if other > 0 {
-		connParts += fmt.Sprintf(" / %d other", other)
-	}
-
-	cacheStr := "--"
-	if a.cacheHitRatio > 0 {
-		ratio := a.cacheHitRatio * 100
-		cc := g
-		if ratio < 95 {
-			cc = r
-		} else if ratio < 99 {
-			cc = y
-		}
-		cacheStr = fmt.Sprintf("%s%.2f%%[-]", cc, ratio)
-	}
-	tpsStr := "--"
-	if a.tps > 0 {
-		tpsStr = fmt.Sprintf("%d/s", a.tps)
-	}
-
 	_, _, headerWidth, _ := a.header.GetInnerRect()
-	if headerWidth <= 0 {
+	if headerWidth <= 15 {
 		headerWidth = 120
 	}
 
-	infoLines := []string{
-		a.headerBadges(),
-		fmt.Sprintf(" %sTusk[-]      %s%s[-]", c, v, a.serverVersion),
-		fmt.Sprintf(" %sProfile:[-] %s%s%s", l, a.profileLabel(), a.databaseLabel(), readonlyBadge(a.readonly)),
-		fmt.Sprintf(" %sUser:[-]    %s%s[-]", l, v, a.connUser),
-		fmt.Sprintf(" %sUptime:[-]  %s%s[-]", l, v, uptimeStr),
-		fmt.Sprintf(" %sConns:[-]   %s (max: %d)", l, connParts, a.connMax),
-		fmt.Sprintf(" %sCache:[-]   %s   %sTPS:[-] %s%s[-]", l, cacheStr, l, v, tpsStr),
-		fmt.Sprintf(" %sRefresh:[-] %s%s[-]", l, v, a.refresher.Interval()),
-		"",
+	var refreshInterval time.Duration
+	var paused bool
+	if a.refresher != nil {
+		refreshInterval = a.refresher.Interval()
+		paused = a.refresher.Paused()
+	}
+	var healthStatus health.Status
+	if a.health != nil {
+		healthStatus = a.health.Status()
+	}
+	var demo bool
+	var database string
+	if a.sess != nil {
+		demo = a.sess.Demo
+		database = a.sess.Database
 	}
 
-	logoWidth := 34 // visual width of cyberlarge logo
-
-	var lines []string
-	for i := 0; i < len(infoLines) || i < len(logo); i++ {
-		left := ""
-		if i < len(infoLines) {
-			left = infoLines[i]
-		}
-		if i < len(logo) {
-			leftVisual := tview.TaggedStringWidth(left)
-			pad := headerWidth - leftVisual - logoWidth
-			if pad < 2 {
-				pad = 2
-			}
-			lines = append(lines, left+strings.Repeat(" ", pad)+logo[i])
-		} else {
-			lines = append(lines, left)
-		}
+	state := HeaderState{
+		Profile:       a.profile,
+		ProfileColor:  a.profileColor,
+		Database:      database,
+		User:          a.connUser,
+		ReadOnly:      a.readonly,
+		Demo:          demo,
+		Paused:        paused,
+		Health:        healthStatus,
+		Now:           a.now(),
+		ServerVersion: a.serverVersion,
+		ServerUptime:  a.serverUptime,
+		ActiveConns:   a.activeConns,
+		BlockedConns:  a.blockedSessions(),
+		IdleConns:     a.idleConns,
+		IdleTxnConns:  a.idleTxnConns,
+		TotalConns:    a.connCount,
+		MaxConns:      a.connMax,
+		CacheHitRatio: a.cacheHitRatio,
+		TPS:           a.tps,
+		Refresh:       refreshInterval,
+		ActiveView:    a.activeView,
+		Caps:          a.ws.Capabilities,
+		Expanded:      a.headerExpanded,
 	}
 
-	a.header.SetText(strings.Join(lines, "\n"))
+	a.header.SetText(RenderHeader(state, headerWidth))
 }
 
 // readonlyBadge marks the session's write capability ([RO] or [RW]) in the header.
@@ -1856,11 +1828,17 @@ func (a *App) Run() error {
 	if a.splashDuration > 0 {
 		a.splashActive = true
 		splash := NewSplash(a.splashVersion)
-		a.app.SetRoot(splash, true)
-		timer := time.AfterFunc(a.splashDuration, func() {
-			a.ui.QueueUpdateDraw(a.dismissSplash)
-		})
-		defer timer.Stop()
+		a.splash = splash
+		rootPages := tview.NewPages().
+			AddPage("main", a.layout, true, true).
+			AddPage("splash", splash, true, true)
+		rootPages.SetBackgroundColor(tcell.ColorDefault)
+		a.app.SetRoot(rootPages, true)
+		splash.StartAnimation(
+			func() { a.ui.QueueUpdateDraw(func() {}) },
+			func() { a.ui.QueueUpdateDraw(a.dismissSplash) },
+		)
+		defer splash.Stop()
 	} else {
 		a.app.SetRoot(a.layout, true)
 	}

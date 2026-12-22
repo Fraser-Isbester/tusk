@@ -24,7 +24,7 @@ var _ = Describe("refresh interval", func() {
 		Expect(a.refresher.Interval()).To(Equal(2 * time.Second))
 		Expect(a.poller.Interval()).To(Equal(2 * time.Second))
 		a.updateHeader()
-		Expect(a.header.GetText(true)).To(ContainSubstring("Refresh: 2s"))
+		Expect(a.header.GetText(true)).To(ContainSubstring("Refresh 2s"))
 	})
 
 	It("drives the poller, the refresher and the header", func() {
@@ -33,7 +33,7 @@ var _ = Describe("refresh interval", func() {
 		Expect(a.refresher.Interval()).To(Equal(time.Second))
 		Expect(a.poller.Interval()).To(Equal(time.Second))
 		a.updateHeader()
-		Expect(a.header.GetText(true)).To(ContainSubstring("Refresh: 1s"))
+		Expect(a.header.GetText(true)).To(ContainSubstring("Refresh 1s"))
 	})
 
 	It("ignores a non-positive interval", func() {
