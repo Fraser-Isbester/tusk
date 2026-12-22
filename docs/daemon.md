@@ -21,7 +21,7 @@ tuskd -P production -i 5s
 tuskd -P production --listen 127.0.0.1:9187
 ```
 
-`tuskd` requires the selected profile to define at least one rule; it reads the same config file as `tusk` (`--config <path>`, else `$TUSK_CONFIG`, else `~/.config/tusk/config.yaml`; both binaries accept `--config`), honors `readonly`/`dry_run`, and shuts down cleanly on `SIGINT`/`SIGTERM`.
+`tuskd` requires the selected profile to define at least one rule; it reads the same config file as `tusk` (`--config <path>`, else `$TUSK_CONFIG`, else `~/.config/tusk/config.yaml`; both binaries accept `--config`), honors `readonly`/`dry_run` (`--readonly` makes the profile readonly whatever its `readonly:` key says, at startup and on every reload), and shuts down cleanly on `SIGINT`/`SIGTERM`.
 
 ## Audit log and logging
 

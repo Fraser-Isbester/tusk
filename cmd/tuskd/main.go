@@ -31,7 +31,7 @@ func main() {
 	var profileFlag, configFlag string
 	var intervalFlag time.Duration
 	var auditFlag, logFormatFlag, listenFlag string
-	var auditRequiredFlag bool
+	var auditRequiredFlag, readonlyFlag bool
 
 	rootCmd := &cobra.Command{
 		Use:     "tuskd",
@@ -65,7 +65,7 @@ func main() {
 				return fmt.Errorf("loading config: %w", err)
 			}
 
-			profile, err := cfg.ResolveProfile(profileFlag)
+			profile, err := resolveDaemonProfile(cfg, profileFlag, readonlyFlag)
 			if err != nil {
 				return fmt.Errorf("resolving profile: %w", err)
 			}
@@ -172,15 +172,16 @@ func main() {
 			signal.Notify(hup, syscall.SIGHUP)
 			defer signal.Stop(hup)
 			rl := &reloader{
-				load:        config.Load,
-				profile:     profileName,
-				engine:      engine,
-				reopenAudit: aw.reopen,
-				conn:        connectionOf(profile),
-				readonly:    profile.Readonly,
-				obs:         tel,
-				notifier:    dispatcher,
-				notifyEnv:   notifyEnv,
+				load:          config.Load,
+				profile:       profileName,
+				engine:        engine,
+				reopenAudit:   aw.reopen,
+				conn:          connectionOf(profile),
+				readonly:      profile.Readonly,
+				forceReadonly: readonlyFlag,
+				obs:           tel,
+				notifier:      dispatcher,
+				notifyEnv:     notifyEnv,
 			}
 			go reloadLoop(ctx, hup, rl)
 
@@ -196,6 +197,7 @@ func main() {
 	rootCmd.Flags().StringVar(&auditFlag, "audit-file", "-", "append JSON-lines audit events to this file (created 0600); '-' writes to stdout")
 	rootCmd.Flags().BoolVar(&auditRequiredFlag, "audit-required", false, "fail closed: never send a cancel or terminate unless its intent was first written and fsynced to --audit-file (requires --audit-file)")
 	rootCmd.Flags().StringVar(&listenFlag, "listen", "", "serve /metrics, /healthz and /readyz on this address, e.g. 127.0.0.1:9187 (no TLS or auth; bind to localhost or a private interface); empty disables")
+	rootCmd.Flags().BoolVar(&readonlyFlag, "readonly", false, "never cancel or terminate backends (rule actions become dry-run); implied by readonly: true in the profile")
 	rootCmd.Flags().StringVar(&logFormatFlag, "log-format", "text", "operational log format on stderr: text or json")
 
 	if err := rootCmd.Execute(); err != nil {
