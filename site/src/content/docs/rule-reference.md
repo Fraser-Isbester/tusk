@@ -193,14 +193,23 @@ Collections are always arrays, never `null`.
   "strict": false,
   "profiles": [
     {
-      "profile": "prod",
+      "profile": "dev",
       "rules": 1,
       "findings": [
-        {"rule": "broken", "severity": "error", "field": "when", "message": "ERROR: <input>:1:1: undeclared reference to 'nope' ..."}
+        {
+          "rule": "broken",
+          "severity": "error",
+          "field": "when",
+          "message": "ERROR: <input>:1:1: undeclared reference to 'nope' (in container '')\n | nope > 1\n | ^"
+        }
       ]
     }
   ],
-  "summary": {"errors": 1, "warnings": 0, "infos": 0}
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "infos": 0
+  }
 }
 ```
 
@@ -216,10 +225,10 @@ Collections are always arrays, never `null`.
   "interval_ms": 2000,
   "watch_ms": 0,
   "interrupted": false,
-  "sampled_at": "2026-01-02T03:04:05Z",
+  "sampled_at": "2026-12-24T05:21:01Z",
   "rules": [
     {
-      "name": "idle-in-transaction-5m",
+      "name": "idle-in-transaction-5s",
       "resource": "transaction",
       "action": "terminate",
       "enabled": true,
@@ -227,20 +236,32 @@ Collections are always arrays, never `null`.
       "cooldown": "5m",
       "status": "ok",
       "findings": [],
-      "evaluated": 41,
+      "evaluated": 1,
       "match_count": 1,
       "matches": [
         {
-          "resource": "transaction", "pid": 4242, "user": "app", "app": "orders_worker",
-          "database": "shop", "state": "idle in transaction", "duration_ms": 412000,
-          "query": "UPDATE orders SET ...", "ticks_matched": 1
+          "resource": "transaction",
+          "pid": 949,
+          "user": "app",
+          "app": "orders_worker",
+          "database": "shop",
+          "state": "idle in transaction",
+          "duration_ms": 7041,
+          "query": "update orders set status = 'paid' where id = 1;",
+          "ticks_matched": 1
         }
       ],
       "error_count": 0,
       "errors": []
     }
   ],
-  "summary": {"rules": 6, "invalid": 0, "with_errors": 0, "with_matches": 1, "matches": 1}
+  "summary": {
+    "rules": 1,
+    "invalid": 0,
+    "with_errors": 0,
+    "with_matches": 1,
+    "matches": 1
+  }
 }
 ```
 

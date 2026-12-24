@@ -59,11 +59,7 @@ Slack gets one line: the rule, the action and its result, the session, and the s
 text is escaped, so it cannot mention people or insert links.
 
 A webhook gets a `POST` with the [audit record](../audit/#records) of the event, plus `schema`
-(currently `1`), `profile` and the `tuskd` version:
-
-```json
-{"schema":1,"profile":"production","tuskd":"v0.2.0","time":"2026-01-02T03:04:05.123456789Z","seq":12,"violation_id":3,"kind":"sent","message":"executed terminate on PID 4242","rule":"kill-idle-in-txn","resource":"transaction","pid":4242,"action":"terminate","dry_run":false,"user":"app","app":"billing","database":"prod","client_addr":"10.0.0.7","state":"idle in transaction","query":"SELECT 1"}
-```
+(currently `1`), `profile` and `tuskd` (the daemon's version).
 
 ## Delivery
 

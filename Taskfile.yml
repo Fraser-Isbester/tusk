@@ -191,3 +191,9 @@ tasks:
       - npm --prefix site run cli
       - npm --prefix site run cli:tuskd
       - go run ./site/gen
+
+  site:screenshots:
+    desc: Retake the site's screenshots from the running demo
+    deps: [build]
+    cmds:
+      - scripts/screenshots.sh

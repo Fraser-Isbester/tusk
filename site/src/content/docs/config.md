@@ -3,7 +3,8 @@ title: Configuration
 description: Every key in config.yaml.
 ---
 
-Both programs read `~/.config/tusk/config.yaml`, or the file named by `--config` or `TUSK_CONFIG`. An
+Both programs read `~/.config/tusk/config.yaml`, or the file named by `--config` or `TUSK_CONFIG`.
+`tusk doctor` and `tusk rules` have no `--config` option, so use `TUSK_CONFIG` with them. An
 unknown key is an error, so a typo in `readonly` cannot leave a profile writable.
 
 ## Top level

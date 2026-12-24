@@ -13,7 +13,7 @@ tuskd -P production --audit-file /var/log/tuskd/audit.jsonl
 ## Records
 
 ```json
-{"time":"2026-01-02T03:04:05.123456789Z","seq":12,"violation_id":3,"kind":"sent","message":"executed terminate on PID 4242","rule":"kill-idle-in-txn","resource":"transaction","pid":4242,"action":"terminate","dry_run":false,"user":"app","app":"billing","database":"prod","client_addr":"10.0.0.7","state":"idle in transaction","query":"SELECT 1"}
+{"time":"2026-12-24T05:20:40.42721261Z","seq":4,"violation_id":1,"kind":"sent","message":"executed terminate on PID 915","rule":"idle-in-transaction-5s","resource":"transaction","pid":915,"action":"terminate","dry_run":false,"user":"app","app":"orders_worker","database":"shop","state":"idle in transaction","query":"update orders set status = 'paid' where id = 1;"}
 ```
 
 | `kind` | Means |

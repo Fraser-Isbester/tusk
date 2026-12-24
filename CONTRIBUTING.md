@@ -44,6 +44,9 @@ The site is in `site` and needs Node 22 or newer. `task site:dev` serves it. Run
 after changing a command, option, config key, rule field, starter rule or metric: it regenerates the
 reference pages, and CI fails if they are out of date.
 
+Screenshots and sample output must come from running tusk. `task site:screenshots` retakes the
+screenshots; do not redraw or recolor them.
+
 ## Submitting changes
 
 1. Fork the repo and create a feature branch
