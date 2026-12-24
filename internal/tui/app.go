@@ -606,6 +606,9 @@ func (a *App) switchView(name string) {
 
 func (a *App) setupKeys() {
 	a.app.SetInputCapture(func(evt *tcell.EventKey) *tcell.EventKey {
+		if t, ok := a.app.GetFocus().(*tview.Table); ok && movesSelection(evt) && !hasSelectableCell(t) {
+			return nil
+		}
 		// A kill confirmation owns the keyboard: y, n, Esc, Tab and Enter mean
 		// something else everywhere below. Only Ctrl-C still quits.
 		if a.modalOpen {
@@ -723,6 +726,37 @@ func (a *App) setupKeys() {
 		}
 		return evt
 	})
+}
+
+// movesSelection reports whether a key moves a table's selection up or down.
+func movesSelection(evt *tcell.EventKey) bool {
+	switch evt.Key() {
+	case tcell.KeyUp, tcell.KeyDown, tcell.KeyPgUp, tcell.KeyPgDn, tcell.KeyCtrlF, tcell.KeyCtrlB:
+		return true
+	case tcell.KeyRune:
+		return evt.Rune() == 'j' || evt.Rune() == 'k'
+	}
+	return false
+}
+
+// hasSelectableCell reports whether any cell of t can take the selection.
+// tview's up and down search for one and, when there is none and the
+// selection points past the last row (as it does after a render leaves only
+// the header), loop forever on the UI goroutine. Tables with nothing to
+// select get no movement keys.
+func hasSelectableCell(t *tview.Table) bool {
+	rows, cols := t.GetRowCount(), t.GetColumnCount()
+	for r := 0; r < rows; r++ {
+		for c := 0; c < cols; c++ {
+			// GetCell stands in a new empty cell for a missing one, which tview
+			// itself treats as not selectable; only a stored cell returns the
+			// same pointer twice.
+			if cell := t.GetCell(r, c); cell == t.GetCell(r, c) && !cell.NotSelectable {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // textInputFocused reports whether the focused widget takes typed text, so
