@@ -88,13 +88,13 @@ type App struct {
 	splashVersion  string
 	splashActive   bool
 	splash         *Splash
-	queryHistory *db.QueryHistory // from the session
-	poller       *snapshot.Poller // from the session
-	refresher    *refresh.Refresher
-	display      *refresh.Display
-	health       *health.Tracker // from the session
-	viewStack    []string
-	registry     *CommandRegistry
+	queryHistory   *db.QueryHistory // from the session
+	poller         *snapshot.Poller // from the session
+	refresher      *refresh.Refresher
+	display        *refresh.Display
+	health         *health.Tracker // from the session
+	viewStack      []string
+	registry       *CommandRegistry
 
 	// Switching (switch.go). open builds the next session; switching is the
 	// attempt in flight, if any; rt is the running session's UI-side
@@ -387,6 +387,7 @@ func (a *App) buildLayout() {
 	a.header = tview.NewTextView().
 		SetDynamicColors(true).
 		SetTextAlign(tview.AlignLeft)
+	a.header.SetWrap(false) // a line wider than a just-shrunk terminal must not push the others out
 	a.header.SetBackgroundColor(tcell.ColorDefault)
 
 	a.viewOrder = []string{"queries", "transactions", "sessions", "tables", "locks", "blocking", "indexes", "slow", "databases", "roles", "replication", "maintenance", "rules", "violations"}
@@ -596,6 +597,7 @@ func (a *App) switchView(name string) {
 	v := a.viewMap[name]
 	v.Start(a.ui)
 	a.app.SetFocus(v.Table())
+	a.updateHeader()
 	a.updateTabBar()
 	a.updateStatus()
 }
@@ -888,6 +890,7 @@ func (a *App) updateHeader() {
 		database = a.sess.Database
 	}
 
+	hintView, hintCaps := a.hintContext()
 	state := HeaderState{
 		Profile:       a.profile,
 		ProfileColor:  a.profileColor,
@@ -909,8 +912,8 @@ func (a *App) updateHeader() {
 		CacheHitRatio: a.cacheHitRatio,
 		TPS:           a.tps,
 		Refresh:       refreshInterval,
-		ActiveView:    a.activeView,
-		Caps:          a.ws.Capabilities,
+		ActiveView:    hintView,
+		Caps:          hintCaps,
 		Expanded:      a.headerExpanded,
 	}
 
@@ -923,15 +926,6 @@ func readonlyBadge(readonly bool) string {
 		return " [#000000:#FFD700:b] " + tview.Escape("[RO]") + " [-:-:-]"
 	}
 	return " [#000000:#00D700:b] " + tview.Escape("[RW]") + " [-:-:-]"
-}
-
-// profileLabel is the profile name, shown as a chip in the profile's color
-// when it has one so a production profile stands out.
-func (a *App) profileLabel() string {
-	if a.profileColor == tcell.ColorDefault {
-		return fmt.Sprintf("[white]%s[-]", a.profile)
-	}
-	return fmt.Sprintf("[%s:%s:b] %s [-:-:-]", theme.ContrastFg(a.profileColor), theme.Hex(a.profileColor), a.profile)
 }
 
 // takeStartupMessage returns, once, what Run shows in a message box at
@@ -955,27 +949,6 @@ func (a *App) takeColorWarning() string {
 	w := a.colorWarning
 	a.colorWarning = ""
 	return w
-}
-
-// headerBadges is the top header row. Status badges (PAUSED, connection
-// trouble) live here and in the status bar so they cannot be missed. Unlike
-// the status bar it also spells out what is wrong and what to do about it.
-func (a *App) headerBadges() string {
-	var out string
-	if a.sess.Demo {
-		out += " " + demoBadge + " [#D78700]simulated data: nothing is connected[-]"
-	}
-	if b := a.pauseBadge(); b != "" {
-		out += " " + b
-	}
-	st := a.health.Status()
-	if st.State != health.Healthy {
-		out += " " + a.healthBadge(st, time.Now())
-		if p, ok := st.Problem(); ok {
-			out += " [#FF5F5F]" + tview.Escape(p.Message) + "[-]"
-		}
-	}
-	return out
 }
 
 // healthBadge is the connection indicator: a quiet dot while healthy, a loud
@@ -1089,20 +1062,22 @@ func (a *App) updateTabBar() {
 	a.tabBar.SetText(text)
 }
 
-func (a *App) updateStatus() {
+// hintContext is the view and capabilities that the key hints in the header and
+// the status bar are for: a detail page shows its parent group's keys.
+func (a *App) hintContext() (string, workspace.Capabilities) {
 	caps := a.ws.Capabilities
 	caps.CanExplain = a.explainHint()
-
-	// Map detail views to their parent capability group for KeyHints.
-	hintView := a.activeView
 	switch a.activeView {
 	case "query-detail", "violation-query-detail":
-		hintView = "queries"
+		return "queries", caps
 	case "txn-detail", "violation-txn-detail", "lock-detail", "violation-lock-detail":
-		hintView = "locks"
+		return "locks", caps
 	}
+	return a.activeView, caps
+}
 
-	wsHints := workspace.KeyHints(hintView, caps)
+func (a *App) updateStatus() {
+	wsHints := workspace.KeyHints(a.hintContext())
 	pauseLabel := "pause"
 	if a.refresher.Paused() {
 		pauseLabel = "resume"
@@ -1756,6 +1731,7 @@ func (a *App) showDetail(name string, detail tview.Primitive) {
 	a.viewStack = append(a.viewStack, a.activeView)
 	a.activeView = name
 	a.app.SetFocus(detail)
+	a.updateHeader()
 	a.updateTabBar()
 	a.updateStatus()
 }
@@ -1834,7 +1810,7 @@ func (a *App) Run() error {
 			AddPage("splash", splash, true, true)
 		rootPages.SetBackgroundColor(tcell.ColorDefault)
 		a.app.SetRoot(rootPages, true)
-		splash.StartAnimation(
+		splash.StartAnimation(a.splashDuration,
 			func() { a.ui.QueueUpdateDraw(func() {}) },
 			func() { a.ui.QueueUpdateDraw(a.dismissSplash) },
 		)

@@ -6,8 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fraser-isbester/tusk/internal/tui/splash"
 	"github.com/gdamore/tcell/v2"
+
+	"github.com/fraser-isbester/tusk/internal/tui/splash"
 )
 
 func drawSplashScreen(t *testing.T, w, h int) []string {
@@ -181,7 +182,7 @@ func TestSplashStartAnimationCallsRedrawAndDone(t *testing.T) {
 
 	s := NewSplash("v0.3.0")
 	s.SetRect(0, 0, 80, 24)
-	s.StartAnimation(
+	s.StartAnimation(splash.Duration,
 		func() { redraws.Add(1) },
 		func() {
 			doneCount.Add(1)
@@ -213,5 +214,22 @@ func TestSplashStartAnimationCallsRedrawAndDone(t *testing.T) {
 	}
 	if doneCount.Load() != 1 {
 		t.Fatalf("expected done callback exactly once, got %d", doneCount.Load())
+	}
+}
+
+func TestSplashPlaysInConfiguredLength(t *testing.T) {
+	const length = 400 * time.Millisecond
+	covered := strings.Repeat("#", 100)
+
+	r := newSplashRig(t, 100, 30)
+	r.StartAnimation(length, nil, nil)
+	r.anim.now = func() time.Time { return r.clock }
+
+	r.drawAfter(0)
+	if got := r.drawAfter(length - time.Millisecond); r.Revealed() || strings.HasPrefix(got, covered) {
+		t.Fatalf("splash finished before its configured length")
+	}
+	if got := r.drawAfter(time.Millisecond); !r.Revealed() || strings.Contains(strings.ReplaceAll(got, "\n", ""), " ") {
+		t.Fatalf("splash not finished at its configured length")
 	}
 }

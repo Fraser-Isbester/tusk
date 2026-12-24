@@ -6,13 +6,14 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/fraser-isbester/tusk/internal/tui/splash"
-	"github.com/fraser-isbester/tusk/internal/tui/theme"
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+
+	"github.com/fraser-isbester/tusk/internal/tui/splash"
+	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
-// SplashDuration is the total duration of the animated splash from its first draw.
+// SplashDuration is the natural length of the animated splash from its first draw.
 const SplashDuration = splash.Duration
 
 // minSplashLevel is the brightness below which a cell is left blank.
@@ -43,6 +44,7 @@ var LogoSmall = []string{
 type splashAnim struct {
 	mu        sync.Mutex
 	now       func() time.Time
+	length    time.Duration // real time the whole splash.Duration timeline takes
 	start     time.Time
 	elapsed   time.Duration
 	revealing bool
@@ -52,6 +54,16 @@ type splashAnim struct {
 	redraw    func()
 	done      func()
 	doneOnce  sync.Once
+}
+
+// timeline maps now to a position on the splash.Duration timeline, stretched or
+// compressed so that all of it plays in length. a.mu must be held.
+func (a *splashAnim) timeline(now time.Time) time.Duration {
+	since := now.Sub(a.start)
+	if since >= a.length {
+		return max(since, splash.Duration)
+	}
+	return time.Duration(float64(since) * float64(splash.Duration) / float64(a.length))
 }
 
 func (a *splashAnim) tick() (time.Duration, bool) {
@@ -64,9 +76,9 @@ func (a *splashAnim) tick() (time.Duration, bool) {
 		a.start = now
 		firstDraw = true
 	}
-	a.elapsed = now.Sub(a.start)
+	a.elapsed = a.timeline(now)
 	if !a.revealing && a.elapsed > splash.OpenFrom {
-		a.start = now.Add(-splash.OpenFrom)
+		a.start = now.Add(-time.Duration(float64(splash.OpenFrom) * float64(a.length) / float64(splash.Duration)))
 		a.elapsed = splash.OpenFrom
 	}
 	return a.elapsed, firstDraw
@@ -93,7 +105,7 @@ func (a *splashAnim) startLoop() {
 			case <-ticker.C:
 				a.mu.Lock()
 				stopped := a.stopped
-				revealed := !a.start.IsZero() && a.now().Sub(a.start) >= splash.Duration && a.revealing
+				revealed := !a.start.IsZero() && a.now().Sub(a.start) >= a.length && a.revealing
 				a.mu.Unlock()
 				if stopped {
 					return
@@ -148,16 +160,19 @@ func NewSplash(version string) *Splash {
 func (s *Splash) Animate() {
 	s.anim = &splashAnim{
 		now:    time.Now,
+		length: splash.Duration,
 		stopCh: make(chan struct{}),
 	}
 }
 
 // StartAnimation enables animated mode and starts a 30fps redraw loop on the
-// first Draw. redraw is called on each frame and done is called once when the
-// reveal completes.
-func (s *Splash) StartAnimation(redraw func(), done func()) {
+// first Draw. The whole animation plays in length (SplashDuration is its natural
+// speed; length must be positive). redraw is called on each frame and done is
+// called once when the reveal completes.
+func (s *Splash) StartAnimation(length time.Duration, redraw func(), done func()) {
 	s.anim = &splashAnim{
 		now:       time.Now,
+		length:    length,
 		revealing: true,
 		stopCh:    make(chan struct{}),
 		redraw:    redraw,
@@ -215,7 +230,7 @@ func (s *Splash) Draw(screen tcell.Screen) {
 }
 
 func (s *Splash) drawStill(screen tcell.Screen) {
-	s.Box.DrawForSubclass(screen, s)
+	s.DrawForSubclass(screen, s)
 	x, y, w, h := s.GetInnerRect()
 	if w <= 0 || h <= 0 {
 		return
@@ -268,21 +283,20 @@ func (s *Splash) drawVersionAround(screen tcell.Screen, row int, frame splash.Fr
 	}
 	type kept struct {
 		x     int
-		r     rune
-		comb  []rune
+		str   string
 		style tcell.Style
 	}
 	x, y, _, _ := s.GetRect()
 	var keep []kept
 	for dx, c := range frame[row] {
 		if c.Open || c.Glint > 0 {
-			r, comb, style, _ := screen.GetContent(x+dx, y+row)
-			keep = append(keep, kept{x: x + dx, r: r, comb: comb, style: style})
+			str, style, _ := screen.Get(x+dx, y+row)
+			keep = append(keep, kept{x: x + dx, str: str, style: style})
 		}
 	}
 	s.drawVersion(screen, row)
 	for _, b := range keep {
-		screen.SetContent(b.x, y+row, b.r, b.comb, b.style)
+		screen.Put(b.x, y+row, b.str, b.style)
 	}
 }
 

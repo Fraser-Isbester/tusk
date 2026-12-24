@@ -2,16 +2,18 @@ package tui
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
+	"github.com/rivo/uniseg"
 
 	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 	"github.com/fraser-isbester/tusk/internal/tui/views"
 	"github.com/fraser-isbester/tusk/internal/tui/workspace"
-	"github.com/gdamore/tcell/v2"
-	"github.com/rivo/tview"
-	"github.com/rivo/uniseg"
 )
 
 const (
@@ -85,11 +87,52 @@ func RenderHeader(state HeaderState, width int) string {
 	if width <= 0 {
 		width = 120
 	}
+	var lines []string
 	if state.Expanded {
-		return strings.Join(renderExpandedHeader(state, width), "\n")
+		lines = renderExpandedHeader(state, width)
+	} else {
+		compact := renderCompactHeader(state, width)
+		lines = compact[:]
 	}
-	lines := renderCompactHeader(state, width)
-	return strings.Join(lines[:], "\n")
+	for i, l := range lines {
+		lines[i] = headerClip(l, width)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// headerTagRe matches the style tags the header writes ([fg::attr],
+// [fg:bg:attr] and their resets), and headerEscapedRe a bracket sequence
+// escaped by tview.Escape, which must not be cut in half: "[RO[]" shows "[RO]".
+var (
+	headerTagRe     = regexp.MustCompile(`^\[[a-zA-Z0-9#-]*:[a-zA-Z0-9#-]*:[a-zA-Z-]*\]`)
+	headerEscapedRe = regexp.MustCompile(`^\[[^\[\]]*\[+\]`)
+)
+
+// headerClip cuts a tagged line to maxWidth visual columns, ending it in an
+// ellipsis. Tags take no room and are kept whole.
+func headerClip(s string, maxWidth int) string {
+	if headerTextWidth(s) <= maxWidth {
+		return s
+	}
+	limit := maxWidth - uniseg.StringWidth(headerEllipsis)
+	var b strings.Builder
+	for w := 0; s != ""; {
+		if tag := headerTagRe.FindString(s); tag != "" {
+			b.WriteString(tag)
+			s = s[len(tag):]
+			continue
+		}
+		unit := headerEscapedRe.FindString(s)
+		if unit == "" {
+			unit, _, _, _ = uniseg.FirstGraphemeClusterInString(s, -1)
+		}
+		if w += headerTextWidth(unit); w > limit {
+			break
+		}
+		b.WriteString(unit)
+		s = s[len(unit):]
+	}
+	return b.String() + headerEllipsis + "[-:-:-]"
 }
 
 // headerPalette holds the tview color tags used by the header.
@@ -252,14 +295,15 @@ func compactLine1(p *headerPalette, s HeaderState, width int) []headerCand {
 	idFull := compactIdentity(p, s, true)
 	idCompact := compactIdentity(p, s, false)
 
-	cc := []headerCand{
-		{l: idFull, m: metersFull, r: mark},
-		{l: idFull, m: metersNum, r: mark},
-		{l: idFull, m: metersNum},
-		{l: idFull, r: mark},
-		{l: idCompact, r: mark},
-		{l: idCompact},
-	}
+	cc := make([]headerCand, 0, 7)
+	cc = append(cc,
+		headerCand{l: idFull, m: metersFull, r: mark},
+		headerCand{l: idFull, m: metersNum, r: mark},
+		headerCand{l: idFull, m: metersNum},
+		headerCand{l: idFull, r: mark},
+		headerCand{l: idCompact, r: mark},
+		headerCand{l: idCompact},
+	)
 
 	// Last resort: truncate the profile/database label to fit width.
 	name := s.Profile
@@ -317,14 +361,14 @@ func compactIdentity(p *headerPalette, s HeaderState, includeBadges bool) string
 		if s.Paused {
 			parts = append(parts, "[#000000:#FFD700:b] PAUSED [-:-:-]")
 		}
-		if hb := compactHealthBadge(p, s.Health); hb != "" {
+		if hb := compactHealthBadge(s.Health); hb != "" {
 			parts = append(parts, hb)
 		}
 	}
 	return strings.Join(parts, " ")
 }
 
-func compactHealthBadge(p *headerPalette, st health.Status) string {
+func compactHealthBadge(st health.Status) string {
 	switch st.State {
 	case health.Disconnected:
 		return "[#FFFFFF:#D70000:b] DISCONNECTED [-:-:-]"
@@ -448,14 +492,15 @@ func compactLine2(p *headerPalette, s HeaderState, width int) []headerCand {
 		return strings.Join(nonEmpty, sep)
 	}
 
-	cc := []headerCand{
-		{l: join(ver, connsLong, tps, uptime, refresh)},
-		{l: join(ver, connsLong, tps, uptime)},
-		{l: join(ver, connsLong, tps)},
-		{l: join(ver, connsLong)},
-		{l: join(ver, connsShort)},
-		{l: connsShort},
-	}
+	cc := make([]headerCand, 0, 7)
+	cc = append(cc,
+		headerCand{l: join(ver, connsLong, tps, uptime, refresh)},
+		headerCand{l: join(ver, connsLong, tps, uptime)},
+		headerCand{l: join(ver, connsLong, tps)},
+		headerCand{l: join(ver, connsLong)},
+		headerCand{l: join(ver, connsShort)},
+		headerCand{l: connsShort},
+	)
 
 	// Last resort: truncate plain connection summary to fit width.
 	plain := fmt.Sprintf("%d active", s.ActiveConns)
@@ -641,7 +686,7 @@ func expandedBadges(p *headerPalette, s HeaderState) string {
 	if s.Paused {
 		parts = append(parts, "[#000000:#FFD700:b] PAUSED [-:-:-]")
 	}
-	if hb := compactHealthBadge(p, s.Health); hb != "" {
+	if hb := compactHealthBadge(s.Health); hb != "" {
 		parts = append(parts, hb)
 	}
 	return strings.Join(parts, " ")

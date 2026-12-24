@@ -4,12 +4,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fraser-isbester/tusk/internal/health"
-	"github.com/fraser-isbester/tusk/internal/tui/workspace"
 	"github.com/gdamore/tcell/v2"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/rivo/tview"
+
+	"github.com/fraser-isbester/tusk/internal/health"
+	"github.com/fraser-isbester/tusk/internal/tui/workspace"
 )
 
 var _ = Describe("Header", func() {
@@ -196,5 +197,70 @@ var _ = Describe("Header", func() {
 			Expect(lines[7]).To(ContainSubstring("<ctrl-e>"))
 			Expect(lines[7]).To(ContainSubstring("less"))
 		})
+
+		It("truncates every line to the width, never inside a tag or an escaped bracket", func() {
+			s := sampleState()
+			s.Expanded = true
+			s.Profile = "very-long-production-cluster-profile-name"
+			s.Database = "日本語データベース[prod]"
+			s.ServerVersion = strings.Repeat("PostgreSQL 16.4 ", 10)
+			s.Demo, s.Paused = true, true
+
+			for width := 16; width <= 140; width++ {
+				lines := strings.Split(RenderHeader(s, width), "\n")
+				Expect(lines).To(HaveLen(8))
+				for i, l := range lines {
+					Expect(tview.TaggedStringWidth(l)).To(BeNumerically("<=", width), "line %d at width %d: %q", i+1, width, l)
+					// What is shown is the start of the full line, so no
+					// markup leaked into the text.
+					tv := tview.NewTextView().SetDynamicColors(true).SetText(l)
+					Expect(tv.GetText(true)).NotTo(MatchRegexp(`::|#[0-9A-Fa-f]{6}|\[-`), "line %d at width %d", i+1, width)
+				}
+				Expect(lines[0]).To(ContainSubstring("…"))
+			}
+		})
+	})
+})
+
+var _ = Describe("header key hints", func() {
+	var a *App
+
+	BeforeEach(func() {
+		a = NewApp(testSession("test", ""), nil)
+		DeferCleanup(func() {
+			for _, v := range a.viewMap {
+				v.Stop()
+			}
+		})
+		a.updateHeader()
+	})
+	header := func() string { return a.header.GetText(true) }
+
+	It("follow the view on every navigation, without waiting for a poll", func() {
+		Expect(header()).To(ContainSubstring("terminate"))
+
+		a.switchView("rules")
+		Expect(header()).NotTo(ContainSubstring("terminate"))
+
+		a.switchView("queries")
+		Expect(header()).To(ContainSubstring("terminate"))
+
+		a.showDetail("help-detail", tview.NewBox())
+		Expect(header()).NotTo(ContainSubstring("terminate"))
+
+		a.app.GetInputCapture()(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone))
+		Expect(header()).To(ContainSubstring("terminate"))
+	})
+
+	It("offer explain only where it is available, like the status bar", func() {
+		Expect(header()).To(ContainSubstring("explain"))
+		off := NewApp(testSession("test", ""), nil, WithExplain(false))
+		DeferCleanup(func() {
+			for _, v := range off.viewMap {
+				v.Stop()
+			}
+		})
+		off.updateHeader()
+		Expect(off.header.GetText(true)).NotTo(ContainSubstring("explain"))
 	})
 })
