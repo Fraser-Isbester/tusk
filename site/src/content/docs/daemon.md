@@ -1,6 +1,6 @@
 ---
 title: The daemon
-description: Run rules around the clock with tuskd, on a host or in Kubernetes.
+description: Run rules without a terminal, under systemd, Docker or Kubernetes.
 ---
 
 `tuskd` runs a profile's [rules](../rules/) without a terminal. It reads the same configuration file
@@ -10,7 +10,7 @@ as `tusk` and comes with it.
 tuskd -P production
 ```
 
-The profile needs at least one rule. Run **one** `tuskd` for each database, because two would both act.
+The profile needs at least one rule. Run only one `tuskd` per database, because each instance acts independently.
 
 ## systemd
 
@@ -42,7 +42,7 @@ For Kubernetes, start from
 [this Deployment](https://github.com/Fraser-Isbester/tusk/blob/main/examples/kubernetes/tuskd.yaml).
 It keeps the configuration in a Secret, since that is where the password is.
 
-## Watch it
+## Monitoring
 
 ```sh
 tuskd -P production --listen 127.0.0.1:9187
@@ -54,13 +54,13 @@ tuskd -P production --listen 127.0.0.1:9187
 | `/healthz` | `200` while the process is up |
 | `/readyz` | `200` while it can see the database, otherwise `503` and why |
 
-`/readyz` is the one that catches a daemon that is running but blind. There is no TLS and no login, so
+Use `/readyz` to detect a daemon that is running but cannot read the database. There is no TLS or authentication, so
 listen on localhost or a private address only.
 
-`tuskd` logs to standard error. `--log-format json` makes that machine-readable. What the rules do goes
+`tuskd` logs to standard error. `--log-format json` makes that machine-readable. Rule events go
 to a separate [audit log](../audit/).
 
-## Change the configuration
+## Reloading configuration
 
 `tuskd` re-reads the file when it receives `SIGHUP`:
 

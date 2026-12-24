@@ -1,6 +1,6 @@
 ---
 title: Rules
-description: Describe a problem once, watch what it would match, then let tusk handle it.
+description: Log, cancel or terminate queries, transactions and lock waits that match a condition.
 ---
 
 A rule is a condition and an action. It is checked against every query, transaction or lock wait each
@@ -26,35 +26,35 @@ profiles:
 | `when` | A [CEL](https://cel.dev) expression. [All fields](../rule-reference/) |
 | `action` | `log`, `cancel` the query, or `terminate` the session |
 | `cooldown` | How long to wait before acting on the same target again |
-| `dry_run` | Record what would happen, and do nothing |
+| `dry_run` | Record the match without acting |
 | `enabled` | `false` turns the rule off |
 | `notify` | Whom [`tuskd` tells](../notifications/) |
 
-For a `lock` rule, the target is the session that is **waiting**, so `log` is nearly always the right
+For a `lock` rule, the target is the session that is **waiting**, so `log` is usually the right
 action.
 
-## From nothing to enforcing
+## Set up rules
 
-**1. Start with the starter pack.** Six rules for the usual problems, all in dry-run. This adds them to a profile that has no rules yet:
+**1. Add the starter rules.** These are six rules for common problems, all in dry-run mode. The profile must not have rules yet:
 
 ```sh
 tusk rules init -P dev
 ```
 
-**2. See what they match now.** This reads the live database and cannot act:
+**2. Test them.** This reads the live database and never acts:
 
 ```sh
 tusk rules test -P dev
 tusk rules test -P dev --watch 30s
 ```
 
-**3. Leave them running.** Start `tusk -P dev`, or [`tuskd`](../daemon/) to have it always on. After a
-few days, look at `:violations`.
+**3. Run them in dry-run mode.** Start `tusk -P dev`, or [`tuskd`](../daemon/) to run continuously. After a
+few days, review `:violations`.
 
-**4. Arm the ones you trust.** Delete `dry_run: true` from a rule. The [safety
-limits](../safety/#limits-on-every-action) still apply.
+**4. Enable actions.** Delete `dry_run: true` from a rule. The
+[guards](../safety/#guards) still apply.
 
-You can also write rules inside tusk: press `n` in `:rules`. The form shows what the expression
+You can also write rules in tusk: press `n` in `:rules`. The form shows what the expression
 matches as you type. It saves to the configuration file and keeps your comments.
 
 ## Check rules in CI
@@ -67,9 +67,9 @@ This compiles every rule and reports unknown fields, type errors, bad cooldowns 
 It needs no database. `--strict` also fails on warnings, such as a live `terminate` rule without a
 cooldown. `--format json` prints the findings as [one document](../rule-reference/#validate).
 
-## When one matches
+## Violations
 
 A match opens a **violation**, which stays open until the condition stops being true. Its history
 shows when it was found, what was done, and why something was skipped. Open one from `:violations`,
 or see it in the activity pane of any query or transaction. `Enter` on it there fires the rule's action
-by hand, after asking. That works for a dry-run rule too, and it really acts.
+by hand, after asking. This also runs the action of a dry-run rule.

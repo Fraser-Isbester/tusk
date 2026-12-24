@@ -1,6 +1,6 @@
 ---
 title: Audit log
-description: The record of everything tuskd did, and how to make it a precondition.
+description: The JSON record of rule events, log rotation and required auditing.
 ---
 
 `tuskd` writes one JSON object for every event of every violation, dry runs included. It goes to standard
@@ -23,7 +23,7 @@ tuskd -P production --audit-file /var/log/tuskd/audit.jsonl
 | `action` | The action was triggered, or would have been in a dry run |
 | `sent` | It was carried out |
 | `error` | It failed |
-| `skipped` | A [guard](../safety/#limits-on-every-action), or the target having gone, stopped it |
+| `skipped` | A [guard](../safety/#guards) blocked it, or the target had ended |
 | `cooldown` | The rule will now wait before acting on this target again |
 | `closed` | The condition is no longer true |
 
@@ -35,7 +35,7 @@ tuskd -P production --audit-file /var/log/tuskd/audit.jsonl
 The records contain SQL, with whatever values your application put in it. The file is created readable
 only by its owner.
 
-## Rotate it
+## Log rotation
 
 `tuskd` reopens the file when it receives `SIGHUP`:
 
@@ -52,10 +52,10 @@ only by its owner.
 }
 ```
 
-## No record, no action
+## Require audit records
 
-Normally a full disk does not stop `tuskd`: it keeps enforcing, and logs that events were lost. With
-`--audit-required` it is the other way round. `tuskd` writes an `intent` record and waits for it to reach
+By default, `tuskd` keeps enforcing rules when it cannot write the audit log, for example because the disk
+is full, and logs that events were lost. With `--audit-required`, `tuskd` writes an `intent` record and waits for it to reach
 the disk before it cancels or terminates anything. If that fails, it does not act.
 
 ```sh
@@ -70,7 +70,7 @@ While the log is failing:
 - `tuskd` tries the file again at least 5 seconds apart, and goes on by itself once a write succeeds.
   After a failed reopen, fix the path and send another `SIGHUP`.
 
-### Reading the intents
+### Matching intents to outcomes
 
 Each `intent` is followed by a `sent` or an `error` with the same `violation_id`. An `intent` without
 one means that `tuskd` stopped in between. **The action may have happened.** To find these, match each

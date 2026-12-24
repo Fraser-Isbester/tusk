@@ -16,7 +16,7 @@ unknown key is an error, so a typo in `readonly` cannot leave a profile writable
 `clipboard`, `explain`, `skin` and `aliases` can also be set here. A profile's own value wins, and
 aliases are combined.
 
-## Reaching the database
+## Connection
 
 | Key | Means | Default |
 | --- | --- | --- |
@@ -25,7 +25,7 @@ aliases are combined.
 | `user`, `database` | Whom to connect as, and where to | `postgres` |
 | `sslmode` | As in `libpq`: `disable`, `require`, `verify-full` and so on | `disable` |
 | `service` | An entry in `~/.pg_service.conf`. The defaults above then do not apply | |
-| `password` | Better kept [elsewhere](../connect/#passwords) | |
+| `password` | The password. See [alternatives](../connect/#passwords) | |
 | `password_command` | A program and its arguments that print the password | |
 | `password_command_timeout` | How long it may take | `10s` |
 | `pgpass_host`, `pgpass_port` | Which `~/.pgpass` line a tunnel uses | , `5432` |
@@ -44,14 +44,14 @@ Inside `connect`:
 | `local_port` | The port on this machine. `0` picks a free one | `0` |
 | `command` | For `exec`: the program and its arguments, with `{local_port}` | |
 
-## Acting
+## Actions
 
 | Key | Means | Default |
 | --- | --- | --- |
 | `readonly` | [Never cancel or terminate](../connect/#read-only) | `false` |
 | `confirm_kills` | Ask before `c` and `t` act | `true` |
 | `rules` | A list of [rules](#rules) | |
-| `protect` | Whom [never to touch](#protect) | |
+| `protect` | [Sessions to exclude](#protect) from actions | |
 | `max_actions_per_tick` | Most rule actions in one evaluation. `0` for no limit | `5` |
 | `max_actions_per_minute` | Most rule actions in a minute. `0` for no limit | `30` |
 | `notifiers` | [Where `tuskd` reports](../notifications/#settings) | |
@@ -65,18 +65,18 @@ Inside `connect`:
 
 | Key | Means | Default |
 | --- | --- | --- |
-| `superusers` | Leave superusers alone | `true` |
-| `replication` | Leave roles that can replicate alone | `true` |
-| `users` | More roles to leave alone | |
-| `apps` | Application names to leave alone. `*` matches anything | |
-| `self` | Leave tusk alone. Cannot be turned off | `true` |
+| `superusers` | Exclude superusers | `true` |
+| `replication` | Exclude roles that can replicate | `true` |
+| `users` | Other roles to exclude | |
+| `apps` | Application names to exclude. `*` matches anything | |
+| `self` | Exclude tusk's own sessions. Cannot be turned off | `true` |
 
 ### Notifiers
 
 `type`, `url`, `url_env`, `on`, `headers`, `timeout`, `min_interval`, `dedupe` and `allow_insecure`, as
 described in [Notifications](../notifications/#settings).
 
-## On screen
+## Display
 
 | Key | Means | Default |
 | --- | --- | --- |
@@ -87,7 +87,7 @@ described in [Notifications](../notifications/#settings).
 | `skin` | `default`, `dracula`, `nord`, `solarized-dark`, `monokai`, `high-contrast`, or a file | `default` |
 | `aliases` | Your own names for views, such as `ps: queries` | |
 
-Slower views have their own pace, and never poll faster than `refresh_interval`: databases and replication
+Some views poll less often, and never faster than `refresh_interval`: databases and replication
 every 5 seconds; slow statements, roles and maintenance every 10; tables and indexes every 30.
 
 A skin file is YAML with any of `logo`, `label`, `value`, `header_bg`, `table_header`, `fg`, `border`,

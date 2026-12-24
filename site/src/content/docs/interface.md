@@ -1,6 +1,6 @@
 ---
 title: The interface
-description: Every view and key, and how to switch, filter, copy and pause.
+description: Views, key bindings, switching, pausing and copying.
 ---
 
 ![The queries view](../../assets/queries.png)
@@ -25,7 +25,7 @@ view by name, and the start of a name is enough when only one matches.
 | `:replication` | `:repl`, `:wal` | [Standbys, slots and lag](../views/#replication) |
 | `:maintenance` | `:vacuum` | [Vacuum progress and transaction ID age](../views/#maintenance) |
 | `:rules` | `:r` | This profile's [rules](../rules/) |
-| `:violations` | `:v` | What the rules caught, and what happened next |
+| `:violations` | `:v` | Rule matches and their history |
 
 `Enter` on a database or a role shows its queries. `Enter` on a rule shows its violations.
 
@@ -56,34 +56,34 @@ or off.
 `:profile` lists the profiles in your configuration, and `:db` the databases on this server.
 `:profile prod` and `:db orders` go straight there.
 
-The new connection is made first, so if it fails you are still where you were. Once it succeeds,
-everything starts afresh, including the list of violations. `:profile` brings that profile's rules and
+tusk opens the new connection first. If it fails, the current session stays open. If it succeeds, all
+views are reset, including the list of violations. `:profile` brings that profile's rules and
 `readonly` setting. `:db` keeps the current ones and **applies the same rules to the new database**.
 
 ## Pause
 
-`p` freezes the screen so that you can read it, and a red `PAUSED` badge shows how old the data is.
+`p` stops the screen from updating. A red `PAUSED` badge shows the age of the data.
 **Rules keep running, and acting, while the screen is paused.**
 
-## Is the data fresh?
+## Connection status
 
-The status bar always says:
+The status bar shows one of:
 
-- `● ok`: every fetch works.
-- `DEGRADED`: some fail, and it names them.
-- `DISCONNECTED`: all fail. tusk keeps retrying, so there is nothing to restart.
+- `● ok`: all fetches succeed.
+- `DEGRADED`: some fetches fail. The failing ones are listed.
+- `DISCONNECTED`: all fetches fail. tusk retries until the server is back.
 
 A view that cannot refresh keeps its last good rows under a red border marked `STALE`, with the
-reason. A view that never loaded says `ERROR`. So an empty table means there is nothing to show, not that something failed.
+reason. A view that never loaded shows `ERROR`.
 
 ## Copy
 
-`y` copies SQL exactly as the server reports it. `Y` is meant for sharing: it adds the details around
-it and masks anything that looks like a password in a connection string. Control characters are removed
+`y` copies SQL exactly as the server reports it. `Y` also copies the surrounding details,
+and masks anything that looks like a password in a connection string. Control characters are removed
 from both.
 
 By default tusk asks your terminal to do the copying (OSC 52), which works over SSH, and on a local
-machine also runs `pbcopy`, `wl-copy`, `xclip` or `xsel`. If nothing arrives:
+machine also runs `pbcopy`, `wl-copy`, `xclip` or `xsel`. If nothing is copied:
 
 - In tmux, run `set -g set-clipboard on`.
 - In iTerm2, allow applications in the terminal to access the clipboard.
@@ -94,6 +94,8 @@ tools copy everything.
 
 ## The assistant
 
-`Ctrl-Y` opens a side panel. Press it again to fill the screen, and once more to close it. The assistant is a set of canned lookups, not a language model: it
-matches words such as "active queries", "blocking", "vacuum" or "explain SELECT ..." and answers from
-the data tusk already has. It sends nothing anywhere.
+`Ctrl-Y` opens a side panel. Press it again to fill the screen, and once more to close it.
+
+The assistant is a set of fixed lookups, not a language model. It matches words such as "active
+queries", "blocking", "vacuum" or "explain SELECT ..." and answers from the connected server. It makes
+no other requests.

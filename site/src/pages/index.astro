@@ -6,10 +6,10 @@ import queries from "../assets/queries.png";
 const card = await getImage({ src: queries, width: 1200, format: "png" });
 ---
 
-<Entry title="Watch Postgres live, and act when it misbehaves." install="brew install --cask fraser-isbester/tap/tusk" image={card.src}>
+<Entry title="A terminal UI for monitoring PostgreSQL." install="brew install --cask fraser-isbester/tap/tusk" image={card.src}>
   <p>
-    tusk is a terminal UI for the queries, transactions and locks on a PostgreSQL server, with rules that can
-    cancel or terminate the bad ones. Run <code style="white-space: nowrap">tusk --demo</code> to try it without a database.
+    See live queries, transactions and locks, and write rules that cancel or terminate the ones that run too
+    long. Run <code style="white-space: nowrap">tusk --demo</code> to try it without a database.
   </p>
   <Image
     slot="picture"

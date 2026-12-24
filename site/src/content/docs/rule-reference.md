@@ -1,6 +1,6 @@
 ---
 title: Rule reference
-description: Every field a rule can use, the starter pack, and the JSON output.
+description: Rule fields, starter rules and JSON output.
 ---
 
 `when` is a [CEL](https://cel.dev) expression that is true or false. Compare durations with
@@ -87,7 +87,7 @@ tusk reports background workers as the user `(system)`.
 
 Actions apply to the blocked session.
 
-## Starter pack
+## Starter rules
 
 What `tusk rules init` adds. `tusk rules init --print` prints it instead.
 

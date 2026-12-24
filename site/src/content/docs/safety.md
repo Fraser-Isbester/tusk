@@ -1,19 +1,19 @@
 ---
 title: Safety
-description: What stands between a key press, or a rule, and the wrong session.
+description: Confirmation, guards and rate limits for cancel and terminate.
 ---
 
 `cancel` stops a query and leaves its session connected. `terminate` ends the session, and rolls back
 whatever transaction it had open.
 
-## From the keyboard
+## Confirmation
 
 ![The confirmation before terminating a session](../../assets/terminate.png)
 
 `c` and `t` ask first, and **No** is selected, so `Enter` alone does nothing. Press `y` to
 confirm.
 
-What you confirm is what is signalled. PostgreSQL reuses process IDs, so tusk notes when the session,
+PostgreSQL reuses process IDs, so tusk records when the session,
 and its query or transaction, started. The server checks this in the same statement that sends the
 signal. If the session has moved on while you were reading, nothing is sent and tusk says so.
 
@@ -23,9 +23,9 @@ If the role cannot see when a session started, tusk refuses to signal it. Grant 
 On the locks view, `t` terminates the session **holding** the lock. `confirm_kills: false` on a profile
 skips the question, but none of the checks.
 
-## Limits on every action
+## Guards
 
-These apply to keys and rules alike. An action they stop is recorded with the name of the guard.
+Guards apply to both keys and rules. A blocked action is reported with the name of the guard.
 
 | Guard | Protects | Change it |
 | --- | --- | --- |
@@ -47,15 +47,14 @@ profiles:
     max_actions_per_minute: 30    # default 30, 0 for no limit
 ```
 
-The administrators of hosted services, such as members of `rds_superuser` and `cloudsqlsuperuser`, are not real
+The administrators of hosted services, such as members of `rds_superuser` and `cloudsqlsuperuser`, are not PostgreSQL
 superusers. List them under `users`.
 
-## Limits on rules
+## Rate limits and dry run
 
-The two caps above cover all rules together, so that one careless rule cannot empty the server. What goes over
-the cap is recorded and tried again later. Actions you take by hand are not counted.
+The two caps above cover all rules together, so a rule that matches too much has a limited effect. Actions over
+the cap are recorded and retried later. Actions you take by hand are not counted.
 
-A `dry_run` rule never acts by itself. When a guard would have stopped it, the record says so, and you can
-find that out before arming it.
+A `dry_run` rule never acts automatically. If a guard would have blocked the action, the violation says so.
 
 A [read-only profile](../connect/#read-only) refuses every cancel and terminate, whatever the rules say.

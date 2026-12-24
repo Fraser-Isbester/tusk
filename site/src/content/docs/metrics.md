@@ -1,6 +1,6 @@
 ---
 title: Metrics
-description: Every metric tuskd exports, and two alerts worth having.
+description: Prometheus metrics exported by tuskd, with example alerts.
 ---
 
 `tuskd --listen 127.0.0.1:9187` serves these at `/metrics` in the Prometheus text format.
@@ -32,7 +32,7 @@ description: Every metric tuskd exports, and two alerts worth having.
 Labels are only ever rule names, notifier names and fixed words, never process IDs, users or SQL. When a reload removes
 a rule, its series remain until `tuskd` restarts.
 
-## Scrape it
+## Scrape configuration
 
 ```yaml
 scrape_configs:
@@ -41,7 +41,7 @@ scrape_configs:
       - targets: ["db-monitor.internal:9187"]
 ```
 
-## Alert on it
+## Alerts
 
 ```yaml
 groups:

@@ -1,10 +1,10 @@
 ---
 title: Notifications
-description: Send what the rules do to Slack or to a webhook.
+description: Send rule events to Slack or a webhook.
 ---
 
-`tuskd` can tell people, or other systems, what a rule did. Name the destinations on the profile, and
-list them on each rule that should use them:
+`tuskd` can send rule events to Slack or a webhook. Define the destinations on the profile, and
+list them on each rule that uses them:
 
 ```yaml
 profiles:
@@ -53,7 +53,7 @@ A webhook URL is a credential, so prefer `url_env` to `url`. tusk never logs URL
 | `dedupe` | How long to suppress repeats of one event for one violation. `0` sends them all | `60s` |
 | `allow_insecure` | Allow plain `http` to other machines | `false` |
 
-## What arrives
+## Message format
 
 Slack gets one line: the rule, the action and its result, the session, and the start of the query. Query
 text is escaped, so it cannot mention people or insert links.
@@ -67,7 +67,7 @@ A webhook gets a `POST` with the [audit record](../audit/#records) of the event,
 
 ## Delivery
 
-Notifications never delay a rule, and they can be lost. The [audit log](../audit/) is the record to rely on.
+Notifications are sent in the background and can be lost. Use the [audit log](../audit/) as the complete record.
 
 - Each message gets up to three attempts, on network errors, `429` and `5xx`. `Retry-After` is
   respected up to 30 seconds. Redirects are not followed.

@@ -1,6 +1,6 @@
 ---
 title: Get started
-description: Install tusk, try it without a database, then connect it to yours.
+description: Install tusk, try the demo, and connect to a database.
 ---
 
 tusk is one binary. It connects to PostgreSQL 14 through 18 as an ordinary client and installs
@@ -27,20 +27,20 @@ go install github.com/fraser-isbester/tusk/cmd/tusk@latest
 go install github.com/fraser-isbester/tusk/cmd/tuskd@latest
 ```
 
-## Try it without a database
+## Try the demo
 
 ```sh
 tusk --demo
 ```
 
-This is the real interface on a simulated server. Nothing connects and no configuration is read.
-An idle transaction is holding locks, and three sessions are stuck behind it:
+The demo runs the full interface against a simulated server. It makes no connections and reads no
+configuration. In the simulation, an idle transaction holds locks that three sessions are waiting for:
 
-1. Type `:blocking` and press `Enter`. The session at the top of the tree is the cause.
+1. Type `:blocking` and press `Enter`. The session at the top of the tree holds the locks.
 2. Press `Enter` on it to see its transaction, then `t` to terminate it, and `y` to confirm.
-3. Type `:blocking` again. The queue has drained.
+3. Type `:blocking` again. No sessions are blocked.
 
-## Connect to yours
+## Connect to a database
 
 ```sh
 tusk 'postgres://user@localhost:5432/mydb'
@@ -62,8 +62,8 @@ profiles:
     user: tusk
     database: prod
     sslmode: verify-full
-    readonly: true      # look, never cancel or terminate
-    color: red          # hard to mistake for dev
+    readonly: true      # no cancel or terminate
+    color: red          # profile name color in the header
 ```
 
 ```sh
@@ -72,18 +72,18 @@ tusk -P production
 
 [Connections](../connect/) covers passwords, tunnels and cloud databases.
 
-## Give it a role
+## Create a role
 
-Any role that can log in works, but PostgreSQL hides other users' queries from ordinary roles. This
-is enough for everything tusk does:
+Any role that can log in works, but PostgreSQL hides other users' queries from unprivileged roles.
+These grants cover every tusk feature:
 
 ```sql
 CREATE ROLE tusk LOGIN;
 GRANT pg_monitor TO tusk;          -- see other sessions
-GRANT pg_signal_backend TO tusk;   -- cancel and terminate them; leave out to only look
+GRANT pg_signal_backend TO tusk;   -- cancel and terminate them (optional)
 ```
 
-Then ask tusk what the role can and cannot do. It prints the exact `GRANT` for anything missing:
+`tusk doctor` checks what the role can do and prints the `GRANT` for anything missing:
 
 ```sh
 tusk doctor -P production
@@ -92,4 +92,4 @@ tusk doctor -P production
 ## Next
 
 - [The interface](../interface/): views and keys.
-- [Rules](../rules/): let tusk notice, or act, for you.
+- [Rules](../rules/): log, cancel or terminate automatically.

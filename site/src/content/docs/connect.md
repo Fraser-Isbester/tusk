@@ -1,6 +1,6 @@
 ---
 title: Connections
-description: Passwords, short-lived tokens, tunnels and read-only access.
+description: Passwords, tokens, tunnels, read-only profiles and role privileges.
 ---
 
 A profile says how to reach one database. Give it a `url`, or separate `host`, `port`, `user`,
@@ -8,7 +8,7 @@ A profile says how to reach one database. Give it a `url`, or separate `host`, `
 
 ## Passwords
 
-Keep them out of the configuration file. tusk takes the first of these that applies:
+Avoid storing passwords in the configuration file. tusk uses the first of these that applies:
 
 1. `password_command`, a program that prints the password
 2. `password`, or a password in the `url`
@@ -27,7 +27,7 @@ profiles:
     host: mydb.abc123.us-east-1.rds.amazonaws.com
     user: iam_monitor
     database: appdb
-    sslmode: verify-full     # a token is a secret: be sure who receives it
+    sslmode: verify-full     # verify the server before sending a token
     password_command:
       - aws
       - rds
@@ -68,8 +68,7 @@ service's. `service` and `url` cannot be combined.
 
 ## Tunnels
 
-Production databases are rarely reachable directly. tusk can open the tunnel, and closes it when it
-exits.
+If the database is not directly reachable, tusk can open a tunnel and close it on exit.
 
 Through Kubernetes, with `kubectl`:
 
@@ -119,10 +118,10 @@ prints the `chmod` that fixes it. Windows is not checked.
 anything over that connection: not from a key, a rule or the activity pane. The header shows
 `READONLY`, and rules still record what they would have done.
 
-This is a promise tusk keeps, not a database privilege. For a guarantee from the server as well, connect
+tusk enforces this itself; it is not a database privilege. To have the server enforce it too, connect
 as a role that is not a superuser and does not have `pg_signal_backend`.
 
-## What the role can see
+## Role privileges
 
 `tusk doctor` checks a connection and prints the `GRANT` for anything missing. Its exit status is `0`
 when everything works, `1` when something is limited and `2` when it cannot connect.
@@ -132,4 +131,4 @@ when everything works, `1` when something is limited and `2` when it cannot conn
 - `pg_signal_backend` allows cancelling and terminating, except for superusers' sessions.
 - [`:slow`](../views/#slow-statements) also needs the `pg_stat_statements` extension.
 
-Hosted services often restrict how roles are granted; their documentation says how.
+Hosted services often restrict how roles are granted. See your provider's documentation.
