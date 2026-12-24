@@ -34,6 +34,7 @@ var crestRunes = []rune{'.', '-', '~', '=', 'o', 'O', '@'}
 var backdropRunes = []rune{'.', ',', '-', '~', '\'', '`'}
 
 func cellHash(x, y, salt int) uint32 {
+	// #nosec G115 -- screen coordinates are small, and a hash may wrap.
 	h := uint32(x)*0x9e3779b1 ^ uint32(y)*0x85ebca6b ^ uint32(salt)*0xc2b2ae35
 	h ^= h >> 15
 	h *= 0x2c1b3c6d

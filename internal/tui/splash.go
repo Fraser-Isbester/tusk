@@ -2,17 +2,19 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"sync"
 	"time"
 	"unicode/utf8"
 
-	"github.com/fraser-isbester/tusk/internal/tui/splash"
-	"github.com/fraser-isbester/tusk/internal/tui/theme"
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+
+	"github.com/fraser-isbester/tusk/internal/tui/splash"
+	"github.com/fraser-isbester/tusk/internal/tui/theme"
 )
 
-// SplashDuration is the total duration of the animated splash from its first draw.
+// SplashDuration is the default length of the animated splash from its first draw.
 const SplashDuration = splash.Duration
 
 // minSplashLevel is the brightness below which a cell is left blank.
@@ -42,6 +44,7 @@ var LogoSmall = []string{
 
 type splashAnim struct {
 	mu        sync.Mutex
+	duration  time.Duration // real time the whole animation takes
 	now       func() time.Time
 	start     time.Time
 	elapsed   time.Duration
@@ -64,12 +67,24 @@ func (a *splashAnim) tick() (time.Duration, bool) {
 		a.start = now
 		firstDraw = true
 	}
-	a.elapsed = now.Sub(a.start)
+	a.elapsed = a.timeline(now)
 	if !a.revealing && a.elapsed > splash.OpenFrom {
-		a.start = now.Add(-splash.OpenFrom)
+		a.start = now.Add(-scaleDuration(splash.OpenFrom, a.duration, splash.Duration))
 		a.elapsed = splash.OpenFrom
 	}
 	return a.elapsed, firstDraw
+}
+
+// timeline is the position at now on the package splash timeline, which is
+// stretched or squeezed to last a.duration. The caller holds a.mu.
+func (a *splashAnim) timeline(now time.Time) time.Duration {
+	return scaleDuration(now.Sub(a.start), splash.Duration, a.duration)
+}
+
+// scaleDuration is d * num / den, in floating point because the product of two
+// durations of a few seconds overflows int64 nanoseconds.
+func scaleDuration(d, num, den time.Duration) time.Duration {
+	return time.Duration(math.Round(float64(d) * float64(num) / float64(den)))
 }
 
 func (a *splashAnim) startLoop() {
@@ -93,7 +108,7 @@ func (a *splashAnim) startLoop() {
 			case <-ticker.C:
 				a.mu.Lock()
 				stopped := a.stopped
-				revealed := !a.start.IsZero() && a.now().Sub(a.start) >= splash.Duration && a.revealing
+				revealed := !a.start.IsZero() && a.timeline(a.now()) >= splash.Duration && a.revealing
 				a.mu.Unlock()
 				if stopped {
 					return
@@ -147,16 +162,22 @@ func NewSplash(version string) *Splash {
 // drive redraws themselves and call Reveal once the page beneath is ready.
 func (s *Splash) Animate() {
 	s.anim = &splashAnim{
-		now:    time.Now,
-		stopCh: make(chan struct{}),
+		duration: SplashDuration,
+		now:      time.Now,
+		stopCh:   make(chan struct{}),
 	}
 }
 
 // StartAnimation enables animated mode and starts a 30fps redraw loop on the
-// first Draw. redraw is called on each frame and done is called once when the
+// first Draw. The whole animation takes duration, or SplashDuration when it is
+// not positive. redraw is called on each frame and done is called once when the
 // reveal completes.
-func (s *Splash) StartAnimation(redraw func(), done func()) {
+func (s *Splash) StartAnimation(duration time.Duration, redraw func(), done func()) {
+	if duration <= 0 {
+		duration = SplashDuration
+	}
 	s.anim = &splashAnim{
+		duration:  duration,
 		now:       time.Now,
 		revealing: true,
 		stopCh:    make(chan struct{}),
@@ -215,7 +236,7 @@ func (s *Splash) Draw(screen tcell.Screen) {
 }
 
 func (s *Splash) drawStill(screen tcell.Screen) {
-	s.Box.DrawForSubclass(screen, s)
+	s.DrawForSubclass(screen, s)
 	x, y, w, h := s.GetInnerRect()
 	if w <= 0 || h <= 0 {
 		return
@@ -268,21 +289,20 @@ func (s *Splash) drawVersionAround(screen tcell.Screen, row int, frame splash.Fr
 	}
 	type kept struct {
 		x     int
-		r     rune
-		comb  []rune
+		str   string
 		style tcell.Style
 	}
 	x, y, _, _ := s.GetRect()
 	var keep []kept
 	for dx, c := range frame[row] {
 		if c.Open || c.Glint > 0 {
-			r, comb, style, _ := screen.GetContent(x+dx, y+row)
-			keep = append(keep, kept{x: x + dx, r: r, comb: comb, style: style})
+			str, style, _ := screen.Get(x+dx, y+row)
+			keep = append(keep, kept{x: x + dx, str: str, style: style})
 		}
 	}
 	s.drawVersion(screen, row)
 	for _, b := range keep {
-		screen.SetContent(b.x, y+row, b.r, b.comb, b.style)
+		screen.Put(b.x, y+row, b.str, b.style)
 	}
 }
 
