@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -90,24 +91,36 @@ func joinPath(path, key string) string {
 	return path + "." + key
 }
 
-// yamlFields maps the yaml key of each field of struct type t to its type.
+// yamlFields maps the yaml key of each field of struct type t to its type. The
+// fields of a struct marked `yaml:",inline"` count as fields of t, as they do
+// for the decoder.
 func yamlFields(t reflect.Type) map[string]reflect.Type {
 	fields := map[string]reflect.Type{}
+	addYAMLFields(t, fields)
+	return fields
+}
+
+func addYAMLFields(t reflect.Type, fields map[string]reflect.Type) {
 	for i := range t.NumField() {
 		f := t.Field(i)
 		if !f.IsExported() {
 			continue
 		}
-		name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+		name, opts, _ := strings.Cut(f.Tag.Get("yaml"), ",")
 		if name == "-" {
 			continue
+		}
+		if slices.Contains(strings.Split(opts, ","), "inline") {
+			if ft := f.Type; ft.Kind() == reflect.Struct {
+				addYAMLFields(ft, fields)
+				continue
+			}
 		}
 		if name == "" {
 			name = strings.ToLower(f.Name)
 		}
 		fields[name] = f.Type
 	}
-	return fields
 }
 
 func unknownKeyError(key *yaml.Node, fields map[string]reflect.Type, path string) error {
