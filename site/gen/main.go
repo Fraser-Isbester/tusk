@@ -84,7 +84,7 @@ func replace(page, name, body string, check bool) error {
 	if check {
 		return fmt.Errorf("%s is out of date: run go run ./site/gen", page)
 	}
-	return os.WriteFile(page, []byte(out), 0o600)
+	return os.WriteFile(page, []byte(out), 0o600) //nolint:gosec // G703: a fixed page of this repository.
 }
 
 func celFields(env func() (*cel.Env, error)) (string, error) {
