@@ -1,0 +1,22 @@
+---
+import Entry from "labs/theme/Entry.astro";
+import { getImage, Image } from "astro:assets";
+import queries from "../assets/queries.png";
+
+const card = await getImage({ src: queries, width: 1200, format: "png" });
+---
+
+<Entry title="Watch Postgres live, and act when it misbehaves." install="brew install --cask fraser-isbester/tap/tusk" image={card.src}>
+  <p>
+    tusk is a terminal UI for the queries, transactions and locks on a PostgreSQL server, with rules that can
+    cancel or terminate the bad ones. Run <code style="white-space: nowrap">tusk --demo</code> to try it without a database.
+  </p>
+  <Image
+    slot="picture"
+    src={queries}
+    widths={[720, 1440, 2880]}
+    sizes="(max-width: 90rem) 92vw, 90rem"
+    loading="eager"
+    alt="The tusk queries view on its simulated server. A slow analyst query is at the top, and three sessions below it wait on locks, each with the PID of the session blocking it."
+  />
+</Entry>
