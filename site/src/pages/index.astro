@@ -1,0 +1,22 @@
+---
+import Entry from "labs/theme/Entry.astro";
+import { getImage, Image } from "astro:assets";
+import queries from "../assets/queries.png";
+import phone from "../assets/queries-phone.png";
+
+const card = await getImage({ src: queries, width: 1200, format: "png" });
+const alt =
+  "The tusk queries view. A slow analyst query is at the top, and three sessions below it wait on locks.";
+---
+
+<Entry title="A terminal UI for monitoring PostgreSQL." install="brew install --cask fraser-isbester/tap/tusk" image={card.src}>
+  <p>
+    See live queries, transactions and locks, and write rules that cancel or terminate the ones that run too
+    long. Run <code style="white-space: nowrap">tusk --demo</code> to try it without a database.
+  </p>
+  <Fragment slot="picture">
+    <Image class="wide" src={queries} widths={[1132, 2264]} sizes="(max-width: 74rem) 95vw, 72rem" loading="eager" alt={alt} />
+    <Image class="narrow" src={phone} widths={[520, 1040]} sizes="95vw" loading="eager" alt={alt} />
+  </Fragment>
+  <Fragment slot="caption"><code>tusk --demo</code>, which simulates a busy server.</Fragment>
+</Entry>

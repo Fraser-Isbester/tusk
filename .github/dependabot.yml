@@ -35,3 +35,18 @@ updates:
       actions-security:
         applies-to: security-updates
         patterns: ["*"]
+
+  # Not Go, so merging one releases nothing; it does redeploy the site.
+  - package-ecosystem: npm
+    directory: /site
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      site:
+        applies-to: version-updates
+        patterns: ["*"]
+      site-security:
+        applies-to: security-updates
+        patterns: ["*"]

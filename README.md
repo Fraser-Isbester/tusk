@@ -111,11 +111,15 @@ GRANT pg_signal_backend TO tusk;   -- optional: required only to cancel/terminat
 
 ## Documentation
 
-- [TUI Reference](docs/tui.md) — all 12 views, switching profiles/databases, key bindings, UI cancel/terminate, `EXPLAIN` safety model, clipboard, pausing, and connection health.
-- [Configuration & Connections](docs/configuration.md) — profiles, `tusk doctor`, `password_command`, `~/.pgpass`, `~/.pg_service.conf`, `readonly` mode, and `kube-port-forward` / `exec` tunnels.
-- [Rules Engine & Safety Guards](docs/rules.md) — CEL fields, safety guards, rate caps, `tusk rules init|validate|test`, JSON output schemas, and starter rules.
-- [Headless Daemon (`tuskd`)](docs/daemon.md) — audit log, `--audit-required` fail-closed mode, Prometheus metrics, alerts, Slack/webhook notifications, `SIGHUP` reload, systemd, and Kubernetes/container deployment.
-- [Contributing](CONTRIBUTING.md) & [Security Policy](SECURITY.md).
+**[fraser.isbester.com/labs/tusk](https://fraser.isbester.com/labs/tusk/)**
+
+- [Get started](https://fraser.isbester.com/labs/tusk/start/) and [the interface](https://fraser.isbester.com/labs/tusk/interface/): views, keys, copying, pausing.
+- [Connections](https://fraser.isbester.com/labs/tusk/connect/) and every [configuration key](https://fraser.isbester.com/labs/tusk/config/).
+- [Rules](https://fraser.isbester.com/labs/tusk/rules/), their [fields](https://fraser.isbester.com/labs/tusk/rule-reference/), and the [safety limits](https://fraser.isbester.com/labs/tusk/safety/) on every action. [Explain](https://fraser.isbester.com/labs/tusk/explain/) has a risk of its own.
+- [The daemon](https://fraser.isbester.com/labs/tusk/daemon/): systemd, containers, [metrics](https://fraser.isbester.com/labs/tusk/metrics/), [notifications](https://fraser.isbester.com/labs/tusk/notifications/) and the [audit log](https://fraser.isbester.com/labs/tusk/audit/).
+- [Contributing](CONTRIBUTING.md) and [Security Policy](SECURITY.md).
+
+The pages are in [`site/src/content/docs`](site/src/content/docs).
 
 ## Development
 

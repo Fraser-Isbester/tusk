@@ -1,0 +1,22 @@
+name: Site
+
+on:
+  pull_request:
+    paths: [site/**, .github/workflows/site.yml]
+  push:
+    branches: [main]
+    paths: [site/**, .github/workflows/site.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  site:
+    uses: Fraser-Isbester/labs/.github/workflows/site.yml@44488197db60bfe5407973903a9e835115557333
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

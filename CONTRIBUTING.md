@@ -38,6 +38,15 @@ Specs that reproduce a confirmed, unfixed bug call `knownbug.Skip(...)` and are
 skipped by default. `task test:known-bugs` (or `TUSK_KNOWN_BUGS=1`) runs them;
 they should fail until fixed. Delete the skip in the PR that fixes the bug.
 
+## Documentation
+
+The site is in `site` and needs Node 24, the version CI uses. `task site:dev` serves it. Run `task site:docs`
+after changing a command, option, config key, rule field, starter rule or metric: it regenerates the
+reference pages, and CI fails if they are out of date.
+
+Screenshots and sample output must come from running tusk. `task site:screenshots` retakes the
+screenshots; do not redraw or recolor them.
+
 ## Submitting changes
 
 1. Fork the repo and create a feature branch

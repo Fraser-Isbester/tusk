@@ -75,8 +75,20 @@ jobs:
 
       - name: Build
         run: |
-          go build -o /dev/null ./cmd/tusk
-          go build -o /dev/null ./cmd/tuskd
+          go build ./cmd/tusk
+          go build ./cmd/tuskd
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+
+      - name: Reference docs match the source
+        run: |
+          go run ./site/gen -check
+          cd site
+          npm ci
+          npm run cli -- --check
+          npm run cli:tuskd -- --check
 
   vuln:
     name: Vulnerability Check

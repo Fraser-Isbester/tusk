@@ -24,8 +24,9 @@ profile.cov
 go.work
 go.work.sum
 
-# Binary
+# Binaries
 /tusk
+/tuskd
 
 # Claude Code
 .claude/
@@ -39,10 +40,10 @@ dist/
 # env file
 .env
 
-# Branding site: generated docs (produced by site/tools/gendocs in CI) and the
-# locally-built generator binary
-site/documentation.html
-site/tools/gendocs/gendocs
+# Site
+node_modules
+.astro
+.wrangler
 
 # Editor/IDE
 # .idea/

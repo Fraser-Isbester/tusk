@@ -97,7 +97,7 @@ The statement is untrusted (it comes from `pg_stat_activity` / `pg_stat_statemen
 
 `sqlscan` must agree with the server's lexer about where statements end. A `--` comment ends at `\n` or `\r`. Do not add a "transaction-control word" refusal over the scanned text: `COMMIT`, `END`, `ABORT` appear legitimately as identifiers and in `CASE ... END`. The independent guards are layer 3 (the server's Parse refuses several commands) and layer 4.
 
-Errors are classified with `health.ClassifyPlan` (SQLSTATE only). Specs: `sqlscan_test.go`, `db/explain_test.go` (refusals, options per version), `db/explain_integration_test.go` (the whole stack against a server: injection, DML untouched, lock and statement timeouts, real truncation), `db/explain_layers_integration_test.go` (each layer alone, package `db`; `explainOn` leaves no open transaction), `db/explain_risk_integration_test.go` (what planning runs, who is privileged, the CR bypass), `config/config_explain_test.go`, `tui/app_explain_test.go` (including the confirmation), `views/explain_test.go`. The residual risk is stated in `internal/db/explain.go`, the README and the page footer; keep the three in step.
+Errors are classified with `health.ClassifyPlan` (SQLSTATE only). Specs: `sqlscan_test.go`, `db/explain_test.go` (refusals, options per version), `db/explain_integration_test.go` (the whole stack against a server: injection, DML untouched, lock and statement timeouts, real truncation), `db/explain_layers_integration_test.go` (each layer alone, package `db`; `explainOn` leaves no open transaction), `db/explain_risk_integration_test.go` (what planning runs, who is privileged, the CR bypass), `config/config_explain_test.go`, `tui/app_explain_test.go` (including the confirmation), `views/explain_test.go`. The residual risk is stated in `internal/db/explain.go`, `site/src/content/docs/explain.md` and the page footer; keep the three in step.
 
 ## Replication view
 
@@ -151,6 +151,10 @@ task check          # run vet + fmt check + tests
 ./tusk -P <profile> # run with a named profile
 ./tusk '<dsn>'      # run with a direct connection string
 ```
+
+## Site and docs
+
+User documentation is `site/src/content/docs`, an Astro Starlight site on the theme shared through the labs repository. Change a page in the same PR as the behavior it describes. Command help, CEL fields, starter rules and metrics are generated: run `task site:docs` after changing any of them. The same task fails when `config.md` leaves out a config key.
 
 ## Dependencies
 

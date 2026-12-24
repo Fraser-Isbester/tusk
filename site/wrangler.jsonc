@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Assets only. The route is more specific than the labs Worker's fraser.isbester.com/*, so it wins.
+  "name": "tusk",
+  "compatibility_date": "2026-12-23",
+  "workers_dev": false,
+  "routes": [{ "pattern": "fraser.isbester.com/labs/tusk*", "zone_name": "isbester.com" }],
+  "assets": {
+    "directory": "./dist",
+    "base_path": "/labs/tusk",
+    "html_handling": "force-trailing-slash",
+    "not_found_handling": "404-page"
+  }
+}
