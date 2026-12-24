@@ -17,6 +17,6 @@ concurrency:
 
 jobs:
   site:
-    uses: Fraser-Isbester/labs/.github/workflows/site.yml@44488197db60bfe5407973903a9e835115557333
+    uses: Fraser-Isbester/labs/.github/workflows/site.yml@1a8a244186978d46d8613b7e69e6d5b7aca7f694
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

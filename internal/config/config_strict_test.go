@@ -52,7 +52,64 @@ var _ = Describe("strict config decoding", func() {
 		Entry("a typo in connect", "profiles:\n  prod:\n    connect:\n      vai: exec\n", "vai", "4", "profiles.prod.connect", "via"),
 		Entry("a top-level typo", "default_profil: prod\nprofiles: {}\n", "default_profil", "1", "the config file", "default_profile"),
 		Entry("nothing close", "profiles:\n  prod:\n    zzzzzzzz: 1\n", "zzzzzzzz", "3", "profiles.prod", ""),
+		Entry("a typo of an extension key", "skins: nord\nprofiles: {}\n", "skins", "1", "the config file", "skin"),
+		Entry("a typo of an extension key in a profile", "profiles:\n  prod:\n    alias: {pg: queries}\n", "alias", "3", "profiles.prod", "aliases"),
+		Entry("a typo in a hotkey", "hotkeys:\n  q:\n    shortcut: Shift-Q\n    command: queries\n", "shortcut", "3", "hotkeys.q", "shortCut"),
+		Entry("a typo in a profile's plugin", "profiles:\n  prod:\n    plugins:\n      top:\n        shortCut: Shift-T\n        scope: [queries]\n        command: top\n", "scope", "6", "profiles.prod.plugins.top", "scopes"),
 	)
+
+	It("accepts skin, aliases, hotkeys and plugins at the top level and in a profile", func() {
+		write(`skin: nord
+aliases:
+  pg: queries
+hotkeys:
+  locks:
+    shortCut: Shift-L
+    command: locks
+    description: Locks
+plugins:
+  top:
+    shortCut: Shift-T
+    description: top
+    scopes: [queries]
+    command: top
+    args: [-p, $TUSK_PID]
+    background: true
+    confirm: true
+    danger: false
+profiles:
+  local:
+    host: localhost
+    user: postgres
+    database: postgres
+    skin: dracula
+    aliases:
+      tx: transactions
+    hotkeys:
+      tx:
+        shortCut: Shift-X
+        command: transactions
+    plugins:
+      explain:
+        shortCut: Shift-E
+        scopes: [slow]
+        command: echo
+`)
+		cfg, err := config.Load()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cfg.Skin).To(Equal("nord"))
+		Expect(cfg.Aliases).To(Equal(map[string]string{"pg": "queries"}))
+		Expect(cfg.HotKeys).To(HaveKeyWithValue("locks", config.HotKey{ShortCut: "Shift-L", Command: "locks", Description: "Locks"}))
+		Expect(cfg.Plugins).To(HaveKey("top"))
+		Expect(cfg.Plugins["top"].Args).To(Equal([]string{"-p", "$TUSK_PID"}))
+		Expect(cfg.Plugins["top"].Background).To(BeTrue())
+
+		p := cfg.Profiles["local"]
+		Expect(p.Skin).To(Equal("dracula"))
+		Expect(p.Aliases).To(Equal(map[string]string{"tx": "transactions"}))
+		Expect(p.HotKeys).To(HaveKey("tx"))
+		Expect(p.Plugins).To(HaveKey("explain"))
+	})
 
 	It("accepts every known profile key", func() {
 		write(`default_profile: p
