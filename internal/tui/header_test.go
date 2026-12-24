@@ -4,12 +4,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fraser-isbester/tusk/internal/health"
-	"github.com/fraser-isbester/tusk/internal/tui/workspace"
 	"github.com/gdamore/tcell/v2"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/rivo/tview"
+
+	"github.com/fraser-isbester/tusk/internal/health"
+	"github.com/fraser-isbester/tusk/internal/tui/workspace"
 )
 
 var _ = Describe("Header", func() {
@@ -192,9 +193,36 @@ var _ = Describe("Header", func() {
 			out := RenderHeader(s, 80)
 			lines := strings.Split(out, "\n")
 			Expect(lines).To(HaveLen(8))
+			for i, l := range lines {
+				Expect(tview.TaggedStringWidth(l)).To(BeNumerically("<=", 80), "expanded line %d overflowed width 80", i+1)
+			}
 
 			Expect(lines[7]).To(ContainSubstring("<ctrl-e>"))
 			Expect(lines[7]).To(ContainSubstring("less"))
 		})
+
+		DescribeTable("cuts oversized text to the width and keeps the access badge",
+			func(profile string, width int) {
+				s := sampleState()
+				s.Expanded = true
+				s.Demo, s.Paused = true, true
+				s.Profile = profile
+				s.ProfileColor = tcell.ColorRed
+				s.User = strings.Repeat("long_user_", 20)
+				s.ServerVersion = "PostgreSQL 16.4 " + strings.Repeat("(custom build) ", 10)
+
+				lines := strings.Split(RenderHeader(s, width), "\n")
+				Expect(lines).To(HaveLen(8))
+				for i, l := range lines {
+					Expect(tview.TaggedStringWidth(l)).To(BeNumerically("<=", width), "line %d: %s", i+1, l)
+				}
+				Expect(lines[1]).To(ContainSubstring("…"))
+				Expect(tview.NewTextView().SetDynamicColors(true).SetText(lines[1]).GetText(true)).To(HaveSuffix("[RW]"))
+			},
+			Entry("plain name, 80 columns", strings.Repeat("production-", 20), 80),
+			Entry("plain name, 40 columns", strings.Repeat("production-", 20), 40),
+			Entry("wide runes", strings.Repeat("本番", 60), 41),
+			Entry("name that looks like tags", strings.Repeat("[red:blue]", 20), 45),
+		)
 	})
 })

@@ -2,16 +2,18 @@ package tui
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
+	"github.com/rivo/uniseg"
 
 	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/tui/theme"
 	"github.com/fraser-isbester/tusk/internal/tui/views"
 	"github.com/fraser-isbester/tusk/internal/tui/workspace"
-	"github.com/gdamore/tcell/v2"
-	"github.com/rivo/tview"
-	"github.com/rivo/uniseg"
 )
 
 const (
@@ -149,6 +151,46 @@ func headerTruncate(s string, maxWidth int) string {
 	return b.String()
 }
 
+var (
+	// headerTagPattern matches the style tags this file writes, which always
+	// have a colon. Escaped user text never matches: Escape puts a [ before ].
+	headerTagPattern     = regexp.MustCompile(`^\[[^\[\]]*:[^\[\]]*\]`)
+	headerEscapedPattern = regexp.MustCompile(`^\[[^\[\]]+\[+\]`)
+)
+
+// headerTruncateTagged is headerTruncate for text that already has style tags:
+// tags take no width, and neither a tag nor an escaped bracket is ever split.
+func headerTruncateTagged(s string, maxWidth int) string {
+	if headerTextWidth(s) <= maxWidth {
+		return s
+	}
+	limit := maxWidth - uniseg.StringWidth(headerEllipsis)
+	if limit < 0 {
+		return ""
+	}
+	var b strings.Builder
+	w := 0
+	for s != "" {
+		if tag := headerTagPattern.FindString(s); tag != "" {
+			b.WriteString(tag)
+			s = s[len(tag):]
+			continue
+		}
+		unit := headerEscapedPattern.FindString(s)
+		uw := headerTextWidth(unit)
+		if unit == "" {
+			unit, _, uw, _ = uniseg.FirstGraphemeClusterInString(s, -1)
+		}
+		if w+uw > limit {
+			break
+		}
+		b.WriteString(unit)
+		w += uw
+		s = s[len(unit):]
+	}
+	return b.String() + headerEllipsis + "[-:-:-]"
+}
+
 // headerCand is a single layout candidate for one header line.
 type headerCand struct {
 	l, m, r string
@@ -252,27 +294,23 @@ func compactLine1(p *headerPalette, s HeaderState, width int) []headerCand {
 	idFull := compactIdentity(p, s, true)
 	idCompact := compactIdentity(p, s, false)
 
-	cc := []headerCand{
+	// Last resort: truncate the profile name to fit width.
+	name := s.Profile
+	if name == "" {
+		name = "?"
+	}
+	badge := compactAccessBadge(p, s.ReadOnly)
+	cut := headerTruncate(name, max(4, width-headerTextWidth(badge)-1))
+
+	return []headerCand{
 		{l: idFull, m: metersFull, r: mark},
 		{l: idFull, m: metersNum, r: mark},
 		{l: idFull, m: metersNum},
 		{l: idFull, r: mark},
 		{l: idCompact, r: mark},
 		{l: idCompact},
+		{l: headerTagged(p.accent, "b", tview.Escape(cut)) + " " + badge},
 	}
-
-	// Last resort: truncate the profile/database label to fit width.
-	name := s.Profile
-	if name == "" {
-		name = "?"
-	}
-	badge := compactAccessBadge(p, s.ReadOnly)
-	room := max(4, width-headerTextWidth(badge)-1)
-	cut := headerTruncate(name, room)
-	cc = append(cc, headerCand{
-		l: headerTagged(p.accent, "b", tview.Escape(cut)) + " " + badge,
-	})
-	return cc
 }
 
 func compactWordmark(p *headerPalette, s HeaderState) string {
@@ -317,14 +355,14 @@ func compactIdentity(p *headerPalette, s HeaderState, includeBadges bool) string
 		if s.Paused {
 			parts = append(parts, "[#000000:#FFD700:b] PAUSED [-:-:-]")
 		}
-		if hb := compactHealthBadge(p, s.Health); hb != "" {
+		if hb := compactHealthBadge(s.Health); hb != "" {
 			parts = append(parts, hb)
 		}
 	}
 	return strings.Join(parts, " ")
 }
 
-func compactHealthBadge(p *headerPalette, st health.Status) string {
+func compactHealthBadge(st health.Status) string {
 	switch st.State {
 	case health.Disconnected:
 		return "[#FFFFFF:#D70000:b] DISCONNECTED [-:-:-]"
@@ -448,21 +486,16 @@ func compactLine2(p *headerPalette, s HeaderState, width int) []headerCand {
 		return strings.Join(nonEmpty, sep)
 	}
 
-	cc := []headerCand{
+	return []headerCand{
 		{l: join(ver, connsLong, tps, uptime, refresh)},
 		{l: join(ver, connsLong, tps, uptime)},
 		{l: join(ver, connsLong, tps)},
 		{l: join(ver, connsLong)},
 		{l: join(ver, connsShort)},
 		{l: connsShort},
+		// Last resort: truncate plain connection summary to fit width.
+		{l: headerTagged(p.good, "", headerTruncate(fmt.Sprintf("%d active", s.ActiveConns), width))},
 	}
-
-	// Last resort: truncate plain connection summary to fit width.
-	plain := fmt.Sprintf("%d active", s.ActiveConns)
-	cc = append(cc, headerCand{
-		l: headerTagged(p.good, "", headerTruncate(plain, width)),
-	})
-	return cc
 }
 
 func connBreakdown(p *headerPalette, s HeaderState, short bool) string {
@@ -564,15 +597,17 @@ func renderExpandedHeader(s HeaderState, width int) []string {
 	}
 
 	verLine := fmt.Sprintf(" %s      %s", headerTagged(p.accent, "b", "Tusk"), headerTagged(p.fg, "", tview.Escape(s.ServerVersion)))
-	if badges := expandedBadges(&p, s); badges != "" {
+	if badges := expandedBadges(s); badges != "" {
 		verLine += "  " + badges
 	}
 
+	// The access badge matters more than the names, so they are cut before it.
+	access := " " + compactAccessBadge(&p, s.ReadOnly)
 	profileLine := fmt.Sprintf(" %s %s", headerTagged(p.label, "", "Profile:"), compactProfileChip(&p, s.Profile, s.ProfileColor))
 	if s.Database != "" {
 		profileLine += " " + headerTagged(p.muted, "", "·") + " " + headerTagged(p.fg, "", tview.Escape(s.Database))
 	}
-	profileLine += " " + compactAccessBadge(&p, s.ReadOnly)
+	profileLine = headerTruncateTagged(profileLine, width-headerTextWidth(access)) + access
 
 	userLine := fmt.Sprintf(" %s    %s", headerTagged(p.label, "", "User:"), headerTagged(p.fg, "", tview.Escape(s.User)))
 	uptimeLine := fmt.Sprintf(" %s  %s", headerTagged(p.label, "", "Uptime:"), headerTagged(p.fg, "", uptimeStr))
@@ -621,7 +656,7 @@ func renderExpandedHeader(s HeaderState, width int) []string {
 
 	out := make([]string, ExpandedHeaderHeight)
 	for i := 0; i < ExpandedHeaderHeight; i++ {
-		left := leftLines[i]
+		left := headerTruncateTagged(leftLines[i], width)
 		lw := headerTextWidth(left)
 		if logo[i] != "" && lw+headerGap+logoWidth <= width {
 			pad := width - lw - logoWidth
@@ -633,7 +668,7 @@ func renderExpandedHeader(s HeaderState, width int) []string {
 	return out
 }
 
-func expandedBadges(p *headerPalette, s HeaderState) string {
+func expandedBadges(s HeaderState) string {
 	var parts []string
 	if s.Demo {
 		parts = append(parts, "[#000000:#D78700:b] DEMO [-:-:-]")
@@ -641,7 +676,7 @@ func expandedBadges(p *headerPalette, s HeaderState) string {
 	if s.Paused {
 		parts = append(parts, "[#000000:#FFD700:b] PAUSED [-:-:-]")
 	}
-	if hb := compactHealthBadge(p, s.Health); hb != "" {
+	if hb := compactHealthBadge(s.Health); hb != "" {
 		parts = append(parts, hb)
 	}
 	return strings.Join(parts, " ")

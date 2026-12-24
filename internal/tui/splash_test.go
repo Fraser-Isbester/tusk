@@ -6,8 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fraser-isbester/tusk/internal/tui/splash"
 	"github.com/gdamore/tcell/v2"
+
+	"github.com/fraser-isbester/tusk/internal/tui/splash"
 )
 
 func drawSplashScreen(t *testing.T, w, h int) []string {
@@ -28,11 +29,11 @@ func drawSplashScreen(t *testing.T, w, h int) []string {
 	for y := 0; y < h; y++ {
 		var b strings.Builder
 		for x := 0; x < w; x++ {
-			r, _, _, _ := screen.GetContent(x, y)
-			if r == 0 {
-				r = ' '
+			c, _, _ := screen.Get(x, y)
+			if c == "" {
+				c = " "
 			}
-			b.WriteRune(r)
+			b.WriteString(c)
 		}
 		rows[y] = b.String()
 	}
@@ -107,8 +108,8 @@ func (r *splashRig) drawAfter(d time.Duration) string {
 	var b strings.Builder
 	for y := range r.h {
 		for x := range r.w {
-			c, _, _, _ := r.screen.GetContent(x, y)
-			b.WriteRune(c)
+			c, _, _ := r.screen.Get(x, y)
+			b.WriteString(c)
 		}
 		b.WriteByte('\n')
 	}
@@ -181,7 +182,7 @@ func TestSplashStartAnimationCallsRedrawAndDone(t *testing.T) {
 
 	s := NewSplash("v0.3.0")
 	s.SetRect(0, 0, 80, 24)
-	s.StartAnimation(
+	s.StartAnimation(SplashDuration,
 		func() { redraws.Add(1) },
 		func() {
 			doneCount.Add(1)
@@ -213,5 +214,44 @@ func TestSplashStartAnimationCallsRedrawAndDone(t *testing.T) {
 	}
 	if doneCount.Load() != 1 {
 		t.Fatalf("expected done callback exactly once, got %d", doneCount.Load())
+	}
+}
+
+func TestSplashHonorsConfiguredDuration(t *testing.T) {
+	for _, d := range []time.Duration{600 * time.Millisecond, 1200 * time.Millisecond, 10 * time.Second} {
+		t.Run(d.String(), func(t *testing.T) {
+			r := newSplashRig(t, 100, 30)
+			r.StartAnimation(d, nil, nil)
+			r.anim.now = func() time.Time { return r.clock }
+
+			r.drawAfter(0)
+			if r.drawAfter(d - 20*time.Millisecond); r.Revealed() {
+				t.Fatalf("revealed before the configured %s", d)
+			}
+			r.drawAfter(20 * time.Millisecond)
+			if !r.Revealed() {
+				t.Fatalf("not revealed after the configured %s", d)
+			}
+		})
+	}
+}
+
+func TestSplashHoldsForRevealAtScaledDuration(t *testing.T) {
+	const d = 2 * splash.Duration
+	r := newSplashRig(t, 60, 20)
+	r.StartAnimation(d, nil, nil)
+	r.anim.now = func() time.Time { return r.clock }
+	r.anim.revealing = false
+
+	r.drawAfter(0)
+	r.drawAfter(time.Minute)
+	r.Reveal()
+	r.drawAfter(d - 2*splash.OpenFrom - 20*time.Millisecond)
+	if r.Revealed() {
+		t.Fatalf("the reveal must play in full after a hold")
+	}
+	r.drawAfter(20 * time.Millisecond)
+	if !r.Revealed() {
+		t.Fatalf("expected Revealed() once the reveal played")
 	}
 }

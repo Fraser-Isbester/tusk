@@ -73,6 +73,23 @@ var _ = Describe("the demo", func() {
 		})
 	})
 
+	It("repaints the header's key hints on navigation, not on the next poll", func() {
+		// Everything happens in one UI callback, so no poll can repaint between.
+		w.onUI(func() {
+			header := func() string { return w.a.header.GetText(true) }
+			w.a.switchView("queries")
+			Expect(header()).To(ContainSubstring("cancel"))
+			w.a.switchView("rules")
+			Expect(header()).NotTo(ContainSubstring("cancel"))
+			Expect(header()).To(ContainSubstring("edit"))
+
+			w.a.showMessage("Title", "text")
+			Expect(header()).NotTo(ContainSubstring("edit"))
+			w.a.popDetail("message-detail")
+			Expect(header()).To(ContainSubstring("edit"))
+		})
+	})
+
 	// Each view opens, fetches from the simulation and shows its data, with the
 	// connection reported healthy: no view needs a real server.
 	DescribeTable("renders every view from the simulation",
