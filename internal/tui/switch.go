@@ -449,14 +449,6 @@ func (a *App) targetLabel() string {
 	return fmt.Sprintf("%s (%s)", a.profile, a.sess.Database)
 }
 
-// databaseLabel is the header's database chip after the profile name.
-func (a *App) databaseLabel() string {
-	if a.sess.Database == "" {
-		return ""
-	}
-	return fmt.Sprintf("  [%s]db:[-] [white]%s[-]", "#D78700", tview.Escape(a.sess.Database))
-}
-
 // blockKeysWhileConnecting is the input filter while an attempt is in
 // flight: Esc cancels, Ctrl-C quits, the modal's own keys work, the rest is
 // swallowed so a keystroke cannot act on a view that is about to be replaced.

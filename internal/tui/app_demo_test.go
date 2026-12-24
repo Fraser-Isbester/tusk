@@ -19,11 +19,11 @@ type demoWorld struct {
 	done   chan error
 }
 
-func newDemoWorld() *demoWorld {
+func newDemoWorld(opts ...Option) *demoWorld {
 	sess, err := demo.NewSession(1, 500*time.Millisecond)
 	Expect(err).NotTo(HaveOccurred())
 	w := &demoWorld{sim: sess.Source.(*demo.Sim), done: make(chan error, 1)}
-	w.a = NewApp(sess, nil)
+	w.a = NewApp(sess, nil, opts...)
 	w.screen = tcell.NewSimulationScreen("")
 	Expect(w.screen.Init()).To(Succeed())
 	w.screen.SetSize(170, 45)
@@ -67,7 +67,27 @@ var _ = Describe("the demo", func() {
 
 	It("badges the header and the status bar as DEMO", func() {
 		Eventually(w.text).Should(ContainSubstring("DEMO"))
-		Expect(w.text()).To(ContainSubstring("nothing is connected"))
+		w.onUI(func() {
+			Expect(w.a.header.GetText(true)).To(ContainSubstring("DEMO"))
+			Expect(w.a.status.GetText(true)).To(ContainSubstring("DEMO"))
+		})
+	})
+
+	It("repaints the header's key hints on navigation, not on the next poll", func() {
+		// Everything happens in one UI callback, so no poll can repaint between.
+		w.onUI(func() {
+			header := func() string { return w.a.header.GetText(true) }
+			w.a.switchView("queries")
+			Expect(header()).To(ContainSubstring("cancel"))
+			w.a.switchView("rules")
+			Expect(header()).NotTo(ContainSubstring("cancel"))
+			Expect(header()).To(ContainSubstring("edit"))
+
+			w.a.showMessage("Title", "text")
+			Expect(header()).NotTo(ContainSubstring("edit"))
+			w.a.popDetail("message-detail")
+			Expect(header()).To(ContainSubstring("edit"))
+		})
 	})
 
 	// Each view opens, fetches from the simulation and shows its data, with the
@@ -134,5 +154,30 @@ var _ = Describe("the demo", func() {
 			return has
 		}).Should(BeTrue())
 		Expect(w.text()).To(ContainSubstring("Not available"))
+	})
+})
+
+var _ = Describe("keys during the startup splash", func() {
+	var w *demoWorld
+	splashUp := func() (up bool) {
+		w.onUI(func() { up = w.a.splashActive })
+		return up
+	}
+
+	BeforeEach(func() {
+		w = newDemoWorld(WithSplash("test", time.Hour))
+		Expect(splashUp()).To(BeTrue())
+	})
+
+	It("quits on the first Ctrl-C", func() {
+		w.screen.InjectKey(tcell.KeyCtrlC, 0, tcell.ModCtrl)
+		Eventually(w.done, 5*time.Second).Should(Receive(Succeed()))
+	})
+
+	It("only dismisses the splash on any other key", func() {
+		DeferCleanup(func() { w.stop() })
+		w.screen.InjectKey(tcell.KeyRune, 'p', tcell.ModNone)
+		Eventually(splashUp).Should(BeFalse())
+		w.onUI(func() { Expect(w.a.refresher.Paused()).To(BeFalse()) })
 	})
 })

@@ -20,7 +20,7 @@ var _ = Describe("profile color", func() {
 	It("renders the profile name as a chip in the profile color", func() {
 		a := newApp("#cc0000")
 		Expect(a.header.GetText(false)).To(ContainSubstring("[#ffffff:#cc0000:b] prod [-:-:-]"))
-		Expect(a.header.GetText(true)).To(ContainSubstring("Profile:  prod "))
+		Expect(a.header.GetText(true)).To(ContainSubstring(" prod "))
 	})
 
 	It("accepts color names", func() {
@@ -35,14 +35,14 @@ var _ = Describe("profile color", func() {
 
 	It("keeps the default look without a color", func() {
 		a := newApp("")
-		Expect(a.header.GetText(false)).To(ContainSubstring("[white]prod[-]"))
+		Expect(a.header.GetText(false)).To(ContainSubstring("[#00D7FF::b]prod[-::-]"))
 		Expect(a.status.GetText(false)).To(ContainSubstring("[#000000:#00D7FF:b] queries [-:-:-]"))
 		Expect(a.takeColorWarning()).To(BeEmpty())
 	})
 
 	It("falls back to the default look for an invalid color and reports it once", func() {
 		a := newApp("not-a-color")
-		Expect(a.header.GetText(false)).To(ContainSubstring("[white]prod[-]"))
+		Expect(a.header.GetText(false)).To(ContainSubstring("[#00D7FF::b]prod[-::-]"))
 		Expect(a.status.GetText(false)).To(ContainSubstring("[#000000:#00D7FF:b] queries [-:-:-]"))
 
 		warning := a.takeColorWarning()

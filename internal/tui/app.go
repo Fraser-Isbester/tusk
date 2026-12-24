@@ -80,16 +80,21 @@ type App struct {
 	filterInput *tview.InputField
 	filterBox   *tview.Flex
 
-	viewMap      map[string]View
-	activeView   string
-	ws           workspace.State
-	queryHistory *db.QueryHistory // from the session
-	poller       *snapshot.Poller // from the session
-	refresher    *refresh.Refresher
-	display      *refresh.Display
-	health       *health.Tracker // from the session
-	viewStack    []string
-	registry     *CommandRegistry
+	viewMap        map[string]View
+	activeView     string
+	ws             workspace.State
+	headerExpanded bool
+	splashDuration time.Duration
+	splashVersion  string
+	splashActive   bool
+	splash         *Splash
+	queryHistory   *db.QueryHistory // from the session
+	poller         *snapshot.Poller // from the session
+	refresher      *refresh.Refresher
+	display        *refresh.Display
+	health         *health.Tracker // from the session
+	viewStack      []string
+	registry       *CommandRegistry
 
 	// Switching (switch.go). open builds the next session; switching is the
 	// attempt in flight, if any; rt is the running session's UI-side
@@ -169,14 +174,25 @@ type options struct {
 	explainer views.Explainer
 	open      func(ctx context.Context, spec session.Spec) (*session.Session, error)
 
-	explainOff bool
-	notice     string
+	explainOff     bool
+	notice         string
+	splashVersion  string
+	splashDuration time.Duration
 }
 
 // WithStartupNotice has the main screen open with msg in a message box, for a
 // problem found before it started, such as one setup hit after connecting.
 func WithStartupNotice(msg string) Option {
 	return func(o *options) { o.notice = msg }
+}
+
+// WithSplash shows the elephant/tusk splash screen for duration on startup
+// (dismissed early on any keypress). Zero disables the splash.
+func WithSplash(version string, duration time.Duration) Option {
+	return func(o *options) {
+		o.splashVersion = version
+		o.splashDuration = duration
+	}
 }
 
 // WithOpener sets how :profile and :db build the next session. cmd/tusk
@@ -212,6 +228,8 @@ func NewApp(sess *session.Session, cfg *config.Config, opts ...Option) *App {
 		explainOffForced:  o.explainOff,
 		clipOverride:      o.clip,
 		startupNotice:     o.notice,
+		splashVersion:     o.splashVersion,
+		splashDuration:    o.splashDuration,
 	}
 	if a.open == nil {
 		a.open = session.Opener{Config: cfg}.Open
@@ -368,7 +386,8 @@ func (a *App) Post(f func()) { a.ui.QueueUpdateDraw(f) }
 func (a *App) buildLayout() {
 	a.header = tview.NewTextView().
 		SetDynamicColors(true).
-		SetTextAlign(tview.AlignLeft)
+		SetTextAlign(tview.AlignLeft).
+		SetWrap(false) // text laid out before a resize must not push rows out
 	a.header.SetBackgroundColor(tcell.ColorDefault)
 
 	a.viewOrder = []string{"queries", "transactions", "sessions", "tables", "locks", "blocking", "indexes", "slow", "databases", "roles", "replication", "maintenance", "rules", "violations"}
@@ -416,11 +435,32 @@ func (a *App) buildLayout() {
 	a.body.SetBackgroundColor(tcell.ColorDefault)
 
 	a.layout = tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(a.header, 8, 0, false).
+		AddItem(a.header, HeaderHeight(a.headerExpanded), 0, false).
 		AddItem(a.tabBar, 1, 0, false).
 		AddItem(a.body, 0, 1, true).
 		AddItem(a.status, 1, 0, false)
 	a.layout.SetBackgroundColor(tcell.ColorDefault)
+}
+
+func (a *App) toggleHeader() {
+	a.headerExpanded = !a.headerExpanded
+	a.layout.ResizeItem(a.header, HeaderHeight(a.headerExpanded), 0)
+	a.updateHeader()
+}
+
+func (a *App) dismissSplash() {
+	if !a.splashActive {
+		return
+	}
+	a.splashActive = false
+	if a.splash != nil {
+		a.splash.Stop()
+		a.splash = nil
+	}
+	a.app.SetRoot(a.layout, true)
+	if v, ok := a.viewMap[a.activeView]; ok {
+		a.app.SetFocus(v.Table())
+	}
 }
 
 func (a *App) toggleAgentDrawer() {
@@ -557,8 +597,11 @@ func (a *App) switchView(name string) {
 	v := a.viewMap[name]
 	v.Start(a.ui)
 	a.app.SetFocus(v.Table())
+	// The tab count is read right after Start, before the first async fetch lands;
+	// slower work in between makes it (and the e2e goldens) vary.
 	a.updateTabBar()
 	a.updateStatus()
+	a.updateHeader()
 }
 
 func (a *App) setupKeys() {
@@ -592,11 +635,23 @@ func (a *App) setupKeys() {
 			return evt
 		}
 
+		if a.splashActive {
+			if evt.Key() == tcell.KeyCtrlC {
+				a.requestQuit()
+				return nil
+			}
+			a.dismissSplash()
+			return nil
+		}
 		if a.promptActive {
 			return evt
 		}
 		if evt.Key() == tcell.KeyCtrlY {
 			a.toggleAgentDrawer()
+			return nil
+		}
+		if evt.Key() == tcell.KeyCtrlE {
+			a.toggleHeader()
 			return nil
 		}
 		// Typing into a form field must not trigger global keys, but Esc still
@@ -819,99 +874,56 @@ func (a *App) updateHeader() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	l := "[#D78700]"
-	v := "[white]"
-	c := "[#00D7FF]"
-	g := "[#00D700]"
-	y := "[#FFD700]"
-	r := "[#FF5F5F]"
-
-	logo := []string{
-		"",
-		"",
-		"",
-		c + ` _______ _     _ _______ _     _` + "[-]",
-		c + `    |    |     | |______ |____/ ` + "[-]",
-		c + `    |    |_____| ______| |    \_` + "[-]",
-		"",
-		"",
-		"",
-	}
-
-	uptimeStr := "--"
-	if a.serverUptime > 0 {
-		uptimeStr = views.FormatDuration(a.serverUptime)
-	}
-
-	connParts := fmt.Sprintf("%s%d active[-]", g, a.activeConns)
-	if n := a.blockedSessions(); n > 0 {
-		connParts += fmt.Sprintf(" / %s%d blocked[-]", r, n)
-	}
-	if a.idleConns > 0 {
-		connParts += fmt.Sprintf(" / %s%d idle[-]", y, a.idleConns)
-	}
-	if a.idleTxnConns > 0 {
-		connParts += fmt.Sprintf(" / %s%d idle-in-txn[-]", r, a.idleTxnConns)
-	}
-	other := a.connCount - a.activeConns - a.idleConns - a.idleTxnConns
-	if other > 0 {
-		connParts += fmt.Sprintf(" / %d other", other)
-	}
-
-	cacheStr := "--"
-	if a.cacheHitRatio > 0 {
-		ratio := a.cacheHitRatio * 100
-		cc := g
-		if ratio < 95 {
-			cc = r
-		} else if ratio < 99 {
-			cc = y
-		}
-		cacheStr = fmt.Sprintf("%s%.2f%%[-]", cc, ratio)
-	}
-	tpsStr := "--"
-	if a.tps > 0 {
-		tpsStr = fmt.Sprintf("%d/s", a.tps)
-	}
-
-	infoLines := []string{
-		a.headerBadges(),
-		fmt.Sprintf(" %sTusk[-]      %s%s[-]", c, v, a.serverVersion),
-		fmt.Sprintf(" %sProfile:[-] %s%s%s", l, a.profileLabel(), a.databaseLabel(), readonlyBadge(a.readonly)),
-		fmt.Sprintf(" %sUser:[-]    %s%s[-]", l, v, a.connUser),
-		fmt.Sprintf(" %sUptime:[-]  %s%s[-]", l, v, uptimeStr),
-		fmt.Sprintf(" %sConns:[-]   %s (max: %d)", l, connParts, a.connMax),
-		fmt.Sprintf(" %sCache:[-]   %s   %sTPS:[-] %s%s[-]", l, cacheStr, l, v, tpsStr),
-		fmt.Sprintf(" %sRefresh:[-] %s%s[-]", l, v, a.refresher.Interval()),
-		"",
-	}
-
-	// Get terminal width for right-justification
 	_, _, headerWidth, _ := a.header.GetInnerRect()
-	if headerWidth <= 0 {
+	if headerWidth <= 15 {
 		headerWidth = 120
 	}
-	logoWidth := 34 // visual width of cyberlarge logo
 
-	var lines []string
-	for i := 0; i < len(infoLines) || i < len(logo); i++ {
-		left := ""
-		if i < len(infoLines) {
-			left = infoLines[i]
-		}
-		if i < len(logo) {
-			leftVisual := tview.TaggedStringWidth(left)
-			pad := headerWidth - leftVisual - logoWidth
-			if pad < 2 {
-				pad = 2
-			}
-			lines = append(lines, left+strings.Repeat(" ", pad)+logo[i])
-		} else {
-			lines = append(lines, left)
-		}
+	var refreshInterval time.Duration
+	var paused bool
+	if a.refresher != nil {
+		refreshInterval = a.refresher.Interval()
+		paused = a.refresher.Paused()
+	}
+	var healthStatus health.Status
+	if a.health != nil {
+		healthStatus = a.health.Status()
+	}
+	var demo bool
+	var database string
+	if a.sess != nil {
+		demo = a.sess.Demo
+		database = a.sess.Database
 	}
 
-	a.header.SetText(strings.Join(lines, "\n"))
+	hintView, caps := a.hintContext()
+	state := HeaderState{
+		Profile:       a.profile,
+		ProfileColor:  a.profileColor,
+		Database:      database,
+		User:          a.connUser,
+		ReadOnly:      a.readonly,
+		Demo:          demo,
+		Paused:        paused,
+		Health:        healthStatus,
+		Now:           a.now(),
+		ServerVersion: a.serverVersion,
+		ServerUptime:  a.serverUptime,
+		ActiveConns:   a.activeConns,
+		BlockedConns:  a.blockedSessions(),
+		IdleConns:     a.idleConns,
+		IdleTxnConns:  a.idleTxnConns,
+		TotalConns:    a.connCount,
+		MaxConns:      a.connMax,
+		CacheHitRatio: a.cacheHitRatio,
+		TPS:           a.tps,
+		Refresh:       refreshInterval,
+		ActiveView:    hintView,
+		Caps:          caps,
+		Expanded:      a.headerExpanded,
+	}
+
+	a.header.SetText(RenderHeader(state, headerWidth))
 }
 
 // readonlyBadge marks the session's write capability ([RO] or [RW]) in the header.
@@ -920,15 +932,6 @@ func readonlyBadge(readonly bool) string {
 		return " [#000000:#FFD700:b] " + tview.Escape("[RO]") + " [-:-:-]"
 	}
 	return " [#000000:#00D700:b] " + tview.Escape("[RW]") + " [-:-:-]"
-}
-
-// profileLabel is the profile name, shown as a chip in the profile's color
-// when it has one so a production profile stands out.
-func (a *App) profileLabel() string {
-	if a.profileColor == tcell.ColorDefault {
-		return fmt.Sprintf("[white]%s[-]", a.profile)
-	}
-	return fmt.Sprintf("[%s:%s:b] %s [-:-:-]", theme.ContrastFg(a.profileColor), theme.Hex(a.profileColor), a.profile)
 }
 
 // takeStartupMessage returns, once, what Run shows in a message box at
@@ -952,27 +955,6 @@ func (a *App) takeColorWarning() string {
 	w := a.colorWarning
 	a.colorWarning = ""
 	return w
-}
-
-// headerBadges is the top header row. Status badges (PAUSED, connection
-// trouble) live here and in the status bar so they cannot be missed. Unlike
-// the status bar it also spells out what is wrong and what to do about it.
-func (a *App) headerBadges() string {
-	var out string
-	if a.sess.Demo {
-		out += " " + demoBadge + " [#D78700]simulated data: nothing is connected[-]"
-	}
-	if b := a.pauseBadge(); b != "" {
-		out += " " + b
-	}
-	st := a.health.Status()
-	if st.State != health.Healthy {
-		out += " " + a.healthBadge(st, time.Now())
-		if p, ok := st.Problem(); ok {
-			out += " [#FF5F5F]" + tview.Escape(p.Message) + "[-]"
-		}
-	}
-	return out
 }
 
 // healthBadge is the connection indicator: a quiet dot while healthy, a loud
@@ -1086,19 +1068,24 @@ func (a *App) updateTabBar() {
 	a.tabBar.SetText(text)
 }
 
-func (a *App) updateStatus() {
+// hintContext is the view and capabilities whose key hints apply to the front
+// page. The header and the status bar share it so they never disagree.
+func (a *App) hintContext() (string, workspace.Capabilities) {
 	caps := a.ws.Capabilities
 	caps.CanExplain = a.explainHint()
 
 	// Map detail views to their parent capability group for KeyHints.
-	hintView := a.activeView
 	switch a.activeView {
 	case "query-detail", "violation-query-detail":
-		hintView = "queries"
+		return "queries", caps
 	case "txn-detail", "violation-txn-detail", "lock-detail", "violation-lock-detail":
-		hintView = "locks"
+		return "locks", caps
 	}
+	return a.activeView, caps
+}
 
+func (a *App) updateStatus() {
+	hintView, caps := a.hintContext()
 	wsHints := workspace.KeyHints(hintView, caps)
 	pauseLabel := "pause"
 	if a.refresher.Paused() {
@@ -1755,6 +1742,7 @@ func (a *App) showDetail(name string, detail tview.Primitive) {
 	a.app.SetFocus(detail)
 	a.updateTabBar()
 	a.updateStatus()
+	a.updateHeader()
 }
 
 func (a *App) showViolationDetail(v rules.Violation) {
@@ -1822,7 +1810,23 @@ func (a *App) Run() error {
 		go a.ui.QueueUpdate(func() { a.showMessage(title, msg) })
 	}
 
-	a.app.SetRoot(a.layout, true)
+	if a.splashDuration > 0 {
+		a.splashActive = true
+		splash := NewSplash(a.splashVersion)
+		a.splash = splash
+		rootPages := tview.NewPages().
+			AddPage("main", a.layout, true, true).
+			AddPage("splash", splash, true, true)
+		rootPages.SetBackgroundColor(tcell.ColorDefault)
+		a.app.SetRoot(rootPages, true)
+		splash.StartAnimation(a.splashDuration,
+			func() { a.ui.QueueUpdateDraw(func() {}) },
+			func() { a.ui.QueueUpdateDraw(a.dismissSplash) },
+		)
+		defer splash.Stop()
+	} else {
+		a.app.SetRoot(a.layout, true)
+	}
 	err := a.app.Run()
 	a.shutdown()
 	return err
