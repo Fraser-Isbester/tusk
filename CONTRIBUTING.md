@@ -40,7 +40,7 @@ they should fail until fixed. Delete the skip in the PR that fixes the bug.
 
 ## Documentation
 
-The site is in `site` and needs Node 22 or newer. `task site:dev` serves it. Run `task site:docs`
+The site is in `site` and needs Node 24, the version CI uses. `task site:dev` serves it. Run `task site:docs`
 after changing a command, option, config key, rule field, starter rule or metric: it regenerates the
 reference pages, and CI fails if they are out of date.
 

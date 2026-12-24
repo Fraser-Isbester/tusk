@@ -75,13 +75,16 @@ tusk -P production
 ## Create a role
 
 Any role that can log in works, but PostgreSQL hides other users' queries from unprivileged roles.
-These grants cover every tusk feature:
+These grants cover everything except plans:
 
 ```sql
 CREATE ROLE tusk LOGIN;
 GRANT pg_monitor TO tusk;          -- see other sessions
 GRANT pg_signal_backend TO tusk;   -- cancel and terminate them (optional)
 ```
+
+To [explain](../explain/) a statement, the role also needs that statement's own privileges, such as
+`SELECT` on its tables and `USAGE` on their schema.
 
 `tusk doctor` checks what the role can do and prints the `GRANT` for anything missing:
 

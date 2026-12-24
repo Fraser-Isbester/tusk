@@ -129,6 +129,7 @@ when everything works, `1` when something is limited and `2` when it cannot conn
 
 - `pg_monitor` shows other users' sessions and statements.
 - `pg_signal_backend` allows cancelling and terminating, except for superusers' sessions.
+- [Explain](../explain/) needs the statement's own privileges, such as `SELECT` on its tables.
 - [`:slow`](../views/#slow-statements) also needs the `pg_stat_statements` extension.
 
 Hosted services often restrict how roles are granted. See your provider's documentation.

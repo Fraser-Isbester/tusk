@@ -47,7 +47,8 @@ adds `(idle?)` when everything received has been replayed.
   server stops accepting writes.
 - **Oldest xmin holders**: what prevents dead rows from being removed. Usually a long-open transaction, a
   slot, or a standby's feedback. Vacuum can continue once the oldest one ends.
-- **Tables**: yellow at 50% of the transaction ID limit and red at 80%. Dead rows are yellow at 20% of
+- **Tables**: transaction ID age is yellow at 50% and red at 80% of the table's
+  `autovacuum_freeze_max_age` or of the 2^31 limit, whichever is closer. Dead rows are yellow at 20% of
   the table and red at 50%, once there are at least 1,000.
 
 Dead rows come from the server's statistics. They are not an estimate of bloat. The view covers the
