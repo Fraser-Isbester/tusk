@@ -636,6 +636,10 @@ func (a *App) setupKeys() {
 		}
 
 		if a.splashActive {
+			if evt.Key() == tcell.KeyCtrlC {
+				a.requestQuit()
+				return nil
+			}
 			a.dismissSplash()
 			return nil
 		}
