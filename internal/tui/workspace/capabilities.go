@@ -61,7 +61,7 @@ func KeyHints(view string, caps Capabilities) []KeyHint {
 		hints = append(hints, KeyHint{Key: "Enter", Label: "detail"})
 		if caps.CanEditRules {
 			hints = append(hints,
-				KeyHint{Key: "a", Label: "add"},
+				KeyHint{Key: "n", Label: "add"},
 				KeyHint{Key: "e", Label: "edit"},
 				KeyHint{Key: "d", Label: "delete"},
 			)

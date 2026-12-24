@@ -270,11 +270,12 @@ var _ = Describe("Workspace FSM", func() {
 
 		It("omits rule mutation keys on rules when ReadOnly or CanEditRules is false", func() {
 			writable := workspace.KeyHints("rules", workspace.DefaultCapabilities())
-			Expect(hintKeys(writable)).To(ContainElements("a", "e", "d"))
+			Expect(hintKeys(writable)).To(ContainElements("n", "e", "d"))
+			Expect(workspace.FormatKeyHints(writable)).To(ContainSubstring("n:add"))
 
 			ro := workspace.KeyHints("rules", workspace.DefaultCapabilities().Effective(true))
 			keys := hintKeys(ro)
-			Expect(keys).NotTo(ContainElement("a"))
+			Expect(keys).NotTo(ContainElement("n"))
 			Expect(keys).NotTo(ContainElement("e"))
 			Expect(keys).NotTo(ContainElement("d"))
 			Expect(keys).To(ContainElements("Enter", ":"))
