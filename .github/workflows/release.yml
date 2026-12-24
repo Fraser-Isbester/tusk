@@ -22,7 +22,7 @@ jobs:
       tag_name: ${{ steps.please.outputs.tag_name }}
     steps:
       - id: please
-        uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
 
   publish:
     name: Publish
