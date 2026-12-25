@@ -554,6 +554,19 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 			v.RuleName, rule.Action.Name(), v.ActionName))
 	}
 
+	// Not subject to the caps (a person is deciding), but never past the
+	// guards: a protected session needs an explicit confirmation that does not
+	// exist yet, so it is refused. As on the automatic path, the guards come
+	// before the gate and before anything is recorded as triggered, so a
+	// refused session never reaches the audit log and the refusal names the
+	// guard, not a gate failure.
+	if gated(rule.Action) {
+		e.guards.Refresh(context.Background())
+		if b := e.guards.check(subjectOf(v)); b != nil {
+			return e.skip(id, b.skipMessage())
+		}
+	}
+
 	if err := e.authorize(context.Background(), rule, id, true); err != nil {
 		return fmt.Sprintf("action blocked: %s", err.Error())
 	}
@@ -564,15 +577,6 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 		Manual:  true,
 		Message: fmt.Sprintf("manual trigger of `%s`", rule.Action.Name()),
 	})
-	// Not subject to the caps (a person is deciding), but never past the
-	// guards: a protected session needs an explicit confirmation that does not
-	// exist yet, so it is refused.
-	if gated(rule.Action) {
-		e.guards.Refresh(context.Background())
-		if b := e.guards.check(subjectOf(v)); b != nil {
-			return e.skip(id, b.skipMessage())
-		}
-	}
 	return e.execute(context.Background(), rule, v.Target, id, true)
 }
 

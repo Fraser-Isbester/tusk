@@ -128,9 +128,16 @@ var _ = Describe("An unknown action", func() {
 			q.BackendType = "walsender"
 			Expect(fire(q)).To(ContainSubstring("guard"))
 			Expect(exec.count()).To(BeZero())
-			// The manual path asks the gate before it checks the guards (as for
-			// cancel and terminate), so the gate sees the attempt.
-			Expect(gate.calls()).To(Equal(1))
+			// The guards refuse before the gate is asked (as for cancel and
+			// terminate), so no audit intent is written for an action that was
+			// never going to run, and nothing records it as triggered.
+			Expect(gate.calls()).To(BeZero())
+			got, ok := engine.Violation(v.ID())
+			Expect(ok).To(BeTrue())
+			for _, ev := range got.Events {
+				Expect(ev.Message).NotTo(ContainSubstring("manual trigger"))
+			}
+			Expect(got.LastEvent().Kind).To(Equal(rules.EventSkipped))
 		})
 
 		It("is refused when the gate refuses", func() {
