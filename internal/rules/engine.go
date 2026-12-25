@@ -499,6 +499,14 @@ func (e *Engine) skip(vid uint64, msg string) string {
 	return msg
 }
 
+// manualSkip is skip for a manual attempt: the event is marked Manual, so its
+// audit record keeps the attempt's origin (and is not reported as a dry run)
+// even when nothing else was recorded for it.
+func (e *Engine) manualSkip(vid uint64, msg string) string {
+	e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSkipped, Manual: true, Message: msg})
+	return msg
+}
+
 // ManualAction fires the action of the violation with the given id (as shown
 // to the user, see Violation.ID) and appends events to its log. The signal is
 // verified against the violation's own target, so an exited backend, a reused
@@ -525,7 +533,7 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 		return "violation not found"
 	}
 	if want != nil && (v.ActionName != want.action || v.Target.Key() != want.target.Key()) {
-		return e.skip(id, "manual action skipped: the violation changed since it was shown")
+		return e.manualSkip(id, "manual action skipped: the violation changed since it was shown")
 	}
 
 	e.mu.RLock()
@@ -541,16 +549,16 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 	// First, before anything is recorded as triggered: a read-only profile
 	// never sends a gated action, whatever the rule says.
 	if rule != nil && e.readOnly && gated(rule.Action) {
-		return e.skip(id, readOnlyBlock().skipMessage())
+		return e.manualSkip(id, readOnlyBlock().skipMessage())
 	}
 	if rule == nil {
-		return e.skip(id, fmt.Sprintf("manual action skipped: rule %q no longer exists", v.RuleName))
+		return e.manualSkip(id, fmt.Sprintf("manual action skipped: rule %q no longer exists", v.RuleName))
 	}
 	if !v.Active {
-		return e.skip(id, "manual action skipped: violation closed; target no longer matches")
+		return e.manualSkip(id, "manual action skipped: violation closed; target no longer matches")
 	}
 	if rule.Action.Name() != v.ActionName {
-		return e.skip(id, fmt.Sprintf("manual action skipped: rule %q now runs %q, but this violation recorded %q",
+		return e.manualSkip(id, fmt.Sprintf("manual action skipped: rule %q now runs %q, but this violation recorded %q",
 			v.RuleName, rule.Action.Name(), v.ActionName))
 	}
 
@@ -563,7 +571,7 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 	if gated(rule.Action) {
 		e.guards.Refresh(context.Background())
 		if b := e.guards.check(subjectOf(v)); b != nil {
-			return e.skip(id, b.skipMessage())
+			return e.manualSkip(id, b.skipMessage())
 		}
 	}
 

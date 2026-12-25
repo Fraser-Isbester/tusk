@@ -138,6 +138,7 @@ var _ = Describe("An unknown action", func() {
 				Expect(ev.Message).NotTo(ContainSubstring("manual trigger"))
 			}
 			Expect(got.LastEvent().Kind).To(Equal(rules.EventSkipped))
+			Expect(got.LastEvent().Manual).To(BeTrue(), "the refusal is the attempt's only record, so it keeps its manual origin")
 		})
 
 		It("is refused when the gate refuses", func() {
