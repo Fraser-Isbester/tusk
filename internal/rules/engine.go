@@ -489,10 +489,10 @@ func unknownIdentity(t db.Target) string {
 	return fmt.Sprintf("action skipped: cannot verify the identity of PID %d (its start times are hidden from the monitoring role; grant it pg_read_all_stats or pg_monitor)", pid)
 }
 
-// NoteSkipped records in the violation's log that an action on it was refused
-// before it reached the engine (for instance by the UI's guard check), as the
-// engine's own refusals are.
-func (e *Engine) NoteSkipped(id uint64, msg string) { e.skip(id, msg) }
+// NoteSkipped records in the violation's log that a manual action on it was
+// refused before it reached the engine (for instance by the UI's guard check),
+// as the engine's own refusals of manual actions are.
+func (e *Engine) NoteSkipped(id uint64, msg string) { e.manualSkip(id, msg) }
 
 func (e *Engine) skip(vid uint64, msg string) string {
 	e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSkipped, Message: msg})

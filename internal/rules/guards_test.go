@@ -138,6 +138,7 @@ var _ = Describe("ManualActionExpecting", func() {
 		last := got.Events[len(got.Events)-1]
 		Expect(last.Kind).To(Equal(rules.EventSkipped))
 		Expect(last.Message).To(ContainSubstring("protect.apps"))
+		Expect(last.Manual).To(BeTrue(), "a refusal made in the UI is of a manual attempt")
 	})
 
 	It("sends nothing when the action is not the one that was shown", func() {
