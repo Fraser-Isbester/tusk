@@ -489,13 +489,21 @@ func unknownIdentity(t db.Target) string {
 	return fmt.Sprintf("action skipped: cannot verify the identity of PID %d (its start times are hidden from the monitoring role; grant it pg_read_all_stats or pg_monitor)", pid)
 }
 
-// NoteSkipped records in the violation's log that an action on it was refused
-// before it reached the engine (for instance by the UI's guard check), as the
-// engine's own refusals are.
-func (e *Engine) NoteSkipped(id uint64, msg string) { e.skip(id, msg) }
+// NoteSkipped records in the violation's log that a manual action on it was
+// refused before it reached the engine (for instance by the UI's guard check),
+// as the engine's own refusals of manual actions are.
+func (e *Engine) NoteSkipped(id uint64, msg string) { e.manualSkip(id, msg) }
 
 func (e *Engine) skip(vid uint64, msg string) string {
 	e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSkipped, Message: msg})
+	return msg
+}
+
+// manualSkip is skip for a manual attempt: the event is marked Manual, so its
+// audit record keeps the attempt's origin (and is not reported as a dry run)
+// even when nothing else was recorded for it.
+func (e *Engine) manualSkip(vid uint64, msg string) string {
+	e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventSkipped, Manual: true, Message: msg})
 	return msg
 }
 
@@ -525,7 +533,7 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 		return "violation not found"
 	}
 	if want != nil && (v.ActionName != want.action || v.Target.Key() != want.target.Key()) {
-		return e.skip(id, "manual action skipped: the violation changed since it was shown")
+		return e.manualSkip(id, "manual action skipped: the violation changed since it was shown")
 	}
 
 	e.mu.RLock()
@@ -541,17 +549,30 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 	// First, before anything is recorded as triggered: a read-only profile
 	// never sends a gated action, whatever the rule says.
 	if rule != nil && e.readOnly && gated(rule.Action) {
-		return e.skip(id, readOnlyBlock().skipMessage())
+		return e.manualSkip(id, readOnlyBlock().skipMessage())
 	}
 	if rule == nil {
-		return e.skip(id, fmt.Sprintf("manual action skipped: rule %q no longer exists", v.RuleName))
+		return e.manualSkip(id, fmt.Sprintf("manual action skipped: rule %q no longer exists", v.RuleName))
 	}
 	if !v.Active {
-		return e.skip(id, "manual action skipped: violation closed; target no longer matches")
+		return e.manualSkip(id, "manual action skipped: violation closed; target no longer matches")
 	}
 	if rule.Action.Name() != v.ActionName {
-		return e.skip(id, fmt.Sprintf("manual action skipped: rule %q now runs %q, but this violation recorded %q",
+		return e.manualSkip(id, fmt.Sprintf("manual action skipped: rule %q now runs %q, but this violation recorded %q",
 			v.RuleName, rule.Action.Name(), v.ActionName))
+	}
+
+	// Not subject to the caps (a person is deciding), but never past the
+	// guards: a protected session needs an explicit confirmation that does not
+	// exist yet, so it is refused. As on the automatic path, the guards come
+	// before the gate and before anything is recorded as triggered, so a
+	// refused session never reaches the audit log and the refusal names the
+	// guard, not a gate failure.
+	if gated(rule.Action) {
+		e.guards.Refresh(context.Background())
+		if b := e.guards.check(subjectOf(v)); b != nil {
+			return e.manualSkip(id, b.skipMessage())
+		}
 	}
 
 	if err := e.authorize(context.Background(), rule, id, true); err != nil {
@@ -564,15 +585,6 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 		Manual:  true,
 		Message: fmt.Sprintf("manual trigger of `%s`", rule.Action.Name()),
 	})
-	// Not subject to the caps (a person is deciding), but never past the
-	// guards: a protected session needs an explicit confirmation that does not
-	// exist yet, so it is refused.
-	if gated(rule.Action) {
-		e.guards.Refresh(context.Background())
-		if b := e.guards.check(subjectOf(v)); b != nil {
-			return e.skip(id, b.skipMessage())
-		}
-	}
 	return e.execute(context.Background(), rule, v.Target, id, true)
 }
 
