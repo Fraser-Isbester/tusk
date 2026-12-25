@@ -562,6 +562,13 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 		return e.manualSkip(id, fmt.Sprintf("manual action skipped: rule %q now runs %q, but this violation recorded %q",
 			v.RuleName, rule.Action.Name(), v.ActionName))
 	}
+	// Same name, different kind of executor: the caller decided whether to
+	// confirm from ActionGated, so a swap from a log action to a gated one
+	// must not run unconfirmed.
+	if Gated(rule.Action) != v.ActionGated {
+		return e.manualSkip(id, fmt.Sprintf("manual action skipped: rule %q's %q action changed since this violation was recorded",
+			v.RuleName, v.ActionName))
+	}
 
 	// Not subject to the caps (a person is deciding), but never past the
 	// guards: a protected session needs an explicit confirmation that does not

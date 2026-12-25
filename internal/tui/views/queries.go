@@ -338,7 +338,7 @@ func (v *Queries) render() {
 
 		ruleStr := ""
 		if viol, ok := violatedPIDs[q.PID]; ok {
-			ruleStr = viol.RuleName + " " + violationIcon(viol)
+			ruleStr = violationCell(viol)
 		}
 		v.table.SetCell(row, 9, tview.NewTableCell(ruleStr).SetTextColor(violationColor(violatedPIDs, q.PID)))
 		row++

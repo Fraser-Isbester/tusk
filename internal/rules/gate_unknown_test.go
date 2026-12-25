@@ -81,6 +81,25 @@ var _ = Describe("An unknown action", func() {
 		Expect(logOnly.RecentViolations()[0].ActionGated).To(BeFalse())
 	})
 
+	It("is refused by hand when the rule's executor no longer matches the violation's recorded gating", func() {
+		r := compile(rules.RuleConfig{Name: "r", Resource: "query", When: "true", Action: "log"}, false)
+		engine := rules.NewEngine([]rules.Rule{r}, nil,
+			rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}),
+			rules.WithActionGate(gate))
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})
+		v := engine.RecentViolations()[0]
+		Expect(v.ActionGated).To(BeFalse())
+
+		// Same rule and action name, but now a gated executor: the TUI saw a
+		// log action and asked for no confirmation, so nothing may run.
+		exec = &countingExec{name: "log"}
+		r.Action = exec
+		engine.UpdateRules([]rules.Rule{r})
+		Expect(engine.ManualAction(v.ID())).To(ContainSubstring("changed since this violation was recorded"))
+		Expect(exec.count()).To(BeZero())
+		Expect(gate.calls()).To(BeZero())
+	})
+
 	It("is offered to the gate before it runs", func() {
 		engine := build(rules.Safety{})
 		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})

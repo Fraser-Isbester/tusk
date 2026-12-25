@@ -134,6 +134,12 @@ func countStatements(query string) int {
 	return count
 }
 
+// violationCell is a violation's table cell text: its rule and icon, escaped,
+// since table cells parse style tags and an icon like [T] is one.
+func violationCell(v rules.Violation) string {
+	return tview.Escape(v.RuleName + " " + violationIcon(v))
+}
+
 // violationIcon returns a short indicator for the violation status.
 func violationIcon(v rules.Violation) string {
 	last := v.LastEvent()

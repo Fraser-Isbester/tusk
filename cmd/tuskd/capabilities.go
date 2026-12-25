@@ -60,7 +60,7 @@ func capabilityWarnings(caps db.Capabilities, rs []rules.Rule) []string {
 			}
 		}
 		if len(names) > 0 {
-			out = append(out, "tuskd: level=warn msg="+quote("cancel/terminate rules will fail on other users' sessions: role lacks pg_signal_backend")+
+			out = append(out, "tuskd: level=warn msg="+quote("rules that signal backends will fail on other users' sessions: role lacks pg_signal_backend")+
 				" user="+quote(caps.User)+
 				" rules="+quote(strings.Join(names, ","))+
 				" fix="+quote("GRANT pg_signal_backend TO "+db.QuoteIdent(caps.User)+";"))

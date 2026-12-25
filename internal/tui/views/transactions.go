@@ -308,7 +308,7 @@ func (v *Transactions) render() {
 		violCol := theme.ColorFg
 		if violatedPIDs != nil {
 			if viol, ok := violatedPIDs[txn.PID]; ok {
-				violStr = viol.RuleName + " " + violationIcon(viol)
+				violStr = violationCell(viol)
 				violCol = violationColor(violatedPIDs, txn.PID)
 			}
 		}
