@@ -144,7 +144,7 @@ func main() {
 			if profile.Readonly {
 				slog.Info("profile is readonly: every rule action is a dry-run annotation, and cancel and terminate are refused by the database layer", "profile", profileName)
 			}
-			logCapabilities(context.Background(), database, profile.Rules)
+			logCapabilities(context.Background(), database, engine.Rules())
 
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()

@@ -138,7 +138,7 @@ type pendingAction struct {
 // means go ahead. Otherwise the returned error is what to report, and a
 // skipped event has been recorded (once per streak when automatic).
 func (e *Engine) authorize(ctx context.Context, rule *Rule, id uint64, manual bool) error {
-	if e.gate == nil || !gated(rule.Action) {
+	if e.gate == nil || !Gated(rule.Action) {
 		return nil
 	}
 	v, ok := e.violations.get(id)
@@ -184,7 +184,7 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 	var pending []pendingAction
 	needsRoles := false
 	for i := range rules {
-		if rules[i].Enabled && gated(rules[i].Action) {
+		if rules[i].Enabled && Gated(rules[i].Action) {
 			needsRoles = true
 		}
 	}
@@ -257,6 +257,7 @@ func (e *Engine) recordViolation(ctx context.Context, pending *[]pendingAction, 
 		Target:          target,
 		Expression:      rule.Expression,
 		ActionName:      rule.Action.Name(),
+		ActionGated:     Gated(rule.Action),
 		Active:          true,
 		DryRun:          rule.DryRun,
 		QuerySnap:       qSnap,
@@ -281,7 +282,7 @@ func (e *Engine) recordViolation(ctx context.Context, pending *[]pendingAction, 
 	}
 
 	var blocked *block
-	if gated(rule.Action) {
+	if Gated(rule.Action) {
 		blocked = e.guards.check(subjectOf(v))
 	}
 	if blocked != nil && !rule.DryRun {
@@ -300,7 +301,7 @@ func (e *Engine) recordViolation(ctx context.Context, pending *[]pendingAction, 
 		}
 		return
 	}
-	if gated(rule.Action) {
+	if Gated(rule.Action) {
 		// Deferred to flush, which applies the caps. Its action and cooldown
 		// events are written there, once the action is actually going out.
 		*pending = append(*pending, pendingAction{vid: vid, rule: rule, target: target})
@@ -423,14 +424,14 @@ func (e *Engine) execute(ctx context.Context, rule *Rule, target db.Target, vid 
 // be verified, or a guard refused it at signal time.
 func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint64, manual bool) (string, bool) {
 	pid := target.Backend.PID
-	if gated(rule.Action) && e.readOnly {
+	if Gated(rule.Action) && e.readOnly {
 		// Automatic actions are dry-run in a read-only profile and never get
 		// here; this and db.ErrReadOnly are the backstops.
 		b := readOnlyBlock()
 		e.violations.AppendSkipOnce(vid, b.skipMessage())
 		return b.skipMessage(), false
 	}
-	if gated(rule.Action) {
+	if Gated(rule.Action) {
 		// The same checks again, atomically with the signal: the role cache
 		// can be a minute stale.
 		target.Guard = e.guards.SignalGuard()
@@ -548,7 +549,7 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 
 	// First, before anything is recorded as triggered: a read-only profile
 	// never sends a gated action, whatever the rule says.
-	if rule != nil && e.readOnly && gated(rule.Action) {
+	if rule != nil && e.readOnly && Gated(rule.Action) {
 		return e.manualSkip(id, readOnlyBlock().skipMessage())
 	}
 	if rule == nil {
@@ -561,6 +562,13 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 		return e.manualSkip(id, fmt.Sprintf("manual action skipped: rule %q now runs %q, but this violation recorded %q",
 			v.RuleName, rule.Action.Name(), v.ActionName))
 	}
+	// Same name, different kind of executor: the caller decided whether to
+	// confirm from ActionGated, so a swap from a log action to a gated one
+	// must not run unconfirmed.
+	if Gated(rule.Action) != v.ActionGated {
+		return e.manualSkip(id, fmt.Sprintf("manual action skipped: rule %q's %q action changed since this violation was recorded",
+			v.RuleName, v.ActionName))
+	}
 
 	// Not subject to the caps (a person is deciding), but never past the
 	// guards: a protected session needs an explicit confirmation that does not
@@ -568,7 +576,7 @@ func (e *Engine) manualAction(id uint64, want *expectation) string {
 	// before the gate and before anything is recorded as triggered, so a
 	// refused session never reaches the audit log and the refusal names the
 	// guard, not a gate failure.
-	if gated(rule.Action) {
+	if Gated(rule.Action) {
 		e.guards.Refresh(context.Background())
 		if b := e.guards.check(subjectOf(v)); b != nil {
 			return e.manualSkip(id, b.skipMessage())

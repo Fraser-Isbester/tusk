@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -207,6 +208,27 @@ func visibleText(tagged string) string {
 	return tview.NewTextView().SetDynamicColors(true).SetText(tagged).GetText(true)
 }
 
+var _ = Describe("violationCell", func() {
+	It("shows the rule and its icon in a table, not as a style tag", func() {
+		viol := rules.Violation{RuleName: "hook", ActionName: "webhook", ActionGated: true,
+			Events: []rules.ViolationEvent{{Kind: rules.EventDetected}, {Kind: rules.EventSent}}}
+		scr := tcell.NewSimulationScreen("UTF-8")
+		Expect(scr.Init()).To(Succeed())
+		scr.SetSize(30, 1)
+		tb := tview.NewTable()
+		tb.SetCell(0, 0, tview.NewTableCell(violationCell(viol)))
+		tb.SetRect(0, 0, 30, 1)
+		tb.Draw(scr)
+		scr.Show()
+		cells, w, _ := scr.GetContents()
+		var got []rune
+		for x := 0; x < w; x++ {
+			got = append(got, cells[x].Runes...)
+		}
+		Expect(string(got)).To(HavePrefix("hook [A]"))
+	})
+})
+
 var _ = Describe("violationIcon", func() {
 	v := func(action string, kind rules.EventKind) rules.Violation {
 		return rules.Violation{ActionName: action, Events: []rules.ViolationEvent{{Kind: rules.EventDetected}, {Kind: kind}}}
@@ -218,6 +240,11 @@ var _ = Describe("violationIcon", func() {
 		Entry("terminated", v("terminate", rules.EventSent), "[T]"),
 		Entry("canceled", v("cancel", rules.EventSent), "[C]"),
 		Entry("logged", v("log", rules.EventSent), "[L]"),
+		Entry("another gated action, sent", func() rules.Violation {
+			viol := v("webhook", rules.EventSent)
+			viol.ActionGated = true
+			return viol
+		}(), "[A]"),
 		Entry("error", v("cancel", rules.EventError), "[E]"),
 		Entry("closed", v("cancel", rules.EventClosed), "[-]"),
 	)

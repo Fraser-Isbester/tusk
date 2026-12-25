@@ -285,7 +285,7 @@ func (t *telemetry) SetRules(rs []rules.Rule) {
 		} else {
 			t.actions.With(r.Name, r.Action.Name(), "executed")
 			t.actions.With(r.Name, r.Action.Name(), "failed")
-			if t.auditRequired && r.Action.Name() != "log" {
+			if t.auditRequired && rules.Gated(r.Action) {
 				t.actions.With(r.Name, r.Action.Name(), resultBlockedAudit)
 			}
 		}

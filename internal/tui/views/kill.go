@@ -18,7 +18,9 @@ import (
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
-// KillAction is what a confirmed request does to its target.
+// KillAction is what a confirmed request does to its target: cancel or
+// terminate, or, for a rule's manual action, any other gated action by its
+// name (which the engine runs; see ViolationRequest).
 type KillAction string
 
 const (
@@ -179,20 +181,17 @@ func TerminateBlockerRequest(l db.Lock) (KillRequest, error) {
 	}}, nil
 }
 
-// ViolationRequest is the request behind firing a violation's cancel or
-// terminate action by hand: the violation's own target, shown with the
-// snapshot of the session it was recorded with. ok is false for other actions
-// (log), which send nothing and need no confirmation.
+// ViolationRequest is the request behind firing a violation's action by hand:
+// the violation's own target, shown with the snapshot of the session it was
+// recorded with. Whether it needs one is the engine's call (rules.Gated, as
+// recorded in v.ActionGated), not the action's name, so an action the TUI does
+// not know is confirmed like cancel and terminate. ok is false for an action
+// that is not gated (log), which sends nothing and needs no confirmation.
 func ViolationRequest(v rules.Violation) (req KillRequest, ok bool) {
-	var action KillAction
-	switch v.ActionName {
-	case string(KillCancel):
-		action = KillCancel
-	case string(KillTerminate):
-		action = KillTerminate
-	default:
+	if !v.ActionGated {
 		return KillRequest{}, false
 	}
+	action := KillAction(v.ActionName)
 	s := KillSubject{PID: v.Target.Backend.PID}
 	switch {
 	case v.QuerySnap != nil:

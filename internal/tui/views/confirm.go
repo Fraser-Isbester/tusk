@@ -108,8 +108,10 @@ func (c *Confirm) Text() string {
 	switch c.req.Action {
 	case KillTerminate:
 		fmt.Fprintf(&b, " [#FF5F5F::b]Terminate session PID %d?[-:-:-]\n\n", s.PID)
-	default:
+	case KillCancel:
 		fmt.Fprintf(&b, " [#FFD700::b]Cancel the running query on PID %d?[-:-:-]\n\n", s.PID)
+	default:
+		fmt.Fprintf(&b, " [#FFD700::b]Run the rule's %s action on PID %d?[-:-:-]\n\n", val(string(c.req.Action)), s.PID)
 	}
 	b.WriteString(row("PID", fmt.Sprintf("%d", s.PID)))
 	b.WriteString(row("User", val(s.User)))
@@ -135,10 +137,13 @@ func (c *Confirm) Text() string {
 		b.WriteString(row("Context", val(s.Note)))
 	}
 	b.WriteString("\n")
-	if c.req.Action == KillTerminate {
+	switch c.req.Action {
+	case KillTerminate:
 		b.WriteString(" [#FF5F5F]This ends the session and rolls back its open transaction.[-]\n")
-	} else {
+	case KillCancel:
 		b.WriteString(" [#808080]The query is stopped; the session stays connected.[-]\n")
+	default:
+		b.WriteString(" [#808080]The rule's action runs against this session.[-]\n")
 	}
 	b.WriteString("\n ")
 	b.WriteString(button("No", c.focus == ButtonNo))

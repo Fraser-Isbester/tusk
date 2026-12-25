@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -8,14 +10,26 @@ import (
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
+// hookExec is a gated action that signals nothing, like a webhook would be.
+type hookExec struct{}
+
+func (hookExec) Name() string                                        { return "webhook" }
+func (hookExec) Execute(context.Context, db.Source, db.Target) error { return nil }
+
 var _ = Describe("capabilityWarnings", func() {
 	disabled := false
-	ruleCfgs := []rules.RuleConfig{
-		{Name: "kill-idle", Action: "terminate"},
-		{Name: "cancel-slow", Action: "cancel"},
-		{Name: "off", Action: "terminate", Enabled: &disabled},
-		{Name: "just-log", Action: "log"},
+	compiled, err := rules.BuildRules([]rules.RuleConfig{
+		{Name: "kill-idle", Resource: "query", When: "true", Action: "terminate"},
+		{Name: "cancel-slow", Resource: "query", When: "true", Action: "cancel"},
+		{Name: "off", Resource: "query", When: "true", Action: "terminate", Enabled: &disabled},
+		{Name: "just-log", Resource: "query", When: "true", Action: "log"},
+		{Name: "hook", Resource: "query", When: "true", Action: "log"},
+	}, false)
+	if err != nil {
+		panic(err)
 	}
+	compiled[4].Action = hookExec{}
+	ruleCfgs := compiled
 	full := db.Capabilities{User: "tusk", ReadAllStats: true, SignalBackend: true, StatStatements: db.StatStatementsOK}
 
 	It("logs nothing when fully capable", func() {
@@ -31,6 +45,7 @@ var _ = Describe("capabilityWarnings", func() {
 		Expect(lines[0]).To(ContainSubstring("pg_signal_backend"))
 		Expect(lines[1]).To(ContainSubstring(`rules="kill-idle,cancel-slow"`))
 		Expect(lines[1]).NotTo(ContainSubstring("off"))
+		Expect(lines[1]).NotTo(ContainSubstring("hook"), "a gated action that does not signal needs no pg_signal_backend")
 		Expect(lines[1]).To(ContainSubstring(`GRANT pg_signal_backend TO \"tusk\";`))
 	})
 

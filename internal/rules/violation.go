@@ -75,9 +75,13 @@ type Violation struct {
 	Target     db.Target
 	Expression string
 	ActionName string
-	Active     bool
-	DryRun     bool
-	Events     []ViolationEvent
+	// ActionGated is Gated for the action recorded in ActionName: whether
+	// firing it is enforcement (confirmed, guarded and refused when read-only)
+	// rather than a log entry.
+	ActionGated bool
+	Active      bool
+	DryRun      bool
+	Events      []ViolationEvent
 
 	QuerySnap       *db.Query
 	TransactionSnap *db.Transaction

@@ -62,6 +62,44 @@ var _ = Describe("An unknown action", func() {
 		return buildNamed("webhook", false, safety, opts...)
 	}
 
+	It("is reported as gated, but not as signaling a backend", func() {
+		Expect(rules.Gated(&countingExec{name: "webhook"})).To(BeTrue())
+		Expect(rules.SignalsBackend(&countingExec{name: "webhook"})).To(BeFalse())
+		Expect(rules.Gated(&rules.LogAction{})).To(BeFalse())
+		Expect(rules.SignalsBackend(&rules.CancelAction{})).To(BeTrue())
+		Expect(rules.SignalsBackend(&rules.TerminateAction{})).To(BeTrue())
+		Expect(rules.SignalsBackend(&rules.LogAction{})).To(BeFalse())
+	})
+
+	It("records on its violation that it is gated, for callers that only see the violation", func() {
+		engine := buildNamed("webhook", true, rules.Safety{})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})
+		Expect(engine.RecentViolations()[0].ActionGated).To(BeTrue())
+
+		logOnly := rules.NewEngine([]rules.Rule{compile(rules.RuleConfig{Name: "l", Resource: "query", When: "true", Action: "log"}, false)}, nil)
+		logOnly.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})
+		Expect(logOnly.RecentViolations()[0].ActionGated).To(BeFalse())
+	})
+
+	It("is refused by hand when the rule's executor no longer matches the violation's recorded gating", func() {
+		r := compile(rules.RuleConfig{Name: "r", Resource: "query", When: "true", Action: "log"}, false)
+		engine := rules.NewEngine([]rules.Rule{r}, nil,
+			rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}),
+			rules.WithActionGate(gate))
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})
+		v := engine.RecentViolations()[0]
+		Expect(v.ActionGated).To(BeFalse())
+
+		// Same rule and action name, but now a gated executor: the TUI saw a
+		// log action and asked for no confirmation, so nothing may run.
+		exec = &countingExec{name: "log"}
+		r.Action = exec
+		engine.UpdateRules([]rules.Rule{r})
+		Expect(engine.ManualAction(v.ID())).To(ContainSubstring("changed since this violation was recorded"))
+		Expect(exec.count()).To(BeZero())
+		Expect(gate.calls()).To(BeZero())
+	})
+
 	It("is offered to the gate before it runs", func() {
 		engine := build(rules.Safety{})
 		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})

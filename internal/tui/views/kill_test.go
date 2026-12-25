@@ -170,7 +170,7 @@ var _ = Describe("kill requests", func() {
 		It("carries the violation's own target and action, with its snapshot", func() {
 			q := sampleQuery()
 			v := rules.Violation{
-				RuleName: "slow", ActionName: "cancel", QuerySnap: &q,
+				RuleName: "slow", ActionName: "cancel", ActionGated: true, QuerySnap: &q,
 				Target: db.QueryTarget(q.ID(), q.QueryStart),
 			}
 			req, ok := ViolationRequest(v)
@@ -181,6 +181,21 @@ var _ = Describe("kill requests", func() {
 			Expect(req.Subject.Note).To(ContainSubstring("slow"))
 		})
 
+		It("is confirmed for a gated action the TUI does not know, by its name", func() {
+			q := sampleQuery()
+			v := rules.Violation{
+				RuleName: "hook", ActionName: "webhook", ActionGated: true, QuerySnap: &q,
+				Target: db.QueryTarget(q.ID(), q.QueryStart),
+			}
+			req, ok := ViolationRequest(v)
+			Expect(ok).To(BeTrue())
+			Expect(req.Action).To(Equal(KillAction("webhook")))
+			Expect(req.Target).To(Equal(v.Target))
+			text := NewConfirm(req).Text()
+			Expect(text).To(ContainSubstring("webhook"))
+			Expect(text).NotTo(ContainSubstring("Cancel the running query"))
+		})
+
 		It("is not a kill for a log action", func() {
 			_, ok := ViolationRequest(rules.Violation{ActionName: "log"})
 			Expect(ok).To(BeFalse())
@@ -189,7 +204,7 @@ var _ = Describe("kill requests", func() {
 		It("describes the blocked session for a lock violation, like the engine's target", func() {
 			l := db.Lock{BlockedPID: 11, BlockedUser: "dave", BlockedApp: "web", BlockedBackendType: "client backend"}
 			v := rules.Violation{
-				RuleName: "lockwait", ActionName: "terminate", LockSnap: &l,
+				RuleName: "lockwait", ActionName: "terminate", ActionGated: true, LockSnap: &l,
 				Target: db.BackendTarget(db.BackendID{PID: 11, BackendStart: backendStart}),
 			}
 			req, ok := ViolationRequest(v)

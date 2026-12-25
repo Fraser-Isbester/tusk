@@ -312,7 +312,7 @@ var _ = Describe("Killer", func() {
 	Describe("rule actions", func() {
 		violationReq := func() KillRequest {
 			q := sampleQuery()
-			req, ok := ViolationRequest(rules.Violation{RuleName: "r", ActionName: "terminate", QuerySnap: &q,
+			req, ok := ViolationRequest(rules.Violation{RuleName: "r", ActionName: "terminate", ActionGated: true, QuerySnap: &q,
 				Target: db.BackendTarget(q.ID())})
 			Expect(ok).To(BeTrue())
 			return req
