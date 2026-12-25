@@ -17,7 +17,7 @@ type capabilityProber interface {
 
 // logCapabilities probes the role once at startup and logs what is degraded.
 // It never fails startup: a probe error is logged and the daemon carries on.
-func logCapabilities(ctx context.Context, p capabilityProber, ruleCfgs []rules.RuleConfig) {
+func logCapabilities(ctx context.Context, p capabilityProber, rs []rules.Rule) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	caps, err := p.Capabilities(ctx)
@@ -25,15 +25,17 @@ func logCapabilities(ctx context.Context, p capabilityProber, ruleCfgs []rules.R
 		log.Printf("tuskd: level=warn msg=%q err=%v", "capability check failed", err)
 		return
 	}
-	for _, line := range capabilityWarnings(caps, ruleCfgs) {
+	for _, line := range capabilityWarnings(caps, rs) {
 		log.Print(line)
 	}
 }
 
 // capabilityWarnings builds the log lines for the given capabilities: one line
-// listing every problem, plus an explicit one when an enabled cancel/terminate
-// rule cannot work because the role may not signal other sessions.
-func capabilityWarnings(caps db.Capabilities, ruleCfgs []rules.RuleConfig) []string {
+// listing every problem, plus an explicit one when an enabled rule whose action
+// signals a backend (rules.SignalsBackend: cancel, terminate) cannot work
+// because the role may not signal other sessions. A gated action that does not
+// signal (a webhook, say) needs no pg_signal_backend and is not named.
+func capabilityWarnings(caps db.Capabilities, rs []rules.Rule) []string {
 	problems := caps.Problems()
 	if len(problems) == 0 {
 		return nil
@@ -52,9 +54,8 @@ func capabilityWarnings(caps db.Capabilities, ruleCfgs []rules.RuleConfig) []str
 
 	if !caps.SignalBackend && !caps.Superuser {
 		var names []string
-		for _, r := range ruleCfgs {
-			enabled := r.Enabled == nil || *r.Enabled
-			if enabled && (r.Action == "cancel" || r.Action == "terminate") {
+		for _, r := range rs {
+			if r.Enabled && rules.SignalsBackend(r.Action) {
 				names = append(names, r.Name)
 			}
 		}

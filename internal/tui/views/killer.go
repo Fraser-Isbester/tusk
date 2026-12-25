@@ -246,9 +246,14 @@ func (k *Killer) close() {
 }
 
 // send delivers req's target as it was captured; there is no other lookup.
+// Only cancel and terminate are signals; a rule's other actions go through the
+// engine (RequestAction) and are never sent from here.
 func (k *Killer) send(ctx context.Context, req KillRequest) error {
-	if req.Action == KillTerminate {
+	switch req.Action {
+	case KillTerminate:
 		return k.sig.TerminateBackendByID(ctx, req.Target)
+	case KillCancel:
+		return k.sig.CancelQueryByID(ctx, req.Target)
 	}
-	return k.sig.CancelQueryByID(ctx, req.Target)
+	return fmt.Errorf("PID %d not signaled: %s is not a signal", req.Target.Backend.PID, req.Action)
 }

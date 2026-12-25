@@ -62,6 +62,25 @@ var _ = Describe("An unknown action", func() {
 		return buildNamed("webhook", false, safety, opts...)
 	}
 
+	It("is reported as gated, but not as signaling a backend", func() {
+		Expect(rules.Gated(&countingExec{name: "webhook"})).To(BeTrue())
+		Expect(rules.SignalsBackend(&countingExec{name: "webhook"})).To(BeFalse())
+		Expect(rules.Gated(&rules.LogAction{})).To(BeFalse())
+		Expect(rules.SignalsBackend(&rules.CancelAction{})).To(BeTrue())
+		Expect(rules.SignalsBackend(&rules.TerminateAction{})).To(BeTrue())
+		Expect(rules.SignalsBackend(&rules.LogAction{})).To(BeFalse())
+	})
+
+	It("records on its violation that it is gated, for callers that only see the violation", func() {
+		engine := buildNamed("webhook", true, rules.Safety{})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})
+		Expect(engine.RecentViolations()[0].ActionGated).To(BeTrue())
+
+		logOnly := rules.NewEngine([]rules.Rule{compile(rules.RuleConfig{Name: "l", Resource: "query", When: "true", Action: "log"}, false)}, nil)
+		logOnly.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})
+		Expect(logOnly.RecentViolations()[0].ActionGated).To(BeFalse())
+	})
+
 	It("is offered to the gate before it runs", func() {
 		engine := build(rules.Safety{})
 		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})

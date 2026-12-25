@@ -821,7 +821,7 @@ func renderActivityTable(table *tview.Table, id db.BackendID, poller snapshot.Fe
 			for _, v := range matching {
 				hint := ""
 				switch {
-				case engine.ReadOnly() && (v.ActionName == "cancel" || v.ActionName == "terminate"):
+				case engine.ReadOnly() && v.ActionGated:
 					hint = "[#808080] read-only: " + v.ActionName + " not sent[-]"
 				case v.DryRun:
 					hint = "[#00D700] ⏎ fire action[-]"
@@ -905,13 +905,14 @@ func handleActivitySelect(row int, items map[int]activityItem, id db.BackendID, 
 				report(msg)
 			}
 		}
-		// A cancel or terminate is shown to the person first, as captured now
-		// from the violation on screen. The engine is then asked to fire
-		// exactly that action on exactly that target.
+		// A gated action (cancel, terminate or any other but log) is shown to
+		// the person first, as captured now from the violation on screen. The
+		// engine is then asked to fire exactly that action on exactly that
+		// target.
 		if v, found := engine.Violation(vid); found {
 			if req, kills := ViolationRequest(v); kills {
 				if k == nil {
-					after("cancel and terminate are not available here")
+					after(fmt.Sprintf("%s is not available here", req.Action))
 					return
 				}
 				k.RequestAction(req, func() string {

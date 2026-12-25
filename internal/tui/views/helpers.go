@@ -146,9 +146,11 @@ func violationIcon(v rules.Violation) string {
 			return "[T]"
 		case "cancel":
 			return "[C]"
-		default:
-			return "[L]"
 		}
+		if v.ActionGated {
+			return "[A]" // another gated action, sent
+		}
+		return "[L]"
 	case rules.EventClosed:
 		return "[-]"
 	default:

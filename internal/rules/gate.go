@@ -29,13 +29,15 @@ func WithActionGate(g ActionGate) Option {
 	return func(e *Engine, _ *engineSettings) { e.gate = g }
 }
 
-// gated is the one predicate that decides whether an action is enforcement:
+// Gated is the one predicate that decides whether an action is enforcement:
 // everything except the log action is. A gated action is deferred to flush,
 // which applies the guards (client backend only, protected roles and apps), the
 // per-tick and per-minute caps and then the gate; a read-only engine refuses it.
 // There is no list of known signaling actions, so an executor the engine does
-// not know fails closed, under the strictest treatment.
-func gated(a Executor) bool {
+// not know fails closed, under the strictest treatment. Code outside the engine
+// (the TUI's confirmation, tuskd's metrics) asks this rather than going by
+// action name; see also Violation.ActionGated.
+func Gated(a Executor) bool {
 	_, isLog := a.(*LogAction)
 	return !isLog
 }

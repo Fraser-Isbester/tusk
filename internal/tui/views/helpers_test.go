@@ -218,6 +218,11 @@ var _ = Describe("violationIcon", func() {
 		Entry("terminated", v("terminate", rules.EventSent), "[T]"),
 		Entry("canceled", v("cancel", rules.EventSent), "[C]"),
 		Entry("logged", v("log", rules.EventSent), "[L]"),
+		Entry("another gated action, sent", func() rules.Violation {
+			viol := v("webhook", rules.EventSent)
+			viol.ActionGated = true
+			return viol
+		}(), "[A]"),
 		Entry("error", v("cancel", rules.EventError), "[E]"),
 		Entry("closed", v("cancel", rules.EventClosed), "[-]"),
 	)
