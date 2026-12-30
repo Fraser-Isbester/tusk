@@ -1,7 +1,6 @@
 package view
 
 import (
-	"fmt"
 	"strings"
 	"sync"
 
@@ -10,6 +9,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/blocking"
 	"github.com/fraser-isbester/tusk/internal/client"
+	"github.com/fraser-isbester/tusk/internal/dao"
 	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
 	"github.com/fraser-isbester/tusk/internal/ui"
@@ -25,22 +25,34 @@ type BlockingTarget struct {
 	Txn   *client.Transaction
 }
 
+// blockingRow is one row of the flattened forest: a session where the walk
+// found it.
 type blockingRow struct {
-	node *blocking.Node
-	path string // session keys from the root, joined; tells duplicates apart
+	node   *blocking.Node
+	path   string            // session keys from the root, joined; tells duplicates apart
+	prefix render.TreePrefix // the lines that hang it under its parent
 }
 
 // Blocking is the blocking tree: root blockers with the sessions stuck behind
 // them. It is read-only; acting on a session means opening its detail view.
+//
+// It is not a Browser: its rows are a forest flattened under a filter of its
+// own, and its cursor follows a session through the trees. So it binds the
+// layers itself. A dao.Blocking builds the forest, a render.Blocking says what
+// a row shows, and the view walks the trees, paints the table and keeps the
+// cursor.
 type Blocking struct {
-	table      *tview.Table
-	poller     watch.Feed
+	table  *tview.Table
+	poller watch.Feed
+	// dao turns each snapshot into a forest and knows who a node's session
+	// is. It keeps state and has no lock: call it with mu held.
+	dao dao.Blocking
+	// renderer says what a row shows. A row needs nothing beyond its node and
+	// its place in the tree, so one renderer serves every paint.
+	renderer   render.Blocking
 	status     fetchStatus
-	locks      []client.Lock
-	queries    []client.Query
-	txns       []client.Transaction
-	forest     []*blocking.Node
-	rows       []blockingRow // table row i+1 shows rows[i]
+	forest     []*blocking.Node // the roots last built; a failed fetch keeps them
+	rows       []blockingRow    // table row i+1 shows rows[i]
 	filterText string
 	onSelect   func(BlockingTarget)
 	mu         sync.Mutex
@@ -126,7 +138,9 @@ func (v *Blocking) SetFilter(text string) {
 	v.render()
 }
 
-// Selected returns the session at the selected row.
+// Selected returns the session at the selected row. The node is the one
+// drawn; its query and transaction come from the latest snapshots, which can
+// be newer than the paint.
 func (v *Blocking) Selected() (BlockingTarget, bool) {
 	row, _ := v.table.GetSelection()
 	v.mu.Lock()
@@ -135,48 +149,29 @@ func (v *Blocking) Selected() (BlockingTarget, bool) {
 		return BlockingTarget{}, false
 	}
 	n := v.rows[row-1].node
-	t := BlockingTarget{Node: n}
-	for i := range v.queries {
-		if v.queries[i].PID == n.PID && !n.Prepared {
-			t.Query = &v.queries[i]
-			break
-		}
-	}
-	for i := range v.txns {
-		if v.txns[i].PID == n.PID && !n.Prepared {
-			t.Txn = &v.txns[i]
-			break
-		}
-	}
-	return t, true
+	return BlockingTarget{Node: n, Query: v.dao.Query(n), Txn: v.dao.Transaction(n)}, true
 }
 
-// update folds a snapshot in. Each resource keeps its previous rows when its
-// own fetch failed: a failed locks fetch marks the tree stale, a failed
-// queries or transactions fetch only costs the identity it would have added.
+// update folds a snapshot in. A snapshot the dao can build no forest from
+// keeps the trees there were and marks them stale.
 func (v *Blocking) update(snap watch.Snapshot) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if snap.QueriesErr == nil {
-		v.queries = snap.Queries
-	}
-	if snap.TransactionsErr == nil {
-		v.txns = snap.Transactions
-	}
-	if snap.LocksErr != nil {
-		v.status.failed(snap.LocksErr)
+	forest, err := v.dao.Forest(snap)
+	if err != nil {
+		v.status.failed(err)
 		return
 	}
-	v.locks = snap.Locks
+	v.forest = forest
 	v.status.succeeded(snap.At)
-	v.forest = blocking.BuildForest(v.locks, v.queries, v.txns)
 }
 
+// matches reports whether n itself passes the filter. The filter is the text
+// as typed, looked for in any case and anywhere in what the renderer offers
+// for a session; it has none of the syntax the list views' filters have.
 func (v *Blocking) matches(n *blocking.Node) bool {
 	text := strings.ToLower(v.filterText)
-	for _, s := range []string{
-		fmt.Sprint(n.PID), n.User, n.App, n.State, n.LockType, n.Mode, n.Relation, n.Query,
-	} {
+	for _, s := range v.renderer.Match(n) {
 		if strings.Contains(strings.ToLower(s), text) {
 			return true
 		}
@@ -197,13 +192,14 @@ func (v *Blocking) keep(n *blocking.Node) bool {
 	return false
 }
 
-// flatten lists the kept nodes in display order with their tree prefixes.
-func (v *Blocking) flatten() (rows []blockingRow, prefixes []string) {
-	var walk func(n *blocking.Node, path, prefix, childPrefix string)
-	walk = func(n *blocking.Node, path, prefix, childPrefix string) {
+// flatten lists the kept nodes in display order, each with its place in its
+// tree.
+func (v *Blocking) flatten() []blockingRow {
+	var rows []blockingRow
+	var walk func(n *blocking.Node, path string, prefix render.TreePrefix)
+	walk = func(n *blocking.Node, path string, prefix render.TreePrefix) {
 		path += "/" + n.Key()
-		rows = append(rows, blockingRow{node: n, path: path})
-		prefixes = append(prefixes, prefix)
+		rows = append(rows, blockingRow{node: n, path: path, prefix: prefix})
 		var kept []*blocking.Node
 		for _, c := range n.Children {
 			if v.keep(c) {
@@ -211,21 +207,18 @@ func (v *Blocking) flatten() (rows []blockingRow, prefixes []string) {
 			}
 		}
 		for i, c := range kept {
-			if i == len(kept)-1 {
-				walk(c, path, childPrefix+"└─ ", childPrefix+"   ")
-			} else {
-				walk(c, path, childPrefix+"├─ ", childPrefix+"│  ")
-			}
+			walk(c, path, prefix.Child(i == len(kept)-1))
 		}
 	}
 	for _, r := range v.forest {
 		if v.keep(r) {
-			walk(r, "", "", "")
+			walk(r, "", render.TreePrefix{})
 		}
 	}
-	return rows, prefixes
+	return rows
 }
 
+// render repaints the table from the forest. It runs on the UI goroutine.
 func (v *Blocking) render() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -240,19 +233,20 @@ func (v *Blocking) render() {
 
 	v.table.Clear()
 	v.status.decorate(v.table)
-	for col, h := range []string{"SESSION", "USER", "APP", "STATE", "TXN AGE", "WAIT", "DETAIL"} {
-		cell := tview.NewTableCell(h).
+	header := v.renderer.Header()
+	for col, h := range header {
+		cell := tview.NewTableCell(h.Name).
 			SetTextColor(theme.ColorTableHeader).
 			SetAttributes(tcell.AttrBold).
 			SetSelectable(false)
-		if col == 6 {
+		if h.Expand {
 			cell.SetExpansion(1)
 		}
 		v.table.SetCell(0, col, cell)
 	}
 	v.status.placeholder(v.table)
 
-	rows, prefixes := v.flatten()
+	rows := v.flatten()
 	v.rows = rows
 	if len(rows) == 0 {
 		switch {
@@ -267,39 +261,9 @@ func (v *Blocking) render() {
 	}
 
 	for i, r := range rows {
-		n := r.node
-		color := theme.ColorFg
-		attr := tcell.AttrNone
-		switch {
-		case n.Cycle:
-			color = theme.ColorRed
-		case n.Duplicate:
-			color = render.ColorMuted
-		case n.Link == nil && n.IdleInTransaction():
-			color, attr = theme.ColorRed, tcell.AttrBold
-		case n.Link == nil:
-			color, attr = theme.ColorYellow, tcell.AttrBold
-		}
-
-		session := fmt.Sprint(n.PID)
-		if n.Prepared {
-			session = "prepared xact"
-		}
-		var txnAge, wait string
-		if n.Link == nil && n.TxnAge > 0 {
-			txnAge = render.FormatDuration(n.TxnAge)
-		}
-		if n.Link != nil {
-			wait = render.FormatDuration(n.Wait)
-		}
-		state := n.State
-		if state == "" {
-			state = "?"
-		}
-		vals := []string{prefixes[i] + session, tview.Escape(n.User), tview.Escape(n.App), state, txnAge, wait, tview.Escape(blockingDetail(n))}
-		for col, val := range vals {
-			cell := tview.NewTableCell(val).SetTextColor(color).SetAttributes(attr)
-			if col == 6 {
+		for col, c := range v.renderer.Cells(r.node, r.prefix) {
+			cell := tview.NewTableCell(c.Text).SetTextColor(c.Color).SetAttributes(c.Attrs)
+			if col < len(header) && header[col].Expand {
 				cell.SetExpansion(1)
 			}
 			v.table.SetCell(i+1, col, cell)
@@ -322,42 +286,4 @@ func (v *Blocking) render() {
 	if row, _ := v.table.GetSelection(); row >= v.table.GetRowCount() {
 		v.table.Select(v.table.GetRowCount()-1, 0)
 	}
-}
-
-// blockingDetail is the last column: for a root, what it is holding up; for a
-// waiter, what it waits for; then the statement.
-func blockingDetail(n *blocking.Node) string {
-	var parts []string
-	switch {
-	case n.Cycle && n.Duplicate:
-		parts = append(parts, "cycle: waits on a session above")
-	case n.Cycle:
-		parts = append(parts, "CYCLE (deadlock?)")
-	case n.Duplicate:
-		parts = append(parts, "also blocked by another session, shown above")
-	}
-	if n.Link == nil {
-		parts = append(parts, fmt.Sprintf("blocks %d, longest wait %s", n.Blocked, render.FormatDuration(n.LongestWait)))
-		if n.Prepared {
-			parts = append(parts, "PREPARED TRANSACTION (see pg_prepared_xacts)")
-		} else if n.IdleInTransaction() {
-			parts = append(parts, "IDLE IN TXN")
-		}
-	} else {
-		w := "waits " + n.LockType
-		if n.Mode != "" {
-			w += " " + n.Mode
-		}
-		if n.Relation != "" {
-			w += " on " + n.Relation
-		}
-		parts = append(parts, w)
-		if n.Blocked > 0 {
-			parts = append(parts, fmt.Sprintf("blocks %d", n.Blocked))
-		}
-	}
-	if q := render.CollapseSpace(n.Query); q != "" && !n.Duplicate {
-		parts = append(parts, render.Truncate(q, 100))
-	}
-	return strings.Join(parts, " · ")
 }
