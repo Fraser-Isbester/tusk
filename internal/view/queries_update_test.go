@@ -32,19 +32,19 @@ var _ = Describe("Queries.update", func() {
 
 	It("moves queries that disappeared into completed, marked as such", func() {
 		v.update(watch.Snapshot{Queries: []client.Query{activeQuery(1, "app"), activeQuery(2, "app")}})
-		Expect(v.completed).To(BeEmpty())
+		Expect(v.model.History()).To(BeEmpty())
 
 		v.update(watch.Snapshot{Queries: []client.Query{activeQuery(1, "app")}})
-		Expect(v.completed).To(HaveLen(1))
-		Expect(v.completed[0].PID).To(Equal(2))
-		Expect(v.completed[0].State).To(Equal("completed"))
-		Expect(pids(v.queries)).To(Equal([]int{1}))
+		Expect(v.model.History()).To(HaveLen(1))
+		Expect(v.model.History()[0].PID).To(Equal(2))
+		Expect(v.model.History()[0].State).To(Equal("completed"))
+		Expect(pids(v.model.Rows())).To(Equal([]int{1}))
 	})
 
 	It("does not track system backends as completed", func() {
 		v.update(watch.Snapshot{Queries: []client.Query{activeQuery(3, "(system)")}})
 		v.update(watch.Snapshot{})
-		Expect(v.completed).To(BeEmpty())
+		Expect(v.model.History()).To(BeEmpty())
 	})
 
 	It("keeps only the last 20 completed entries", func() {
@@ -54,18 +54,18 @@ var _ = Describe("Queries.update", func() {
 		}
 		v.update(watch.Snapshot{Queries: many})
 		v.update(watch.Snapshot{})
-		Expect(v.completed).To(HaveLen(20))
+		Expect(v.model.History()).To(HaveLen(20))
 	})
 
 	It("keeps previous data and completion state when the fetch failed", func() {
 		v.update(watch.Snapshot{Queries: []client.Query{activeQuery(1, "app")}})
 
 		v.update(watch.Snapshot{QueriesErr: errors.New("boom")})
-		Expect(pids(v.queries)).To(Equal([]int{1}))
-		Expect(v.completed).To(BeEmpty(), "a failed fetch is not proof the query finished")
+		Expect(pids(v.model.Rows())).To(Equal([]int{1}))
+		Expect(v.model.History()).To(BeEmpty(), "a failed fetch is not proof the query finished")
 
 		v.update(watch.Snapshot{Queries: []client.Query{activeQuery(1, "app")}})
-		Expect(v.completed).To(BeEmpty())
+		Expect(v.model.History()).To(BeEmpty())
 	})
 
 	It("never mutates the shared snapshot slice when sorting", func() {
@@ -75,7 +75,7 @@ var _ = Describe("Queries.update", func() {
 		v.update(watch.Snapshot{Queries: shared})
 		v.render()
 
-		Expect(pids(v.queries)).To(Equal([]int{1, 2, 3}), "the view sorts its own copy")
+		Expect(pids(v.model.Rows())).To(Equal([]int{1, 2, 3}), "the view sorts its own copy")
 		Expect(pids(shared)).To(Equal([]int{3, 1, 2}), "the snapshot other consumers read is untouched")
 	})
 })

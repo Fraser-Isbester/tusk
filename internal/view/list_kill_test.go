@@ -47,7 +47,7 @@ var _ = Describe("kill keys in the list views", func() {
 		})
 
 		It("cancels the statement of the selected row, pinned to its query_start", func() {
-			v.queries = []client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart.Add(time.Second))}
+			v.model.SetRows([]client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart.Add(time.Second))})
 			v.render()
 			v.table.Select(2, 0)
 
@@ -62,11 +62,11 @@ var _ = Describe("kill keys in the list views", func() {
 		})
 
 		It("keeps the cursor on the same session when the table re-sorts", func() {
-			v.queries = []client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)}
+			v.model.SetRows([]client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)})
 			v.render()
 			v.table.Select(1, 0) // alice
 			// A refresh swaps the rows; the selection follows alice to row 2.
-			v.queries = []client.Query{query(11, "bob", "active", queryStart), query(10, "alice", "active", queryStart)}
+			v.model.SetRows([]client.Query{query(11, "bob", "active", queryStart), query(10, "alice", "active", queryStart)})
 			v.render()
 			row, _ := v.table.GetSelection()
 			Expect(row).To(Equal(2))
@@ -80,12 +80,12 @@ var _ = Describe("kill keys in the list views", func() {
 		})
 
 		It("does not carry the selection to a new statement of the same session", func() {
-			v.queries = []client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)}
+			v.model.SetRows([]client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)})
 			v.render()
 			v.table.Select(2, 0)
 			// bob moved on to another statement: a different identity, so the
 			// cursor is clamped by position and nothing is pinned to the old one.
-			v.queries = []client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart.Add(time.Minute))}
+			v.model.SetRows([]client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart.Add(time.Minute))})
 			v.render()
 			row, _ := v.table.GetSelection()
 			Expect(row).To(Equal(2))
@@ -96,17 +96,17 @@ var _ = Describe("kill keys in the list views", func() {
 		})
 
 		It("clamps the cursor when the selected session is gone", func() {
-			v.queries = []client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)}
+			v.model.SetRows([]client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)})
 			v.render()
 			v.table.Select(2, 0)
-			v.queries = []client.Query{query(10, "alice", "active", queryStart)}
+			v.model.SetRows([]client.Query{query(10, "alice", "active", queryStart)})
 			v.render()
 			row, _ := v.table.GetSelection()
 			Expect(row).To(Equal(1))
 		})
 
 		It("keeps rows and data aligned while a filter hides rows", func() {
-			v.queries = []client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)}
+			v.model.SetRows([]client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)})
 			v.filterText = "bob"
 			v.render()
 			Expect(v.table.GetRowCount()).To(Equal(2)) // header and bob
@@ -120,7 +120,7 @@ var _ = Describe("kill keys in the list views", func() {
 		})
 
 		It("refuses a second request while one is in flight, with and without the dialog", func() {
-			v.queries = []client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)}
+			v.model.SetRows([]client.Query{query(10, "alice", "active", queryStart), query(11, "bob", "active", queryStart)})
 			v.render()
 			v.table.Select(1, 0)
 			press(v.table, 'c')
@@ -148,10 +148,10 @@ var _ = Describe("kill keys in the list views", func() {
 		})
 
 		It("refuses a completed row without a dialog", func() {
-			v.queries = []client.Query{query(10, "alice", "active", queryStart)}
+			v.model.SetRows([]client.Query{query(10, "alice", "active", queryStart)})
 			v.render()
-			v.queries = nil
-			v.completed = []client.Query{query(10, "alice", "completed", queryStart)}
+			v.model.SetRows(nil)
+			v.model.SetHistory([]client.Query{query(10, "alice", "completed", queryStart)})
 			v.render()
 			v.table.Select(1, 0)
 
@@ -163,7 +163,7 @@ var _ = Describe("kill keys in the list views", func() {
 
 		It("is refused in a read-only profile, without a dialog", func() {
 			sig.readOnly = true
-			v.queries = []client.Query{query(10, "alice", "active", queryStart)}
+			v.model.SetRows([]client.Query{query(10, "alice", "active", queryStart)})
 			v.render()
 			v.table.Select(1, 0)
 			press(v.table, 't')
@@ -174,7 +174,7 @@ var _ = Describe("kill keys in the list views", func() {
 
 		It("does nothing without a killer", func() {
 			v.SetKiller(nil)
-			v.queries = []client.Query{query(10, "alice", "active", queryStart)}
+			v.model.SetRows([]client.Query{query(10, "alice", "active", queryStart)})
 			v.render()
 			v.table.Select(1, 0)
 			press(v.table, 'c')
@@ -202,7 +202,7 @@ var _ = Describe("kill keys in the list views", func() {
 		}
 
 		It("terminates the selected transaction, pinned to its xact_start", func() {
-			v.data = []client.Transaction{txn(20, xactStart), txn(21, xactStart.Add(time.Second))}
+			v.model.SetRows([]client.Transaction{txn(20, xactStart), txn(21, xactStart.Add(time.Second))})
 			v.sortCol = "PID"
 			v.sortAsc = true
 			v.render()
@@ -218,7 +218,7 @@ var _ = Describe("kill keys in the list views", func() {
 		})
 
 		It("has no cancel key", func() {
-			v.data = []client.Transaction{txn(20, xactStart)}
+			v.model.SetRows([]client.Transaction{txn(20, xactStart)})
 			v.render()
 			v.table.Select(1, 0)
 			press(v.table, 'c')
@@ -227,7 +227,7 @@ var _ = Describe("kill keys in the list views", func() {
 		})
 
 		It("refuses a completed row", func() {
-			v.completed = []client.Transaction{func() client.Transaction { t := txn(20, xactStart); t.State = "completed"; return t }()}
+			v.model.SetHistory([]client.Transaction{func() client.Transaction { t := txn(20, xactStart); t.State = "completed"; return t }()})
 			v.render()
 			v.table.Select(1, 0)
 			press(v.table, 't')
