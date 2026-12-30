@@ -97,7 +97,8 @@ and `badge_fg`. Each colour is a name such as `red` or `#RRGGBB`. What you leave
 default skin. A skin that is not found or does not parse is ignored, and the default is used.
 
 `hotkeys` and `plugins` are accepted and checked, but nothing runs them yet. Setting `plugins` only
-adds a `P` entry to the key hints.
+adds a `P` entry to the key hints. Each is a map of named entries. A hotkey needs `shortCut` and
+`command`. A plugin needs `shortCut`, `command` and `scopes`.
 
 ## Environment
 
