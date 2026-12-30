@@ -32,7 +32,7 @@ are red too.
 
 On a **standby** it shows the receiver, WAL received against WAL replayed, and the replay delay. That
 delay is the age of the last replayed commit, so it also grows when the primary is idle. tusk
-adds `(idle?)` when everything received has been replayed and that commit is more than 10 seconds old.
+adds `(idle?)` when everything received has been replayed and that commit is at least 10 seconds old.
 `PAUSED` means that replay is paused on the standby.
 
 `hidden` means that the role may not see other roles' standbys. Grant it `pg_monitor`.
