@@ -30,6 +30,9 @@ tuskd -P production --audit-file /var/log/tuskd/audit.jsonl
 - `seq` is the true order of events, and `violation_id` ties together those of one violation. Both start again
   at 1 when `tuskd` restarts.
 - `dry_run` is `true` when the action was held back.
+- `manual` is `true` on the events of an action that was triggered by hand. `dry_run` is then `false`,
+  because a manual action runs even on a dry-run rule.
+- `client_addr` is the client's address, on query and transaction records.
 - Lock records add `blocking_pid`. Empty fields are left out, and `query` is cut at 1,024 characters.
 
 The records contain SQL, with whatever values your application put in it. The file is created readable
@@ -56,7 +59,10 @@ only by its owner.
 
 By default, `tuskd` keeps enforcing rules when it cannot write the audit log, for example because the disk
 is full, and logs that events were lost. With `--audit-required`, `tuskd` writes an `intent` record and waits for it to reach
-the disk before it cancels or terminates anything. If that fails, it does not act.
+the disk before it cancels or terminates anything. If that fails, it does not act. The flag needs
+`--audit-file`.
+
+[Guards](../safety/#guards) are checked first. An action that a guard blocks gets a `skipped` record and no `intent`.
 
 ```sh
 tuskd -P production --audit-file /var/log/tuskd/audit.jsonl --audit-required
