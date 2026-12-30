@@ -27,7 +27,8 @@ view by name, and the start of a name is enough when only one matches.
 | `:rules` | `:r`, `:rule` | This profile's [rules](../rules/) |
 | `:violations` | `:v`, `:violation` | Rule matches and their history |
 
-`Enter` on a database or a role shows its queries. `Enter` on a rule shows its violations.
+`Enter` on a database or a role shows its queries. `Enter` on a rule shows its violations. `Enter` on a
+table or a violation opens its detail page.
 
 ## Keys
 
