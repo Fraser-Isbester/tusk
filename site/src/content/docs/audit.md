@@ -78,9 +78,11 @@ While the log is failing:
 
 ### Matching intents to outcomes
 
-Each `intent` is followed by a `sent` or an `error` with the same `violation_id`. An `intent` without
-one means that `tuskd` stopped in between. **The action may have happened.** To find these, match each
-`intent` with the first later `sent` or `error` by `seq`. An `intent` followed by another for the same violation, with no outcome between, counts too.
+Each `intent` is followed by a `sent`, an `error` or a `skipped` with the same `violation_id`. `skipped`
+means that nothing was signalled: the target had ended, or a guard refused it when the signal was sent. An
+`intent` without one of these means that `tuskd` stopped in between. **The action may have happened.** To
+find these, match each `intent` with the first later `sent`, `error` or `skipped` by `seq`. An `intent`
+followed by another for the same violation, with no outcome between, counts too.
 
 `intent` records also carry `backend_start`, and `xact_start` for transactions, to tell apart two sessions
 that had the same process ID.
