@@ -18,6 +18,7 @@ import (
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/session"
 	"github.com/fraser-isbester/tusk/internal/theme"
+	"github.com/fraser-isbester/tusk/internal/view/cmd"
 	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
@@ -250,7 +251,7 @@ func (a *App) resolveProfileName(name string) (string, bool) {
 		if strings.EqualFold(n, name) {
 			return n, true
 		}
-		if matchesPrefix(n, name) {
+		if cmd.MatchesPrefix(n, name) {
 			matches = append(matches, n)
 		}
 	}

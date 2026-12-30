@@ -17,32 +17,33 @@ import (
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/session"
+	"github.com/fraser-isbester/tusk/internal/view/cmd"
 )
 
 var _ = Describe("command parsing", func() {
-	r := NewCommandRegistry()
+	r := cmd.NewRegistry()
 
 	DescribeTable("switch commands",
-		func(in string, kind CommandKind, arg string) {
+		func(in string, kind cmd.Kind, arg string) {
 			got := r.Parse(in)
 			Expect(got.Kind).To(Equal(kind))
 			Expect(got.Arg).To(Equal(arg))
 		},
-		Entry("profile", "profile", CmdProfile, ""),
-		Entry("ctx", "ctx", CmdProfile, ""),
-		Entry("profile with name", "profile Prod-East", CmdProfile, "Prod-East"),
-		Entry("ctx with name, extra spaces", "  ctx   staging ", CmdProfile, "staging"),
-		Entry("uppercase command word", "PROFILE dev", CmdProfile, "dev"),
-		Entry("db", "db", CmdDatabase, ""),
-		Entry("database with name", "database Orders", CmdDatabase, "Orders"),
-		Entry("databases is still the view", "databases", CmdView, ""),
-		Entry("dbs is still the view", "dbs", CmdView, ""),
-		Entry("unknown", "nonsense", CmdNone, ""),
-		Entry("view word with arguments", "queries now", CmdNone, ""),
+		Entry("profile", "profile", cmd.KindProfile, ""),
+		Entry("ctx", "ctx", cmd.KindProfile, ""),
+		Entry("profile with name", "profile Prod-East", cmd.KindProfile, "Prod-East"),
+		Entry("ctx with name, extra spaces", "  ctx   staging ", cmd.KindProfile, "staging"),
+		Entry("uppercase command word", "PROFILE dev", cmd.KindProfile, "dev"),
+		Entry("db", "db", cmd.KindDatabase, ""),
+		Entry("database with name", "database Orders", cmd.KindDatabase, "Orders"),
+		Entry("databases is still the view", "databases", cmd.KindView, ""),
+		Entry("dbs is still the view", "dbs", cmd.KindView, ""),
+		Entry("unknown", "nonsense", cmd.KindNone, ""),
+		Entry("view word with arguments", "queries now", cmd.KindNone, ""),
 	)
 
 	It("keeps the databases view reachable", func() {
-		Expect(r.Parse("databases")).To(Equal(ParsedCommand{Kind: CmdView, View: "databases"}))
+		Expect(r.Parse("databases")).To(Equal(cmd.Parsed{Kind: cmd.KindView, View: "databases"}))
 	})
 })
 
@@ -174,7 +175,7 @@ func (w *world) stop() {
 	Eventually(w.done, 5*time.Second).Should(Receive(Succeed()))
 }
 
-func (w *world) run(cmd string) { w.onUI(func() { w.a.runCommand(cmd) }) }
+func (w *world) run(text string) { w.onUI(func() { w.a.runCommand(text) }) }
 
 var _ = Describe("switching session", func() {
 	var w *world

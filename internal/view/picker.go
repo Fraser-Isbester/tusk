@@ -11,6 +11,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/theme"
+	"github.com/fraser-isbester/tusk/internal/view/cmd"
 )
 
 const (
@@ -29,21 +30,21 @@ type pickerRow struct {
 
 // runCommand executes a command-bar line.
 func (a *App) runCommand(text string) {
-	cmd := a.registry.Parse(text)
-	switch cmd.Kind {
-	case CmdView:
-		a.switchView(cmd.View)
-	case CmdProfile:
-		if cmd.Arg == "" {
+	parsed := a.registry.Parse(text)
+	switch parsed.Kind {
+	case cmd.KindView:
+		a.switchView(parsed.View)
+	case cmd.KindProfile:
+		if parsed.Arg == "" {
 			a.showProfilePicker()
 		} else {
-			a.switchProfile(cmd.Arg)
+			a.switchProfile(parsed.Arg)
 		}
-	case CmdDatabase:
-		if cmd.Arg == "" {
+	case cmd.KindDatabase:
+		if parsed.Arg == "" {
 			a.showDatabasePicker()
 		} else {
-			a.switchDatabase(cmd.Arg)
+			a.switchDatabase(parsed.Arg)
 		}
 	}
 }
@@ -183,9 +184,9 @@ func (a *App) completions(text string) []string {
 		}
 		var names []string
 		switch a.registry.Parse(fields[0]).Kind {
-		case CmdProfile:
+		case cmd.KindProfile:
 			names = a.config.ProfileNames()
-		case CmdDatabase:
+		case cmd.KindDatabase:
 			names = a.cachedDBNames()
 			if names == nil {
 				a.loadDBNames()
@@ -198,7 +199,7 @@ func (a *App) completions(text string) []string {
 			if n == prefix {
 				return nil
 			}
-			if matchesPrefix(n, prefix) {
+			if cmd.MatchesPrefix(n, prefix) {
 				out = append(out, fmt.Sprintf("%s %s", fields[0], n))
 			}
 		}

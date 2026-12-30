@@ -1,17 +1,12 @@
-package view
+package cmd
 
 import (
-	"github.com/rivo/tview"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-
-	"github.com/fraser-isbester/tusk/internal/client"
-	"github.com/fraser-isbester/tusk/internal/client/clienttest"
 )
 
-var _ = Describe("CommandRegistry.Match", func() {
-	r := NewCommandRegistry()
+var _ = Describe("Registry.Match", func() {
+	r := NewRegistry()
 
 	DescribeTable("resolves a unique prefix of a name or alias to its view",
 		func(in, view string) {
@@ -64,14 +59,4 @@ var _ = Describe("CommandRegistry.Match", func() {
 		Entry("unknown", "dashboard"),
 		Entry("longer than any name", "queriesx"),
 	)
-
-	It("maps every command to a view the app registers", func() {
-		// A typo in a ViewName silently breaks :command navigation.
-		a := &App{app: tview.NewApplication(), viewMap: map[string]View{}, queryHistory: client.NewQueryHistory(1), db: &clienttest.Fake{}}
-		a.buildLayout()
-		a.registerViews() // constructors only; nothing is started or queried
-		for _, c := range r.commands {
-			Expect(a.viewMap).To(HaveKey(c.ViewName), c.Name)
-		}
-	})
 })

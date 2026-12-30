@@ -20,6 +20,7 @@ import (
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/session"
 	"github.com/fraser-isbester/tusk/internal/theme"
+	"github.com/fraser-isbester/tusk/internal/view/cmd"
 	"github.com/fraser-isbester/tusk/internal/watch"
 	"github.com/fraser-isbester/tusk/internal/workspace"
 )
@@ -92,7 +93,7 @@ type App struct {
 	display        *watch.Display
 	health         *health.Tracker // from the session
 	viewStack      []string
-	registry       *CommandRegistry
+	registry       *cmd.Registry
 
 	// Switching (switch.go). open builds the next session; switching is the
 	// attempt in flight, if any; rt is the running session's UI-side
@@ -217,7 +218,7 @@ func NewApp(sess *session.Session, cfg *config.Config, opts ...Option) *App {
 		config:            cfg,
 		viewMap:           make(map[string]View),
 		detailStops:       make(map[string]func()),
-		registry:          NewCommandRegistry(),
+		registry:          cmd.NewRegistry(),
 		tty:               clipboard.DevTTY(),
 		now:               time.Now,
 		quit:              make(chan struct{}),
@@ -501,56 +502,12 @@ func (a *App) applyDrawerLayout() {
 	}
 }
 
+// registerViews builds every view of the registrar (registrar.go) over the
+// bound session and puts each on a hidden page of its name.
 func (a *App) registerViews() {
-	qv := NewQueriesView(a.db, a.display)
-	qv.SetNotify(a.notify)
-	qv.SetKiller(a.killer)
-	if a.engine != nil {
-		qv.SetEngine(a.engine)
+	for _, vw := range viewers() {
+		a.viewMap[vw.name] = vw.build(a)
 	}
-	a.viewMap["queries"] = qv
-
-	tv := NewTransactionsView(a.db, a.display)
-	tv.SetNotify(a.notify)
-	tv.SetKiller(a.killer)
-	tv.SetQueryHistory(a.queryHistory)
-	if a.engine != nil {
-		tv.SetEngine(a.engine)
-	}
-	a.viewMap["transactions"] = tv
-
-	cv := NewConnectionsView(a.db, a.refresher)
-	cv.SetHealth(a.health)
-	a.viewMap["sessions"] = cv
-	tbv := NewTablesView(a.db, a.refresher)
-	tbv.SetHealth(a.health)
-	a.viewMap["tables"] = tbv
-	lv := NewLocksView(a.db, a.display)
-	lv.SetNotify(a.notify)
-	lv.SetKiller(a.killer)
-	a.viewMap["locks"] = lv
-	a.viewMap["blocking"] = NewBlockingView(a.display)
-	iv := NewIndexesView(a.db, a.refresher)
-	iv.SetHealth(a.health)
-	a.viewMap["indexes"] = iv
-	sqv := NewSlowQueriesView(a.db, a.refresher)
-	sqv.SetHealth(a.health)
-	a.viewMap["slow"] = sqv
-	dv := NewDatabasesView(a.db, a.refresher)
-	dv.SetHealth(a.health)
-	a.viewMap["databases"] = dv
-	rv := NewRolesView(a.db, a.refresher)
-	rv.SetHealth(a.health)
-	a.viewMap["roles"] = rv
-	rpv := NewReplicationView(a.db, a.refresher)
-	rpv.SetHealth(a.health)
-	a.viewMap["replication"] = rpv
-	mtv := NewMaintenanceView(a.db, a.refresher)
-	mtv.SetHealth(a.health)
-	a.viewMap["maintenance"] = mtv
-	a.viewMap["rules"] = NewRulesView(a.engine, a.refresher)
-	a.viewMap["violations"] = NewViolationsView(a.engine, a.refresher)
-
 	for name, v := range a.viewMap {
 		a.pages.AddPage(name, pagePrimitive(v), true, false)
 	}
@@ -1242,147 +1199,14 @@ func readServerInfo(ctx context.Context, src client.Source) (*client.ServerInfo,
 	return info, stats, conns, nil
 }
 
+// wireNavigation installs what Enter does in each registered view, as the
+// registrar says. An entry of viewMap that is not the view the registrar built
+// is left alone.
 func (a *App) wireNavigation() {
-	// Queries: Enter -> Query Detail (no transaction history — that's for :txn)
-	if qv, ok := a.viewMap["queries"].(*Queries); ok {
-		qv.Table().SetSelectedFunc(func(row, col int) {
-			if q, ok := qv.SelectedQuery(); ok {
-				detail := NewQueryDetailView(q, a.db, a.display, nil, a.ui, a.engine, a.killer, a.showDetail)
-				a.showDetail("query-detail", detail)
-			}
-		})
-	}
-
-	// Connections: Enter -> switch to queries view with user filter
-	if cv, ok := a.viewMap["sessions"].(*Connections); ok {
-		cv.Table().SetSelectedFunc(func(row, col int) {
-			if user, ok := cv.SelectedUser(); ok {
-				a.switchView("queries")
-				a.applyFilter(user)
-			}
-		})
-	}
-
-	// Transactions: Enter -> Transaction Detail
-	if tv, ok := a.viewMap["transactions"].(*Transactions); ok {
-		tv.Table().SetSelectedFunc(func(row, col int) {
-			if t, ok := tv.SelectedTransaction(); ok {
-				detail := NewTransactionDetailView(t, a.db, a.display, a.queryHistory, a.ui, a.engine, a.killer, a.showDetail)
-				a.showDetail("txn-detail", detail)
-			}
-		})
-	}
-
-	// Locks: Enter -> Lock Detail
-	if lv, ok := a.viewMap["locks"].(*Locks); ok {
-		lv.Table().SetSelectedFunc(func(row, col int) {
-			if l, ok := lv.SelectedLock(); ok {
-				detail := NewLockDetailView(l, a.killer)
-				a.showDetail("lock-detail", detail)
-			}
-		})
-	}
-
-	// Blocking tree: Enter -> the session's own detail. A waiter opens the lock
-	// that holds it up (it shows both statements); a root opens its
-	// transaction, or its query when it has none. No kill keys here.
-	if bv, ok := a.viewMap["blocking"].(*Blocking); ok {
-		bv.SetOnSelect(func(t BlockingTarget) {
-			switch {
-			case t.Node.Link != nil:
-				a.showDetail("lock-detail", NewLockDetailView(*t.Node.Link, a.killer))
-			case t.Txn != nil:
-				a.showDetail("txn-detail", NewTransactionDetailView(*t.Txn, a.db, a.display, a.queryHistory, a.ui, a.engine, a.killer, a.showDetail))
-			case t.Query != nil:
-				a.showDetail("query-detail", NewQueryDetailView(*t.Query, a.db, a.display, nil, a.ui, a.engine, a.killer, a.showDetail))
-			}
-		})
-	}
-
-	// Rules: Enter -> violations filtered by rule; n/e/d/space -> manage rules.
-	if rv, ok := a.viewMap["rules"].(*Rules); ok {
-		rv.Table().SetSelectedFunc(func(_, _ int) {
-			if name, ok := rv.SelectedRule(); ok {
-				a.switchView("violations")
-				a.applyFilter(name)
-			}
-		})
-		rv.Table().SetInputCapture(func(evt *tcell.EventKey) *tcell.EventKey {
-			if evt.Key() != tcell.KeyRune {
-				return evt
-			}
-			switch evt.Rune() {
-			case 'n':
-				a.showRuleForm(nil)
-				return nil
-			case 'e':
-				if r, ok := a.selectedRuleConfig(rv); ok {
-					a.showRuleForm(&r)
-				}
-				return nil
-			case 'd':
-				if name, ok := rv.SelectedRule(); ok {
-					a.showDeleteConfirm(name)
-				}
-				return nil
-			case ' ':
-				if name, ok := rv.SelectedRule(); ok {
-					a.toggleRule(name)
-				}
-				return nil
-			}
-			return evt
-		})
-	}
-
-	// Violations: Enter -> Resource detail for the violated PID
-	if vv, ok := a.viewMap["violations"].(*Violations); ok {
-		vv.SetOnSelect(func(v rules.Violation) { a.showViolationDetail(v) })
-	}
-
-	// Slow queries: Enter -> statement detail
-	if sv, ok := a.viewMap["slow"].(*SlowQueries); ok {
-		sv.Table().SetSelectedFunc(func(row, col int) {
-			if q, ok := sv.SelectedQuery(); ok {
-				a.showDetail("slow-detail", NewSlowQueryDetailView(q, a.ui, time.Now()))
-			}
-		})
-	}
-
-	// Databases: Enter -> queries filtered to that database. Roles: Enter ->
-	// queries filtered to that role. Both only filter; nothing is changed.
-	if dv, ok := a.viewMap["databases"].(*Databases); ok {
-		dv.Table().SetSelectedFunc(func(row, col int) {
-			if name, ok := dv.SelectedDatabase(); ok {
-				a.switchView("queries")
-				a.applyFilter(name)
-			}
-		})
-	}
-	if rv, ok := a.viewMap["roles"].(*Roles); ok {
-		rv.Table().SetSelectedFunc(func(row, col int) {
-			if name, ok := rv.SelectedRole(); ok {
-				a.switchView("queries")
-				a.applyFilter(name)
-			}
-		})
-	}
-
-	// Maintenance: Enter on a table -> Table Detail
-	if mv, ok := a.viewMap["maintenance"].(*Maintenance); ok {
-		mv.OnSelectTable(func(schema, name string) {
-			a.showDetail("maintenance-table-detail", NewTableDetailView(schema, name, a.db, a.ui))
-		})
-	}
-
-	// Tables: Enter -> Table Detail
-	if tv, ok := a.viewMap["tables"].(*Tables); ok {
-		tv.Table().SetSelectedFunc(func(row, col int) {
-			if t, ok := tv.SelectedTable(); ok {
-				detail := NewTableDetailView(t.Schema, t.Name, a.db, a.ui)
-				a.showDetail("table-detail", detail)
-			}
-		})
+	for _, vw := range viewers() {
+		if vw.wire != nil {
+			vw.wire(a, a.viewMap[vw.name])
+		}
 	}
 }
 
