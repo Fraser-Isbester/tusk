@@ -17,8 +17,9 @@ by the number of blocked sessions.
 - `prepared xact` is a prepared transaction. It holds locks but has no session to terminate. Look in
   `pg_prepared_xacts`.
 
-This view has no actions. Press `Enter` on a session to cancel or terminate it from its detail page. The `/` filter keeps the blockers
-above whatever it matches.
+This view has no actions. `Enter` on a session at the top of a tree opens its transaction, or its query
+when it has none. `Enter` on a waiting session opens the lock it waits for. Cancel or terminate from
+that page. The `/` filter keeps the blockers above whatever it matches.
 
 ## Replication
 
@@ -31,7 +32,8 @@ are red too.
 
 On a **standby** it shows the receiver, WAL received against WAL replayed, and the replay delay. That
 delay is the age of the last replayed commit, so it also grows when the primary is idle. tusk
-adds `(idle?)` when everything received has been replayed.
+adds `(idle?)` when everything received has been replayed and that commit is more than 10 seconds old.
+`PAUSED` means that replay is paused on the standby.
 
 `hidden` means that the role may not see other roles' standbys. Grant it `pg_monitor`.
 
@@ -46,13 +48,14 @@ adds `(idle?)` when everything received has been replayed.
 - **Database XID age**: how close each database is to a forced vacuum, and to the 2^31 limit where the
   server stops accepting writes.
 - **Oldest xmin holders**: what prevents dead rows from being removed. Usually a long-open transaction, a
-  slot, or a standby's feedback. Vacuum can continue once the oldest one ends.
+  prepared transaction, a slot, or a standby's feedback. Vacuum can continue once the oldest one ends.
 - **Tables**: transaction ID age is yellow at 50% and red at 80% of the table's
   `autovacuum_freeze_max_age` or of the 2^31 limit, whichever is closer. Dead rows are yellow at 20% of
   the table and red at 50%, once there are at least 1,000.
 
 Dead rows come from the server's statistics. They are not an estimate of bloat. The view covers the
-connected database's first 100 tables by transaction ID age.
+connected database's first 100 tables by transaction ID age. `Enter` on a table opens it. `Tab` and
+`Shift-Tab` move between the panes.
 
 ## Slow statements
 
