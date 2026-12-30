@@ -9,15 +9,20 @@ Tusk is a k9s-style terminal UI for PostgreSQL monitoring, written in Go. It con
 ```
 cmd/tusk/main.go          Entry point, CLI flags, profile resolution, engine setup
 internal/config/           YAML config with profiles, connection strings, rule definitions
-internal/client/           PostgreSQL connectivity (pgx pool), query methods, data types; `client.Source` is the interface everything reads through (`clienttest.Fake` in specs)
+internal/view/             The App, one view per resource, detail panes, navigation; `Browser[T]` is the generic list view and `registrar.go` the table of views
+internal/view/cmd/         Colon-command registry and parser (`:queries`, aliases, `:profile`, `:db`)
+internal/ui/               Widgets that know nothing about Postgres: `ui.Table` paints `model1.TableData` and restores the cursor; fetch-status decoration; `ui/splash`
+internal/model/            `model.Table[T]`: the rows of one resource, their fetch status and the loop that refreshes them
+internal/render/           One `Renderer[T]` per resource (resource -> `model1.Row`), plus shared formatting (`FormatDuration`, `EscapeTags`, `Level`, ...)
+internal/dao/              One accessor per resource: `Lister[T]` asks the server, `Folder[T]` reads the activity snapshots, `Getter[T]` reads one status object
+internal/model1/           Table data passed between the layers (`Header`, `Row`, `Note`, `Status`, `TableData`) and the row `Filter`
 internal/watch/            Shared poller (one pg_stat_activity fetch per tick, fanned out to views and rules), the pause/interval source (Refresher) and the pausable snapshot Display
+internal/client/           PostgreSQL connectivity (pgx pool), query methods, data types; `client.Source` is the interface everything reads through (`clienttest.Fake` in specs)
 internal/session/          Session: pool + tunnel + poller + rules engine + history + health, one constructor (Opener.Open / New), ordered Close
 internal/demo/             Deterministic simulated server for `tusk --demo` / `tusk demo`: implements `client.Source` in memory on a virtual clock, plus the demo session and its dry-run rules
 internal/blocking/         Pure builder: lock pairs -> blocking forest (roots, aggregates, cycles); no UI
 internal/rules/            CEL rules engine, violation store, action executors
 internal/notify/           Webhook/Slack notifications for tuskd (queues, retries, dedupe)
-internal/view/             TUI application (tview): the App, one view per resource, detail panes, navigation
-internal/ui/               Widgets with no knowledge of Postgres (`ui/splash` so far)
 internal/theme/            Color palette and styles
 internal/workspace/        Pure workspace state (active view, drawer layout) and its reducer; no UI
 internal/health/           Fetch health Tracker (Report/Status) and error Classify; drives the status-bar indicator and view stale marks
@@ -26,7 +31,19 @@ internal/clipboard/        Clipboard interface, OSC 52 encoder, native tools, mo
 scripts/                   Load testing and seed data
 ```
 
-The package layout follows scry's layering: `client` talks to the server, `watch` owns the pollers and what they cache, `view` and `ui` draw. Dependencies point down that list, not up.
+### Layers
+
+The TUI follows scry's layering. From the top: `view` -> `ui` -> `model` -> `render` -> `dao` -> `model1` -> `watch` -> `client`. Dependencies point down that list, never up (`internal/view/layers_test.go` checks it). One resource is one file with the same stem in each layer (`dao/locks.go`, `render/locks.go`, `view/locks.go`).
+
+A list view is a `view.Browser[T]` plus what is its own:
+
+- `dao`: where the rows come from. Polled resources wrap a `client.Source` method in a `Lister[T]`; queries, transactions and locks are `Folder[T]`s over the shared snapshots and own what is kept between them (the completed history); rules and violations list the engine's in-memory state.
+- `render`: what a row says. `Render(o, row)` sets the cells and colors, `row.ID` (the identity the cursor follows) and `row.Match` (what the filter is tested against, when that is not the cells). A renderer is built fresh for each paint and holds whatever a row needs beyond the resource (this tick's violations, the user filter). `HistoryRenderer` adds the grey ended rows, `Sorter` the Shift+letter orders.
+- `model.Table[T]`: `NewPolled` (lists on a `watch.Clock` ticker, reports to the health tracker), `NewFed` (folds each snapshot of a `watch.Feed`) or `NewLive` (repaints every tick and lists as it paints). It keeps the last good rows on a failed fetch and says so in `model1.Status`. `Peek` renders, filters and sorts for one paint.
+- `ui.Table`: paints the header, notes and rows, draws the STALE/ERROR border from the status, and puts the cursor back by the view's `ui.Restore` policy.
+- `view`: the wrapper embeds `*Browser[T]` and adds keys, typed `Selected*` accessors and setters; `registrar.go` says how it is built for an App and what Enter does.
+
+To add a list view: write the three files, add a `viewer` entry in `internal/view/registrar.go`, a command in `internal/view/cmd`, and the name in the App's view order. Blocking (a tree), replication and maintenance (pane stacks) are custom views; they still read through a dao and format through render.
 
 ## Key types
 
@@ -44,19 +61,19 @@ The package layout follows scry's layering: `client` talks to the server, `watch
 
 ## Conventions
 
-- Views implement the `view.View` interface: `Table()`, `Start()`, `Stop()`, `ItemCount()`, `SetFilter()`
+- Views implement the `view.View` interface: `Table()`, `Start()`, `Stop()`, `ItemCount()`, `SetFilter()`. List views get all five from the embedded `view.Browser[T]`
 - Detail views return `*tview.Flex` with split panes (Info, Query/Queries, Activity)
 - Navigation uses a view stack with Esc to go back; `Navigator` callback for drill-down
 - Tab/Shift-Tab cycles focus between panes in detail views
-- All table views save/restore selection across refresh cycles
-- `Stop()` methods guard against double-close with `v.done = nil` after close
+- All table views save/restore selection across refresh cycles. A browser picks a `ui.Restore` policy: `RestoreKeyOrClamp` where keys signal the selected session (queries, transactions, locks), `RestoreKey` (slow, databases, roles), `RestoreIndex`, or `RestoreIndexOrFirst` (rules)
+- `Stop()` methods guard against double-close with `done = nil` after close (`model.Table.Stop` for browsers) and never wait
 - Views and detail views never fetch queries/transactions/locks themselves: subscribe to the `watch.Poller` in `Start()` (unsubscribe in `Stop()`), or read `Latest()`. Snapshot slices are shared, so copy before sorting or mutating. Call `poller.Refresh()` after a cancel/terminate
 - Detail views return a `*view.DetailView`; `App.showDetail` records its `Stop`, which runs on Esc, page replacement, and when jumping to another top-level view
 - Query history recording (`App`) and rules evaluation (`App`, `tuskd`) happen once per snapshot, not in views
-- Views never build their own `time.Ticker`: polling views take a `watch.Clock` (`clock.NewTicker(floor)`; floor 0 = every refresh interval, slow views pass their own cadence) and snapshot views read a `watch.Feed` (the app passes the `watch.Display`, not the raw Poller). Pause, `r` refresh and `refresh_interval` all flow through the one `watch.Refresher` the App owns
+- Views never build their own `time.Ticker`: polling views take a `watch.Clock` (`clock.NewTicker(floor)`; floor 0 = every refresh interval, slow views pass their own cadence) and snapshot views read a `watch.Feed` (the app passes the `watch.Display`, not the raw Poller). For a browser the `model.Table` owns that loop. Pause, `r` refresh and `refresh_interval` all flow through the one `watch.Refresher` the App owns
 - Pause freezes the display only. The rules engine and query history subscribe to the raw `watch.Poller` and keep running while paused; do not route enforcement through the Display
-- Fetch errors are never swallowed: every periodic fetcher reports to a `health.Reporter` (`Report(source, err)`; the `watch.Poller` via `WithHealth`, polling views via `SetHealth`) and bounds its fetch with `fetchWithTimeout`. A view keeps its last good rows on failure and shows them stale through its embedded `fetchStatus` (`succeeded`/`failed` after each fetch, `decorate`/`placeholder` in `render`). `health.Classify` words errors from pgconn types and SQLSTATE codes, never message text; only unknown errors show raw text (redacted, truncated). New fetchers and views must follow this
-- The `slow`, `databases` and `roles` views (`:slow`/`:statements`, `:db`, `:roles`) select by row identity, not row number (`reselect`), and their `Selected*` accessors index the rows shown after the filter, not the raw list. `client.GetSlowQueries` returns `*client.ExtensionError` when `pg_stat_statements` is missing or not preloaded; the view then renders enable instructions and reports that to the health tracker as healthy (the server answered). `Enter` on a statement opens `NewSlowQueryDetailView` (`slow-detail`); on a database or role it switches to `queries` with that name as the filter. `:` matching prefers an exact name or alias over a prefix, so `r` and `s` stay aliases of rules and sessions
+- Fetch errors are never swallowed: every periodic fetcher reports to a `health.Reporter` (`Report(source, err)`; the `watch.Poller` via `WithHealth`, polling views via `SetHealth`) and bounds its fetch with a timeout. A view keeps its last good rows on failure and shows them stale: `model.Table` does all of this for a browser (`model1.Status`, drawn by `ui.Decorate` and `ui.Placeholder`), and the custom views (blocking, replication, maintenance) embed a `fetchStatus` (`succeeded`/`failed` after each fetch, `decorate`/`placeholder` when they paint); the two that fetch for themselves bound the fetch with `fetchWithTimeout`. `health.Classify` words errors from pgconn types and SQLSTATE codes, never message text; only unknown errors show raw text (redacted, truncated). New fetchers and views must follow this
+- The `slow`, `databases` and `roles` views (`:slow`/`:statements`, `:db`, `:roles`) select by row identity, not row number (`ui.RestoreKey`). Every browser's `Selected*` accessor returns the row as drawn after the filter, not an index into the raw list. `client.GetSlowQueries` returns `*client.ExtensionError` when `pg_stat_statements` is missing or not preloaded; the view then renders enable instructions and reports that to the health tracker as healthy (the server answered). `Enter` on a statement opens `NewSlowQueryDetailView` (`slow-detail`); on a database or role it switches to `queries` with that name as the filter. `:` matching prefers an exact name or alias over a prefix, so `r` and `s` stay aliases of rules and sessions
 - Global single-letter keys must not fire while a text input has focus (`App.textInputFocused`)
 - Query identity: `(PID, BackendStart)` for sessions, `(PID, XactStart)` for transactions
 - Rule actions and the detail views' cancel/terminate keys take a `client.Target` (backend identity, plus the transaction or query it was about) and signal through `CancelQueryByID` / `TerminateBackendByID`, which verify it in the same SQL statement and return `client.ErrBackendGone` (recorded as an `action skipped` event) or `client.ErrIdentityUnknown` (start times hidden from the role) instead of signaling. Only the list views (queries, transactions, locks) still call the bare-PID `CancelQuery` / `TerminateBackend`
@@ -71,7 +88,7 @@ The App holds exactly one session and replaces it whole (`switch.go`): `beginSwi
 - `App.bind` is the only place session-derived fields (`a.db`, `a.engine`, `a.poller`, `a.health`, `a.refresher`, `a.display`, `a.queryHistory`, profile/color/readonly) are assigned, and it rebuilds every view. Never capture `a.db`/`a.display`/`a.engine` in a long-lived closure or goroutine outside `bind`/`startRuntime`; take what you need as arguments (see `fetchServerInfo`, which drops its result when the `gen` counter moved on).
 - The UI goroutine must never wait on a goroutine that can block in `QueueUpdateDraw`. `sessionRuntime` tracks only goroutines that touch the source; the status clock and the header redraw are not waited for.
 - The profile's engine is rebuilt on both `:profile` and `:db` (rules are bound to the profile, they follow it to the new database). Never move an engine, violation store, pending action or dialog between sessions.
-- `:db`/`:database` and `:profile`/`:ctx` are matched exactly in `CommandRegistry.Parse`; the databases view is `:databases`/`:dbs`.
+- `:db`/`:database` and `:profile`/`:ctx` are matched exactly in `cmd.Registry.Parse`; the databases view is `:databases`/`:dbs`.
 - Every goroutine other than the event loop reaches it through `App.ui` (a `poster`, which is a `view.UI`), never `a.app.QueueUpdate*` directly; views take a `view.UI`, not a `*tview.Application`. tview's `QueueUpdate` blocks until the loop runs the function, so a call that is still waiting when the loop ends never returns. Quit through `App.requestQuit` (never `a.app.Stop()` from a key handler or a spec): it closes the poster (later hand-offs become no-ops), waits off the UI goroutine for those in flight while the loop still runs, and only then stops the loop.
 - Profile display uses `config.Profile.Endpoint()`, never the raw URL or DSN.
 
@@ -114,7 +131,7 @@ Errors are classified with `health.ClassifyPlan` (SQLSTATE only). Specs: `sqlsca
 
 `:maintenance` (aliases `vacuum`, `bloat`, `maint`) is `view.Maintenance`, fed by `client.GetMaintenance` -> `*client.MaintenanceStatus` (`Jobs`, `Databases`, `Tables`, `Holders`, `FreezeMaxAge`, `SeesAll`). It polls every 10s and is read-only. It uses the shared `paneStack` (panes `jobs`, `databases`, `holders`, `tables`); `tables` is the stack's `home`, so the cursor starts there. `OnSelectTable` makes Enter open `view.NewTableDetailView` as `maintenance-table-detail`, and `parentView()` maps the `maintenance-` prefix back to the tab. Row keys are `job/<pid>`, `db/<name>`, `holder/<kind>/<id>`, `table/<schema>.<name>`. Rules that matter when changing it:
 
-- Thresholds live in pure helpers (`xidLevel`, `deadLevel`, `tableLevel`, `holderLevel`): XID age warns at 50% and goes critical at 80% of the table's own `autovacuum_freeze_max_age` or of 2^31, whichever percentage is higher; dead tuples need at least 1000 and a ratio of 0.2 / 0.5.
+- Thresholds live in pure helpers in `internal/render/maintenance.go` (`XIDLevel`, `DeadLevel`, `TableLevel`, `HolderLevel`): XID age warns at 50% and goes critical at 80% of the table's own `autovacuum_freeze_max_age` or of 2^31, whichever percentage is higher; dead tuples need at least 1000 and a ratio of 0.2 / 0.5.
 - No bloat estimate is computed; Dead % comes from `pg_stat_user_tables` counters, which are NULL/0 on a fresh server.
 - Holders are `session` (`backend_xmin`, excluding walsender, autovacuum worker, tusk's own pid and VACUUM backends), `prepared xact`, `slot xmin`, `slot catalog_xmin` and `standby feedback`, merged and sorted by age, capped at 10. Slots come from the same query as the replication view (`getSlots`), which now also carries `XminAge` / `CatalogXminAge`. A role without `pg_read_all_stats` sees NULL for other sessions, so `SeesAll` is false and the pane says so.
 - Progress views report NULL `phase`/`relid` to unprivileged roles: render `hidden`, never 0. Tables are read from the connected database only; `Databases` covers all.
