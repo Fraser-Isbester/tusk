@@ -11,11 +11,11 @@ import (
 var _ = Describe("Connections selection", func() {
 	It("returns the user of the row on screen when a filter hides rows above it", func() {
 		v := NewConnectionsView(&clienttest.Fake{}, nil)
-		v.conns = []client.ConnectionGroup{
+		v.model.SetRows([]client.ConnectionGroup{
 			{User: "alice", App: "web", State: "active", Count: 1},
 			{User: "bob", App: "batch", State: "idle", Count: 2},
 			{User: "carol", App: "batch", State: "idle", Count: 3},
-		}
+		})
 		v.filterText = "batch"
 		v.render()
 		Expect(v.table.GetRowCount()).To(Equal(3)) // header, bob, carol
