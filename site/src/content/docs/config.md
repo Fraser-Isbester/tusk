@@ -94,7 +94,8 @@ every 5 seconds; slow statements, roles and maintenance every 10; tables and ind
 A skin file is YAML with any of `name`, `logo`, `label`, `value`, `header_bg`, `table_header`, `fg`, `border`,
 `border_active`, `accent`, `ok`, `warning`, `error`, `muted`, `selected_bg`, `selected_fg`, `badge_bg`
 and `badge_fg`. Each colour is a name such as `red` or `#RRGGBB`. What you leave out comes from the
-default skin. A skin that is not found or does not parse is ignored, and the default is used.
+default skin. A skin that is not found or does not parse is ignored, and the skin already in use stays:
+the default at startup, or the previous profile's after a switch.
 
 `hotkeys` and `plugins` are accepted and checked, but nothing runs them yet. Setting `plugins` only
 adds a `P` entry to the key hints. Each is a map of named entries. A hotkey needs `shortCut` and

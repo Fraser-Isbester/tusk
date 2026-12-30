@@ -62,7 +62,8 @@ is full, and logs that events were lost. With `--audit-required`, `tuskd` writes
 the disk before it cancels or terminates anything. If that fails, it does not act. The flag needs
 `--audit-file`.
 
-[Guards](../safety/#guards) are checked first. An action that a guard blocks gets a `skipped` record and no `intent`.
+[Guards](../safety/#guards) are checked first. An action that a guard blocks at this point gets a `skipped`
+record and no `intent`. Guards are checked again when the signal is sent, after the `intent`.
 
 ```sh
 tuskd -P production --audit-file /var/log/tuskd/audit.jsonl --audit-required
@@ -79,7 +80,8 @@ While the log is failing:
 ### Matching intents to outcomes
 
 Each `intent` is followed by a `sent`, an `error` or a `skipped` with the same `violation_id`. `skipped`
-means that nothing was signalled: the target had ended, or a guard refused it when the signal was sent. An
+means that nothing was signalled: the target had ended, its identity could not be verified, or a guard
+refused it when the signal was sent. An
 `intent` without one of these means that `tuskd` stopped in between. **The action may have happened.** To
 find these, match each `intent` with the first later `sent`, `error` or `skipped` by `seq`. An `intent`
 followed by another for the same violation, with no outcome between, counts too.

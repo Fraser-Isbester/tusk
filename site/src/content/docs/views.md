@@ -18,8 +18,9 @@ by the number of blocked sessions.
   `pg_prepared_xacts`.
 
 This view has no actions. `Enter` on a session at the top of a tree opens its transaction, or its query
-when it has none. `Enter` on a waiting session opens the lock it waits for. Cancel or terminate from
-that page. The `/` filter keeps the blockers above whatever it matches.
+when it has none. `Enter` on a waiting session opens the lock it waits for. On a query page,
+`c` cancels and `t` terminates. On a transaction page, `t` terminates. On a lock page, `t` terminates the
+blocker. The `/` filter keeps the blockers above whatever it matches.
 
 ## Replication
 

@@ -19,7 +19,7 @@ view by name, and the start of a name is enough when only one matches.
 | `:locks` | `:lock` | Pairs of blocked and blocking sessions |
 | `:blocking` | `:tree`, `:blockers` | The [blocking tree](../views/#blocking) |
 | `:indexes` | `:idx`, `:index` | Index sizes and scan counts |
-| `:slow` | `:statements`, `:stmts`, `:pgss`, `:slowqueries` | The top 50 statements by [total time](../views/#slow-statements) |
+| `:slow` | `:statements`, `:stmts`, `:pgss`, `:slowqueries`, `:slowquery` | The top 50 statements by [total time](../views/#slow-statements) |
 | `:databases` | `:dbs` | Databases, with size and owner |
 | `:roles` | `:role` | Roles and their privileges |
 | `:replication` | `:repl`, `:wal` | [Standbys, slots and lag](../views/#replication) |
@@ -29,6 +29,8 @@ view by name, and the start of a name is enough when only one matches.
 
 `Enter` on a database or a role shows its queries. `Enter` on a rule shows its violations. `Enter` on a
 table or a violation opens its detail page.
+
+Your own names for views can be added with [`aliases`](../config/#display).
 
 ## Keys
 
