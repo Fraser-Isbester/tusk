@@ -253,7 +253,7 @@ var _ = Describe("kill keys in the list views", func() {
 		}
 
 		It("terminates the blocker of the selected row, pinned to its transaction", func() {
-			v.data = []client.Lock{lock(1, 30, "a"), lock(2, 31, "b")}
+			v.model.SetRows([]client.Lock{lock(1, 30, "a"), lock(2, 31, "b")})
 			v.render()
 			v.table.Select(2, 0)
 
@@ -267,17 +267,17 @@ var _ = Describe("kill keys in the list views", func() {
 		})
 
 		It("keeps the cursor on the same lock when rows re-sort", func() {
-			v.data = []client.Lock{lock(1, 30, "a"), lock(2, 31, "b")}
+			v.model.SetRows([]client.Lock{lock(1, 30, "a"), lock(2, 31, "b")})
 			v.render()
 			v.table.Select(1, 0)
-			v.data = []client.Lock{lock(2, 31, "b"), lock(1, 30, "a")}
+			v.model.SetRows([]client.Lock{lock(2, 31, "b"), lock(1, 30, "a")})
 			v.render()
 			row, _ := v.table.GetSelection()
 			Expect(row).To(Equal(2))
 		})
 
 		It("follows the filter: the row on screen is the one signaled", func() {
-			v.data = []client.Lock{lock(1, 30, "a"), lock(2, 31, "b")}
+			v.model.SetRows([]client.Lock{lock(1, 30, "a"), lock(2, 31, "b")})
 			v.filterText = "b"
 			v.render()
 			v.table.Select(1, 0)
@@ -289,7 +289,7 @@ var _ = Describe("kill keys in the list views", func() {
 		})
 
 		It("leaves other keys alone", func() {
-			v.data = []client.Lock{lock(1, 30, "a")}
+			v.model.SetRows([]client.Lock{lock(1, 30, "a")})
 			v.render()
 			v.table.Select(1, 0)
 			ev := tcell.NewEventKey(tcell.KeyRune, 'x', tcell.ModNone)

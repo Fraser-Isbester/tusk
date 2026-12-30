@@ -10,8 +10,11 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/client"
+	"github.com/fraser-isbester/tusk/internal/model1"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/theme"
+	"github.com/fraser-isbester/tusk/internal/ui"
 	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
@@ -276,10 +279,10 @@ func (v *Transactions) render() {
 			continue
 		}
 		pid := fmt.Sprintf("%d", txn.PID)
-		txnAge := formatDuration(txn.XactDuration)
-		qAge := formatDuration(txn.QueryDuration)
+		txnAge := render.FormatDuration(txn.XactDuration)
+		qAge := render.FormatDuration(txn.QueryDuration)
 
-		filter := ParseFilter(v.filterText)
+		filter := model1.ParseFilter(v.filterText)
 		if !filter.Match(pid, txn.User, txn.App, txn.State, txnAge, qAge) {
 			continue
 		}
@@ -308,8 +311,8 @@ func (v *Transactions) render() {
 		violCol := theme.ColorFg
 		if violatedPIDs != nil {
 			if viol, ok := violatedPIDs[txn.PID]; ok {
-				violStr = viol.RuleName + " " + violationIcon(viol)
-				violCol = violationColor(violatedPIDs, txn.PID)
+				violStr = viol.RuleName + " " + render.ViolationIcon(viol)
+				violCol = render.ViolationColor(violatedPIDs, txn.PID)
 			}
 		}
 		v.table.SetCell(row, 8, tview.NewTableCell(violStr).SetTextColor(violCol))
@@ -317,14 +320,14 @@ func (v *Transactions) render() {
 	}
 
 	// Completed transactions in grey
-	completedFilter := ParseFilter(v.filterText)
+	completedFilter := model1.ParseFilter(v.filterText)
 	for _, txn := range v.completed {
 		if txn.User == "(system)" {
 			continue
 		}
 		pid := fmt.Sprintf("%d", txn.PID)
-		txnAge := formatDuration(txn.XactDuration)
-		qAge := formatDuration(txn.QueryDuration)
+		txnAge := render.FormatDuration(txn.XactDuration)
+		qAge := render.FormatDuration(txn.QueryDuration)
 
 		if !completedFilter.Match(pid, txn.User, txn.App, "completed", txnAge, qAge) {
 			continue
@@ -352,7 +355,7 @@ func (v *Transactions) render() {
 		row++
 	}
 
-	if r := restoreRow(sel, haveWant, want, len(v.visibleData), func(i int) client.TargetKey { return txnKey(v.visibleData[i]) }); r > 0 {
+	if r := ui.RestoreRow(sel, haveWant, want, len(v.visibleData), func(i int) client.TargetKey { return txnKey(v.visibleData[i]) }); r > 0 {
 		v.table.Select(r, 0)
 	}
 }

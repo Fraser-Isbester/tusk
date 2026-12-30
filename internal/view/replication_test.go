@@ -15,6 +15,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/client/clienttest"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
 	"github.com/fraser-isbester/tusk/internal/watch"
 	"github.com/fraser-isbester/tusk/internal/watch/watchtest"
@@ -251,7 +252,7 @@ var _ = Describe("replication view", func() {
 			Expect(cells).To(ContainElement("hidden"))
 			Expect(cells).NotTo(ContainElement("0 B"))
 			Expect(text()).To(ContainSubstring("pg_monitor"))
-			Expect(rowColor(v.replicas.t, row)).To(Equal(colorMuted))
+			Expect(rowColor(v.replicas.t, row)).To(Equal(render.ColorMuted))
 		})
 
 		It("shows an unreported lag as a dash", func() {
@@ -547,8 +548,8 @@ var _ = Describe("replication view", func() {
 	It("escapes brackets in names so they render verbatim", func() {
 		set(func() { status.Slots = []client.ReplicationSlot{slot("[red]x", false, 1)} })
 		cycle()
-		cell := v.slots.t.GetCell(rowWith(v.slots.t, escapeTags("[red]x")), 0)
-		Expect(cell.Text).To(Equal(escapeTags("[red]x")))
+		cell := v.slots.t.GetCell(rowWith(v.slots.t, render.EscapeTags("[red]x")), 0)
+		Expect(cell.Text).To(Equal(render.EscapeTags("[red]x")))
 		Expect(cell.Text).NotTo(Equal("[red]x"), "a raw bracket would be read as a color tag")
 	})
 

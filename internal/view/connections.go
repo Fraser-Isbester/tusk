@@ -11,6 +11,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/health"
+	"github.com/fraser-isbester/tusk/internal/model1"
 	"github.com/fraser-isbester/tusk/internal/theme"
 	"github.com/fraser-isbester/tusk/internal/watch"
 )
@@ -154,7 +155,7 @@ func (v *Connections) render() {
 	v.visible = v.visible[:0]
 	v.status.placeholder(v.table)
 
-	filter := ParseFilter(v.filterText)
+	filter := model1.ParseFilter(v.filterText)
 	row := 1
 	for _, c := range v.conns {
 		count := fmt.Sprintf("%d", c.Count)

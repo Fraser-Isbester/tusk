@@ -12,7 +12,10 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/health"
+	"github.com/fraser-isbester/tusk/internal/model1"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
+	"github.com/fraser-isbester/tusk/internal/ui"
 	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
@@ -197,7 +200,7 @@ func (v *SlowQueries) render() {
 			if i == 0 {
 				color = theme.ColorYellow
 			}
-			v.table.SetCell(1+i, 0, tview.NewTableCell(escapeTags(line)).
+			v.table.SetCell(1+i, 0, tview.NewTableCell(render.EscapeTags(line)).
 				SetTextColor(color).SetSelectable(false).SetExpansion(1))
 		}
 		return
@@ -212,35 +215,35 @@ func (v *SlowQueries) render() {
 			rowsPerCall = s.Rows / s.Calls
 		}
 
-		totalStr := formatMillis(s.TotalTime)
-		meanStr := formatMillis(s.MeanTime)
+		totalStr := render.FormatMillis(s.TotalTime)
+		meanStr := render.FormatMillis(s.MeanTime)
 		calls := fmt.Sprintf("%d", s.Calls)
 		rowsStr := fmt.Sprintf("%d", rowsPerCall)
 		hitStr := fmt.Sprintf("%.1f%%", s.HitRatio()*100)
 
-		text := collapseSpace(s.Query)
+		text := render.CollapseSpace(s.Query)
 		if s.Restricted() {
 			text = restrictedLabel
 		}
 
-		filter := ParseFilter(v.filterText)
+		filter := model1.ParseFilter(v.filterText)
 		if !filter.Match(text, s.Database, s.User, calls, totalStr, meanStr, rowsStr, hitStr) {
 			continue
 		}
 
-		values := []string{truncate(text, 80), orDash(s.Database), calls, totalStr, meanStr, rowsStr, hitStr}
+		values := []string{render.Truncate(text, 80), render.OrDash(s.Database), calls, totalStr, meanStr, rowsStr, hitStr}
 		for col, val := range values {
 			cell := tview.NewTableCell(val).SetTextColor(theme.ColorFg)
 			switch col {
 			case 0:
 				// Query text goes through tview's tag parser; escape it so
 				// bracketed literals render verbatim.
-				cell.SetText(escapeTags(val)).SetExpansion(1)
+				cell.SetText(render.EscapeTags(val)).SetExpansion(1)
 				if s.Restricted() {
-					cell.SetTextColor(colorMuted)
+					cell.SetTextColor(render.ColorMuted)
 				}
 			case 1:
-				cell.SetText(escapeTags(val))
+				cell.SetText(render.EscapeTags(val))
 			}
 			v.table.SetCell(row, col, cell)
 		}
@@ -257,7 +260,7 @@ func (v *SlowQueries) render() {
 		}
 	}
 
-	reselect(v.table, sel, prevKey, keys)
+	ui.Reselect(v.table, sel, prevKey, keys)
 }
 
 // restrictedLabel is shown for a statement whose text the server withheld.

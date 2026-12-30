@@ -12,6 +12,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/health"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
 	"github.com/fraser-isbester/tusk/internal/watch"
 )
@@ -417,42 +418,42 @@ func (v *Maintenance) renderJobs(st *client.MaintenanceStatus) {
 		"JOB", "PID", "DATABASE / TABLE", "PHASE", "PROGRESS", "INDEX PASSES", "RUNNING", "USER")
 	switch {
 	case len(jobs) == 0 && f != "":
-		p.message("No running job matches the filter.", colorMuted)
+		p.message("No running job matches the filter.", render.ColorMuted)
 	case len(jobs) == 0:
-		p.message("No vacuum, analyze, create index or cluster is running.", colorMuted)
+		p.message("No vacuum, analyze, create index or cluster is running.", render.ColorMuted)
 	}
 	hidden := 0
 	for i, j := range jobs {
 		if i == maxJobRows {
-			p.note(fmt.Sprintf("%d more running", len(jobs)-maxJobRows), colorMuted)
+			p.note(fmt.Sprintf("%d more running", len(jobs)-maxJobRows), render.ColorMuted)
 			break
 		}
 		if j.Hidden {
 			hidden++
-			p.item(jobKey(j), colorMuted, jobCells(j)...)
+			p.item(jobKey(j), render.ColorMuted, jobCells(j)...)
 			continue
 		}
 		p.item(jobKey(j), jobLevel(j).color(), jobCells(j)...)
 	}
 	if hidden > 0 {
-		p.note(fmt.Sprintf("%d job(s) hidden: this role cannot see their details. To see them, %s.", hidden, privilegeHint), colorMuted)
+		p.note(fmt.Sprintf("%d job(s) hidden: this role cannot see their details. To see them, %s.", hidden, privilegeHint), render.ColorMuted)
 	} else if !st.SeesAll {
-		p.note(privilegeNote, colorMuted)
+		p.note(privilegeNote, render.ColorMuted)
 	}
 	p.end(row, key)
 }
 
 func jobCells(j client.MaintenanceJob) []string {
 	if j.Hidden {
-		return []string{jobLabel(j), strconv.Itoa(j.PID), j.Database, "hidden", "-", "-", durOrDash(j.Duration), orDash(j.User)}
+		return []string{jobLabel(j), strconv.Itoa(j.PID), j.Database, "hidden", "-", "-", durOrDash(j.Duration), render.OrDash(j.User)}
 	}
 	target := j.Database
 	if j.Table != "" {
 		target = j.Database + "." + j.Table
 	}
 	return []string{
-		jobLabel(j), strconv.Itoa(j.PID), orDash(target), orDash(j.Phase), jobProgress(j),
-		strconv.FormatInt(j.IndexPasses, 10), durOrDash(j.Duration), orDash(j.User),
+		jobLabel(j), strconv.Itoa(j.PID), render.OrDash(target), render.OrDash(j.Phase), jobProgress(j),
+		strconv.FormatInt(j.IndexPasses, 10), durOrDash(j.Duration), render.OrDash(j.User),
 	}
 }
 
@@ -460,7 +461,7 @@ func durOrDash(d *time.Duration) string {
 	if d == nil {
 		return "-"
 	}
-	return formatDuration(*d)
+	return render.FormatDuration(*d)
 }
 
 func (v *Maintenance) renderDatabases(st *client.MaintenanceStatus) {
@@ -473,11 +474,11 @@ func (v *Maintenance) renderDatabases(st *client.MaintenanceStatus) {
 	}
 	row, key := p.reset(&v.status, "DATABASE XID AGE  age(datfrozenxid)", "DATABASE", "XID AGE", "% OF FREEZE MAX", "% TO WRAPAROUND")
 	if len(ages) == 0 {
-		p.message("No database matches the filter.", colorMuted)
+		p.message("No database matches the filter.", render.ColorMuted)
 	}
 	for i, d := range ages {
 		if i == maxDatabaseRows {
-			p.note(fmt.Sprintf("%d more databases, younger", len(ages)-maxDatabaseRows), colorMuted)
+			p.note(fmt.Sprintf("%d more databases, younger", len(ages)-maxDatabaseRows), render.ColorMuted)
 			break
 		}
 		p.item(dbAgeKey(d), databaseLevel(d, st.FreezeMaxAge).color(), databaseCells(d, st)...)
@@ -505,22 +506,22 @@ func (v *Maintenance) renderHolders(st *client.MaintenanceStatus, now time.Time)
 		"HOLDER", "ID", "AGE (XIDs)", "OPEN FOR", "USER", "DETAIL", "QUERY")
 	switch {
 	case len(holders) == 0 && f != "":
-		p.message("No holder matches the filter.", colorMuted)
+		p.message("No holder matches the filter.", render.ColorMuted)
 	case len(holders) == 0:
-		p.message("Nothing holds back vacuum: no open transaction, prepared transaction, slot or standby feedback has an xmin.", colorMuted)
+		p.message("Nothing holds back vacuum: no open transaction, prepared transaction, slot or standby feedback has an xmin.", render.ColorMuted)
 	}
 	for i, h := range holders {
 		if i == maxHolderRows {
-			p.note(fmt.Sprintf("%d more holders, younger", len(holders)-maxHolderRows), colorMuted)
+			p.note(fmt.Sprintf("%d more holders, younger", len(holders)-maxHolderRows), render.ColorMuted)
 			break
 		}
 		p.item(holderKey(h), holderLevel(h, st.FreezeMaxAge, now).color(), holderCells(h, now)...)
 	}
 	if len(holders) > 0 && f == "" {
-		p.note("Dead rows newer than the top holder's xmin cannot be removed: end that transaction, drop the slot, or roll back the prepared transaction.", colorMuted)
+		p.note("Dead rows newer than the top holder's xmin cannot be removed: end that transaction, drop the slot, or roll back the prepared transaction.", render.ColorMuted)
 	}
 	if !st.SeesAll {
-		p.note(privilegeNote, colorMuted)
+		p.note(privilegeNote, render.ColorMuted)
 	}
 	p.end(row, key)
 }
@@ -528,13 +529,13 @@ func (v *Maintenance) renderHolders(st *client.MaintenanceStatus, now time.Time)
 func holderCells(h client.XminHolder, now time.Time) []string {
 	openFor := "-"
 	if h.Since != nil {
-		openFor = formatDuration(now.Sub(*h.Since))
+		openFor = render.FormatDuration(now.Sub(*h.Since))
 	}
 	id := h.ID
 	if h.Kind == client.HolderSession {
 		id = "pid " + h.ID
 	}
-	return []string{string(h.Kind), id, formatCount(h.Age), openFor, orDash(h.User), orDash(h.Detail), orDash(collapseSpace(h.Query))}
+	return []string{string(h.Kind), id, formatCount(h.Age), openFor, render.OrDash(h.User), render.OrDash(h.Detail), render.OrDash(render.CollapseSpace(h.Query))}
 }
 
 func (v *Maintenance) renderTables(st *client.MaintenanceStatus, now time.Time) {
@@ -549,18 +550,18 @@ func (v *Maintenance) renderTables(st *client.MaintenanceStatus, now time.Time) 
 		"TABLE", "DEAD", "DEAD %", "LIVE", "LAST VACUUM", "LAST ANALYZE", "XID AGE", "% FREEZE", "% WRAP")
 	switch {
 	case len(tables) == 0 && f != "":
-		p.message("No table matches the filter.", colorMuted)
+		p.message("No table matches the filter.", render.ColorMuted)
 	case len(tables) == 0:
-		p.message("No tables in "+st.Database+".", colorMuted)
+		p.message("No tables in "+st.Database+".", render.ColorMuted)
 	}
 	for _, t := range tables {
 		p.item(tableKey(t), tableLevel(t).color(), tableCells(t, now)...)
 	}
 	if len(st.Tables) >= maxTableRows {
-		p.note(fmt.Sprintf("Only the first %d tables are read.", maxTableRows), colorMuted)
+		p.note(fmt.Sprintf("Only the first %d tables are read.", maxTableRows), render.ColorMuted)
 	}
-	p.note("DEAD % is dead / (live + dead) from statistics, not a bloat estimate. % FREEZE is XID age against autovacuum_freeze_max_age", colorMuted)
-	p.note("(autovacuum is forced at 100%); % WRAP is against the 2^31 limit, where the database stops accepting writes. Enter opens the table.", colorMuted)
+	p.note("DEAD % is dead / (live + dead) from statistics, not a bloat estimate. % FREEZE is XID age against autovacuum_freeze_max_age", render.ColorMuted)
+	p.note("(autovacuum is forced at 100%); % WRAP is against the 2^31 limit, where the database stops accepting writes. Enter opens the table.", render.ColorMuted)
 	p.end(row, key)
 }
 

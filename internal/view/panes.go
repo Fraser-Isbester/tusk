@@ -7,6 +7,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
 )
 
@@ -85,7 +86,7 @@ func (p *pane) reset(f *fetchStatus, title string, headers ...string) (row int, 
 func (p *pane) item(key string, color tcell.Color, cells ...string) {
 	row := len(p.keys)
 	for col, c := range cells {
-		cell := tview.NewTableCell(escapeTags(c)).SetTextColor(color)
+		cell := tview.NewTableCell(render.EscapeTags(c)).SetTextColor(color)
 		if col == 0 {
 			cell.SetExpansion(1)
 		}
@@ -97,7 +98,7 @@ func (p *pane) item(key string, color tcell.Color, cells ...string) {
 // message adds an unselectable row spanning the table, for a pane that has
 // no items to show.
 func (p *pane) message(text string, color tcell.Color) {
-	p.t.SetCell(len(p.keys), 0, tview.NewTableCell(escapeTags(text)).
+	p.t.SetCell(len(p.keys), 0, tview.NewTableCell(render.EscapeTags(text)).
 		SetTextColor(color).SetSelectable(false).SetExpansion(1))
 	p.keys = append(p.keys, "")
 }

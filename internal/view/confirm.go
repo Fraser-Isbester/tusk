@@ -7,6 +7,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
 )
 
@@ -123,7 +124,7 @@ func (c *Confirm) Text() string {
 	}
 	dur := "-"
 	if s.Duration > 0 {
-		dur = formatDuration(s.Duration)
+		dur = render.FormatDuration(s.Duration)
 	}
 	b.WriteString(row(label, dur))
 	q := oneLine(s.Query, confirmQueryWidth)

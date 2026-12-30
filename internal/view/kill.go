@@ -15,6 +15,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/client"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -175,7 +176,7 @@ func TerminateBlockerRequest(l client.Lock) (KillRequest, error) {
 	return KillRequest{Action: KillTerminate, Target: target, Subject: KillSubject{
 		PID: l.BlockingPID, User: l.BlockingUser, App: l.BlockingApp, BackendType: l.BlockingBackendType,
 		Query: l.BlockingQuery,
-		Note:  fmt.Sprintf("blocking PID %d (%s %s lock, waiting %s)", l.BlockedPID, l.LockType, l.Mode, formatDuration(l.WaitDuration)),
+		Note:  fmt.Sprintf("blocking PID %d (%s %s lock, waiting %s)", l.BlockedPID, l.LockType, l.Mode, render.FormatDuration(l.WaitDuration)),
 	}}, nil
 }
 
@@ -300,4 +301,4 @@ func sanitize(s string) string {
 }
 
 // oneLine is sanitize, cut to max runes.
-func oneLine(s string, max int) string { return truncate(sanitize(s), max) }
+func oneLine(s string, max int) string { return render.Truncate(sanitize(s), max) }

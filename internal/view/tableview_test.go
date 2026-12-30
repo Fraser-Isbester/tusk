@@ -11,10 +11,12 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/client"
+	"github.com/fraser-isbester/tusk/internal/model1"
+	"github.com/fraser-isbester/tusk/internal/render"
 )
 
 func TestParseFilter_Substring(t *testing.T) {
-	f := ParseFilter("select")
+	f := model1.ParseFilter("select")
 	if f.Empty() || f.IsRegex || f.Inverse || f.Invalid() {
 		t.Fatalf("unexpected filter flags: %+v", f)
 	}
@@ -28,18 +30,18 @@ func TestParseFilter_Substring(t *testing.T) {
 
 func TestParseFilter_Empty(t *testing.T) {
 	for _, raw := range []string{"", "   ", "!", "-f", "/", "!/"} {
-		f := ParseFilter(raw)
+		f := model1.ParseFilter(raw)
 		if !f.Empty() {
-			t.Errorf("ParseFilter(%q): expected Empty()=true, got %+v", raw, f)
+			t.Errorf("model1.ParseFilter(%q): expected Empty()=true, got %+v", raw, f)
 		}
 		if !f.Match("anything") {
-			t.Errorf("ParseFilter(%q): empty filter should match everything", raw)
+			t.Errorf("model1.ParseFilter(%q): empty filter should match everything", raw)
 		}
 	}
 }
 
 func TestParseFilter_Regex(t *testing.T) {
-	f := ParseFilter(`/^(alice|bob)$`)
+	f := model1.ParseFilter(`/^(alice|bob)$`)
 	if !f.IsRegex || f.Invalid() || f.Inverse {
 		t.Fatalf("unexpected filter flags: %+v", f)
 	}
@@ -51,7 +53,7 @@ func TestParseFilter_Regex(t *testing.T) {
 	}
 
 	// Explicit case-sensitive override inside regex.
-	cs := ParseFilter(`/(?-i)^Alice$`)
+	cs := model1.ParseFilter(`/(?-i)^Alice$`)
 	if cs.Invalid() {
 		t.Fatalf("unexpected regex error: %v", cs.Err)
 	}
@@ -61,7 +63,7 @@ func TestParseFilter_Regex(t *testing.T) {
 }
 
 func TestParseFilter_InvalidRegex(t *testing.T) {
-	f := ParseFilter(`/[unclosed`)
+	f := model1.ParseFilter(`/[unclosed`)
 	if !f.IsRegex {
 		t.Fatal("expected IsRegex=true")
 	}
@@ -93,12 +95,12 @@ func TestParseFilter_Inverse(t *testing.T) {
 		{"-f /^pg_", "pg_stat", false},
 	}
 	for _, tc := range cases {
-		f := ParseFilter(tc.raw)
+		f := model1.ParseFilter(tc.raw)
 		if !f.Inverse {
-			t.Errorf("ParseFilter(%q): expected Inverse=true", tc.raw)
+			t.Errorf("model1.ParseFilter(%q): expected Inverse=true", tc.raw)
 		}
 		if got := f.Match(tc.field); got != tc.want {
-			t.Errorf("ParseFilter(%q).Match(%q) = %v, want %v", tc.raw, tc.field, got, tc.want)
+			t.Errorf("model1.ParseFilter(%q).Match(%q) = %v, want %v", tc.raw, tc.field, got, tc.want)
 		}
 	}
 }
@@ -131,7 +133,7 @@ func newSampleTableView() *TableView[sampleRow] {
 				Align:   tview.AlignRight,
 				SortKey: 'D',
 				Compare: func(a, b sampleRow) int { return cmp.Compare(a.duration, b.duration) },
-				Text:    func(r sampleRow) string { return formatDuration(r.duration) },
+				Text:    func(r sampleRow) string { return render.FormatDuration(r.duration) },
 			},
 		},
 		Key: func(r sampleRow) string {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/health"
+	"github.com/fraser-isbester/tusk/internal/render"
 )
 
 // CopyPayload is what a view offers the clipboard.
@@ -77,7 +78,7 @@ func durText(d time.Duration) string {
 	if d <= 0 {
 		return ""
 	}
-	return formatDuration(d)
+	return render.FormatDuration(d)
 }
 
 // QueryFields is the record of an active query.
@@ -181,8 +182,8 @@ func SlowQueryPayload(s client.SlowQuery, record bool) (CopyPayload, error) {
 		}
 		fields = append(fields,
 			field{"Calls", fmt.Sprintf("%d", s.Calls)},
-			field{"Total time", formatMillis(s.TotalTime)},
-			field{"Mean time", formatMillis(s.MeanTime)},
+			field{"Total time", render.FormatMillis(s.TotalTime)},
+			field{"Mean time", render.FormatMillis(s.MeanTime)},
 			field{"Rows", fmt.Sprintf("%d", s.Rows)},
 		)
 		if s.Calls > 0 {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/client/clienttest"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
 	"github.com/fraser-isbester/tusk/internal/watch"
 	"github.com/fraser-isbester/tusk/internal/watch/watchtest"
@@ -318,7 +319,7 @@ var _ = Describe("databases, roles and slow queries", func() {
 			cycle()
 			Expect(body()).To(ContainSubstring("pg_read_all_stats"))
 			fg, _, _ := v.table.GetCell(1, 0).Style.Decompose()
-			Expect(fg).To(Equal(colorMuted))
+			Expect(fg).To(Equal(render.ColorMuted))
 			v.table.Select(1, 0)
 			q, ok := v.SelectedQuery()
 			Expect(ok).To(BeTrue())
@@ -348,9 +349,9 @@ var _ = Describe("databases, roles and slow queries", func() {
 		})
 
 		It("formats sub-millisecond and long times legibly", func() {
-			Expect(formatMillis(0.05)).To(Equal("0.05ms"))
-			Expect(formatMillis(42.4)).To(Equal("42ms"))
-			Expect(formatMillis(1500)).To(Equal("1.5s"))
+			Expect(render.FormatMillis(0.05)).To(Equal("0.05ms"))
+			Expect(render.FormatMillis(42.4)).To(Equal("42ms"))
+			Expect(render.FormatMillis(1500)).To(Equal("1.5s"))
 		})
 	})
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/health"
+	"github.com/fraser-isbester/tusk/internal/render"
 )
 
 // Explainer plans a statement. *client.DB implements it; specs substitute a fake.
@@ -242,7 +243,7 @@ func NewExplainView(target ExplainTarget, ex Explainer, app UI, confirmed bool) 
 // the original session may have used others.
 func explainContext(r *client.ExplainResult) string {
 	return fmt.Sprintf("[#FFD700]Planned as role %s, search_path %s, database %s on Postgres %s. The session that ran the statement may have used a different role or search_path.[-]",
-		escapeTags(r.Role), escapeTags(r.SearchPath), escapeTags(r.Database), client.VersionString(r.ServerVersion))
+		render.EscapeTags(r.Role), render.EscapeTags(r.SearchPath), render.EscapeTags(r.Database), client.VersionString(r.ServerVersion))
 }
 
 // explainErrorText words a refusal or a failure for the plan pane. A refusal
@@ -252,13 +253,13 @@ func explainContext(r *client.ExplainResult) string {
 func explainErrorText(err error) string {
 	var ref *client.ExplainRefusal
 	if errors.As(err, &ref) {
-		return "[#FFD700]Not explained[-]\n\n" + escapeTags(ref.Message)
+		return "[#FFD700]Not explained[-]\n\n" + render.EscapeTags(ref.Message)
 	}
 	p := health.ClassifyPlan(err)
-	text := "[#FF5F5F]" + escapeTags(p.Message) + "[-]"
+	text := "[#FF5F5F]" + render.EscapeTags(p.Message) + "[-]"
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code != "" {
-		text += "\n\n[#808080]SQLSTATE " + escapeTags(pgErr.Code) + "[-]"
+		text += "\n\n[#808080]SQLSTATE " + render.EscapeTags(pgErr.Code) + "[-]"
 	}
 	return text
 }
@@ -280,17 +281,17 @@ func highlightPlan(plan string) string {
 			b.WriteByte('\n')
 		}
 		if m := planLabelRe.FindStringSubmatch(line); m != nil && !strings.Contains(line, "(cost=") {
-			b.WriteString(m[1] + "[#D78700]" + escapeTags(m[2]) + ":[-]" + escapeTags(m[3]))
+			b.WriteString(m[1] + "[#D78700]" + render.EscapeTags(m[2]) + ":[-]" + render.EscapeTags(m[3]))
 			continue
 		}
 		m := planNodeRe.FindStringSubmatch(line)
 		if m == nil || m[2] == "" {
-			b.WriteString(escapeTags(line))
+			b.WriteString(render.EscapeTags(line))
 			continue
 		}
-		b.WriteString(m[1] + "[#00D7FF::b]" + escapeTags(m[2]) + "[-:-:-]")
+		b.WriteString(m[1] + "[#00D7FF::b]" + render.EscapeTags(m[2]) + "[-:-:-]")
 		if m[3] != "" {
-			b.WriteString("[#808080]" + escapeTags(m[3]) + "[-]")
+			b.WriteString("[#808080]" + render.EscapeTags(m[3]) + "[-]")
 		}
 	}
 	return b.String()

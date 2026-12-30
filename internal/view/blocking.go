@@ -10,7 +10,9 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/blocking"
 	"github.com/fraser-isbester/tusk/internal/client"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
+	"github.com/fraser-isbester/tusk/internal/ui"
 	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
@@ -272,7 +274,7 @@ func (v *Blocking) render() {
 		case n.Cycle:
 			color = theme.ColorRed
 		case n.Duplicate:
-			color = colorMuted
+			color = render.ColorMuted
 		case n.Link == nil && n.IdleInTransaction():
 			color, attr = theme.ColorRed, tcell.AttrBold
 		case n.Link == nil:
@@ -285,10 +287,10 @@ func (v *Blocking) render() {
 		}
 		var txnAge, wait string
 		if n.Link == nil && n.TxnAge > 0 {
-			txnAge = formatDuration(n.TxnAge)
+			txnAge = render.FormatDuration(n.TxnAge)
 		}
 		if n.Link != nil {
-			wait = formatDuration(n.Wait)
+			wait = render.FormatDuration(n.Wait)
 		}
 		state := n.State
 		if state == "" {
@@ -316,7 +318,7 @@ func (v *Blocking) render() {
 	for i, r := range rows {
 		keys[i] = r.node.Key()
 	}
-	reselect(v.table, prevRow, prevKey, keys)
+	ui.Reselect(v.table, prevRow, prevKey, keys)
 	if row, _ := v.table.GetSelection(); row >= v.table.GetRowCount() {
 		v.table.Select(v.table.GetRowCount()-1, 0)
 	}
@@ -335,7 +337,7 @@ func blockingDetail(n *blocking.Node) string {
 		parts = append(parts, "also blocked by another session, shown above")
 	}
 	if n.Link == nil {
-		parts = append(parts, fmt.Sprintf("blocks %d, longest wait %s", n.Blocked, formatDuration(n.LongestWait)))
+		parts = append(parts, fmt.Sprintf("blocks %d, longest wait %s", n.Blocked, render.FormatDuration(n.LongestWait)))
 		if n.Prepared {
 			parts = append(parts, "PREPARED TRANSACTION (see pg_prepared_xacts)")
 		} else if n.IdleInTransaction() {
@@ -354,8 +356,8 @@ func blockingDetail(n *blocking.Node) string {
 			parts = append(parts, fmt.Sprintf("blocks %d", n.Blocked))
 		}
 	}
-	if q := collapseSpace(n.Query); q != "" && !n.Duplicate {
-		parts = append(parts, truncate(q, 100))
+	if q := render.CollapseSpace(n.Query); q != "" && !n.Duplicate {
+		parts = append(parts, render.Truncate(q, 100))
 	}
 	return strings.Join(parts, " · ")
 }

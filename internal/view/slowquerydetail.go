@@ -9,6 +9,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/client"
+	"github.com/fraser-isbester/tusk/internal/render"
 )
 
 // NewSlowQueryDetailView creates a split-pane detail page for one
@@ -57,16 +58,16 @@ func slowQueryText(q client.SlowQuery) string {
 
 func renderSlowInfo(tv *tview.TextView, q client.SlowQuery, capturedAt time.Time) {
 	var b strings.Builder
-	b.WriteString(kvLine("Database", escapeTags(orDash(q.Database))))
-	b.WriteString(kvLine("User", escapeTags(orDash(q.User))))
+	b.WriteString(kvLine("Database", render.EscapeTags(render.OrDash(q.Database))))
+	b.WriteString(kvLine("User", render.EscapeTags(render.OrDash(q.User))))
 	if q.QueryID != 0 {
 		b.WriteString(kvLine("Query ID", fmt.Sprintf("%d", q.QueryID)))
 	} else {
 		b.WriteString(kvLine("Query ID", "-"))
 	}
 	b.WriteString(kvLine("Calls", fmt.Sprintf("%d", q.Calls)))
-	b.WriteString(kvLine("Total time", formatMillis(q.TotalTime)))
-	b.WriteString(kvLine("Mean time", formatMillis(q.MeanTime)))
+	b.WriteString(kvLine("Total time", render.FormatMillis(q.TotalTime)))
+	b.WriteString(kvLine("Mean time", render.FormatMillis(q.MeanTime)))
 	b.WriteString(kvLine("Rows", fmt.Sprintf("%d", q.Rows)))
 	if q.Calls > 0 {
 		b.WriteString(kvLine("Rows / call", fmt.Sprintf("%d", q.Rows/q.Calls)))
@@ -87,11 +88,4 @@ func renderSlowBlocks(tv *tview.TextView, q client.SlowQuery) {
 		b.WriteString(kvLine("Hit ratio", "-"))
 	}
 	tv.SetText(b.String())
-}
-
-func orDash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
 }

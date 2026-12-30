@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"github.com/fraser-isbester/tusk/internal/health"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
 	"github.com/fraser-isbester/tusk/internal/workspace"
 )
@@ -468,7 +469,7 @@ func compactLine2(p *headerPalette, s HeaderState, width int) []headerCand {
 	}
 	uptime := ""
 	if s.ServerUptime > 0 {
-		uptime = headerTagged(p.muted, "", "Uptime") + " " + headerTagged(p.fg, "", FormatDuration(s.ServerUptime))
+		uptime = headerTagged(p.muted, "", "Uptime") + " " + headerTagged(p.fg, "", render.FormatDuration(s.ServerUptime))
 	}
 	refresh := ""
 	if s.Refresh > 0 {
@@ -579,7 +580,7 @@ func renderExpandedHeader(s HeaderState, width int) []string {
 
 	uptimeStr := "--"
 	if s.ServerUptime > 0 {
-		uptimeStr = FormatDuration(s.ServerUptime)
+		uptimeStr = render.FormatDuration(s.ServerUptime)
 	}
 	cacheStr := "--"
 	if s.CacheHitRatio > 0 {

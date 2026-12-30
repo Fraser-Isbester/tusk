@@ -9,7 +9,9 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/client"
+	"github.com/fraser-isbester/tusk/internal/model1"
 	"github.com/fraser-isbester/tusk/internal/theme"
+	"github.com/fraser-isbester/tusk/internal/ui"
 )
 
 // TableColumn describes one column of a TableView.
@@ -45,7 +47,7 @@ type TableView[T any] struct {
 	mu      sync.Mutex
 	items   []T
 	visible []T
-	filter  Filter
+	filter  model1.Filter
 	sortCol string
 	sortAsc bool
 	marks   map[string]struct{}
@@ -89,13 +91,13 @@ func (v *TableView[T]) SetItems(items []T) {
 // SetFilter parses raw into a Filter and re-renders the table.
 func (v *TableView[T]) SetFilter(raw string) {
 	v.mu.Lock()
-	v.filter = ParseFilter(raw)
+	v.filter = model1.ParseFilter(raw)
 	v.mu.Unlock()
 	v.Render()
 }
 
 // Filter returns the currently active parsed Filter.
-func (v *TableView[T]) Filter() Filter {
+func (v *TableView[T]) Filter() model1.Filter {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.filter
@@ -362,7 +364,7 @@ func (v *TableView[T]) Render() {
 	}
 
 	// Restore selection by identity (or clamp to previous row).
-	targetRow := restoreRow(prevRow, hasPrevKey, prevKey, len(visible), func(i int) string {
+	targetRow := ui.RestoreRow(prevRow, hasPrevKey, prevKey, len(visible), func(i int) string {
 		if v.spec.Key == nil {
 			return ""
 		}

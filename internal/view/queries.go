@@ -10,8 +10,11 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/client"
+	"github.com/fraser-isbester/tusk/internal/model1"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/theme"
+	"github.com/fraser-isbester/tusk/internal/ui"
 	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
@@ -298,10 +301,10 @@ func (v *Queries) render() {
 		}
 		durStr := ""
 		if q.Duration > 0 && q.State == "active" {
-			durStr = formatDuration(q.Duration)
+			durStr = render.FormatDuration(q.Duration)
 		}
 
-		filter := ParseFilter(v.filterText)
+		filter := model1.ParseFilter(v.filterText)
 		if !filter.Match(pid, q.User, q.App, q.Database, q.State, wait, durStr) {
 			continue
 		}
@@ -327,7 +330,7 @@ func (v *Queries) render() {
 		v.table.SetCell(row, 5, tview.NewTableCell(wait).SetTextColor(color).SetExpansion(1))
 		v.table.SetCell(row, 6, tview.NewTableCell(durStr).SetTextColor(color))
 
-		stmtCount := countStatements(q.QueryText)
+		stmtCount := render.CountStatements(q.QueryText)
 		v.table.SetCell(row, 7, tview.NewTableCell(fmt.Sprintf("%d", stmtCount)).SetTextColor(color))
 
 		blockedStr := ""
@@ -338,14 +341,14 @@ func (v *Queries) render() {
 
 		ruleStr := ""
 		if viol, ok := violatedPIDs[q.PID]; ok {
-			ruleStr = viol.RuleName + " " + violationIcon(viol)
+			ruleStr = viol.RuleName + " " + render.ViolationIcon(viol)
 		}
-		v.table.SetCell(row, 9, tview.NewTableCell(ruleStr).SetTextColor(violationColor(violatedPIDs, q.PID)))
+		v.table.SetCell(row, 9, tview.NewTableCell(ruleStr).SetTextColor(render.ViolationColor(violatedPIDs, q.PID)))
 		row++
 	}
 
 	// Render completed queries in grey below active ones
-	completedFilter := ParseFilter(v.filterText)
+	completedFilter := model1.ParseFilter(v.filterText)
 	for _, q := range v.completed {
 		if v.userFilter != "" && q.User != v.userFilter {
 			continue
@@ -361,7 +364,7 @@ func (v *Queries) render() {
 
 		durStr := ""
 		if q.Duration > 0 {
-			durStr = formatDuration(q.Duration)
+			durStr = render.FormatDuration(q.Duration)
 		}
 
 		qhash := ""
@@ -379,14 +382,14 @@ func (v *Queries) render() {
 		v.table.SetCell(row, 4, tview.NewTableCell("completed").SetTextColor(grey))
 		v.table.SetCell(row, 5, tview.NewTableCell("").SetTextColor(grey).SetExpansion(1))
 		v.table.SetCell(row, 6, tview.NewTableCell(durStr).SetTextColor(grey))
-		stmtCount := countStatements(q.QueryText)
+		stmtCount := render.CountStatements(q.QueryText)
 		v.table.SetCell(row, 7, tview.NewTableCell(fmt.Sprintf("%d", stmtCount)).SetTextColor(grey))
 		v.table.SetCell(row, 8, tview.NewTableCell("").SetTextColor(grey))
 		v.table.SetCell(row, 9, tview.NewTableCell("").SetTextColor(grey))
 		row++
 	}
 
-	if r := restoreRow(selectedRow, haveWant, want, len(v.visibleData), func(i int) client.TargetKey { return queryKey(v.visibleData[i]) }); r > 0 {
+	if r := ui.RestoreRow(selectedRow, haveWant, want, len(v.visibleData), func(i int) client.TargetKey { return queryKey(v.visibleData[i]) }); r > 0 {
 		v.table.Select(r, 0)
 	}
 }

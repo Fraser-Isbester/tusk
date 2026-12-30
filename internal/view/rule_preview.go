@@ -11,6 +11,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/theme"
 )
@@ -184,15 +185,15 @@ func RenderPreview(s PreviewState) string {
 		first := r.Errors[0]
 		fmt.Fprintf(&b, "\n%s%d evaluation %s (counted as no match), e.g. pid %d: %s[-]",
 			red, r.ErrorCount, pluralWord(r.ErrorCount, "error", "errors"), first.PID,
-			tview.Escape(truncate(firstLineOf(first.Message), 40)))
+			tview.Escape(render.Truncate(firstLineOf(first.Message), 40)))
 	}
 	for i, m := range r.Matches {
 		if i == previewRows {
 			fmt.Fprintf(&b, "\n%s... and %d more[-]", dim, len(r.Matches)-previewRows)
 			break
 		}
-		fmt.Fprintf(&b, "\n%-7d %-10s %-12s %7s  %s", m.PID, truncate(dashIfEmpty(m.User), 10), truncate(dashIfEmpty(m.App), 12),
-			formatDuration(m.Duration), tview.Escape(truncate(m.Query, 24)))
+		fmt.Fprintf(&b, "\n%-7d %-10s %-12s %7s  %s", m.PID, render.Truncate(dashIfEmpty(m.User), 10), render.Truncate(dashIfEmpty(m.App), 12),
+			render.FormatDuration(m.Duration), tview.Escape(render.Truncate(m.Query, 24)))
 	}
 	return b.String()
 }

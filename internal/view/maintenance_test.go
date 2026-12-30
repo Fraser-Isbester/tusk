@@ -15,6 +15,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/client/clienttest"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
 	"github.com/fraser-isbester/tusk/internal/watch"
 	"github.com/fraser-isbester/tusk/internal/watch/watchtest"
@@ -280,7 +281,7 @@ var _ = Describe("maintenance view", func() {
 			})
 			cycle()
 			Expect(text()).To(And(ContainSubstring("vacuum | 7 | app | hidden | - | - | 1m0s"), ContainSubstring("pg_monitor")))
-			Expect(rowColor(v.jobs.t, rowWith(v.jobs.t, "vacuum"))).To(Equal(colorMuted))
+			Expect(rowColor(v.jobs.t, rowWith(v.jobs.t, "vacuum"))).To(Equal(render.ColorMuted))
 		})
 
 		It("warns that jobs and holders may be missing when the role cannot see other sessions", func() {
@@ -311,7 +312,7 @@ var _ = Describe("maintenance view", func() {
 				status.Tables = []client.TableMaintenance{{Schema: "[red]s", Name: "t", FreezeMaxAge: freezeMax}}
 			})
 			cycle()
-			Expect(v.tables.t.GetCell(1, 0).Text).To(Equal(escapeTags("[red]s.t")))
+			Expect(v.tables.t.GetCell(1, 0).Text).To(Equal(render.EscapeTags("[red]s.t")))
 		})
 	})
 

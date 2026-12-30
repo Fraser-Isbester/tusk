@@ -11,7 +11,10 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/health"
+	"github.com/fraser-isbester/tusk/internal/model1"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
+	"github.com/fraser-isbester/tusk/internal/ui"
 	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
@@ -182,17 +185,17 @@ func (v *Roles) render() {
 			connLimit = "unlimited"
 		}
 
-		superuser := boolIcon(r.IsSuperuser)
-		createrole := boolIcon(r.CanCreateRole)
-		createdb := boolIcon(r.CanCreateDB)
-		login := boolIcon(r.CanLogin)
+		superuser := render.BoolIcon(r.IsSuperuser)
+		createrole := render.BoolIcon(r.CanCreateRole)
+		createdb := render.BoolIcon(r.CanCreateDB)
+		login := render.BoolIcon(r.CanLogin)
 
-		filter := ParseFilter(v.filterText)
+		filter := model1.ParseFilter(v.filterText)
 		if !filter.Match(r.Name, superuser, createrole, createdb, login, connLimit) {
 			continue
 		}
 
-		v.table.SetCell(row, 0, tview.NewTableCell(escapeTags(r.Name)).SetTextColor(color).SetExpansion(1))
+		v.table.SetCell(row, 0, tview.NewTableCell(render.EscapeTags(r.Name)).SetTextColor(color).SetExpansion(1))
 		v.table.SetCell(row, 1, tview.NewTableCell(superuser).SetTextColor(color))
 		v.table.SetCell(row, 2, tview.NewTableCell(createrole).SetTextColor(color))
 		v.table.SetCell(row, 3, tview.NewTableCell(createdb).SetTextColor(color))
@@ -203,5 +206,5 @@ func (v *Roles) render() {
 		row++
 	}
 
-	reselect(v.table, selectedRow, prevKey, keys)
+	ui.Reselect(v.table, selectedRow, prevKey, keys)
 }

@@ -10,7 +10,10 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/health"
+	"github.com/fraser-isbester/tusk/internal/model1"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
+	"github.com/fraser-isbester/tusk/internal/ui"
 	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
@@ -176,22 +179,22 @@ func (v *Databases) render() {
 	for _, d := range v.databases {
 		sizeStr := "-" // the role may not measure a database it cannot connect to
 		if d.Size >= 0 {
-			sizeStr = formatSize(d.Size)
+			sizeStr = render.FormatSize(d.Size)
 		}
 
-		filter := ParseFilter(v.filterText)
+		filter := model1.ParseFilter(v.filterText)
 		if !filter.Match(d.Name, sizeStr, d.Owner) {
 			continue
 		}
 
 		color := theme.ColorFg
-		v.table.SetCell(row, 0, tview.NewTableCell(escapeTags(d.Name)).SetTextColor(color).SetExpansion(1))
+		v.table.SetCell(row, 0, tview.NewTableCell(render.EscapeTags(d.Name)).SetTextColor(color).SetExpansion(1))
 		v.table.SetCell(row, 1, tview.NewTableCell(sizeStr).SetTextColor(color))
-		v.table.SetCell(row, 2, tview.NewTableCell(escapeTags(d.Owner)).SetTextColor(color))
+		v.table.SetCell(row, 2, tview.NewTableCell(render.EscapeTags(d.Owner)).SetTextColor(color))
 		v.shown = append(v.shown, d)
 		keys = append(keys, d.Name)
 		row++
 	}
 
-	reselect(v.table, selectedRow, prevKey, keys)
+	ui.Reselect(v.table, selectedRow, prevKey, keys)
 }

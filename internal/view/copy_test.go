@@ -12,6 +12,7 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/client/clienttest"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
@@ -256,7 +257,7 @@ var _ = Describe("copy payloads", func() {
 		It("reads cells as plain text: color tags dropped, escapes undone, brackets kept", func() {
 			t := newTable()
 			t.SetCell(1, 0, tview.NewTableCell("[red]hot[-]"))
-			t.SetCell(1, 1, tview.NewTableCell(escapeTags("[[1]] a[0]")))
+			t.SetCell(1, 1, tview.NewTableCell(render.EscapeTags("[[1]] a[0]")))
 			t.SetCell(1, 2, tview.NewTableCell("[#ff0000:-:b]x[-:-:-]"))
 			t.Select(1, 0)
 			p, _ := TableRow(t)

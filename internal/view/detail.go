@@ -14,6 +14,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"github.com/fraser-isbester/tusk/internal/client"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/theme"
 	"github.com/fraser-isbester/tusk/internal/watch"
@@ -117,40 +118,13 @@ func highlightSQL(sql string) string {
 	var b strings.Builder
 	pos := 0
 	for _, r := range repls {
-		b.WriteString(escapeTags(sql[pos:r.start]))
+		b.WriteString(render.EscapeTags(sql[pos:r.start]))
 		b.WriteString(r.tag)
-		b.WriteString(escapeTags(sql[r.start:r.end]))
+		b.WriteString(render.EscapeTags(sql[r.start:r.end]))
 		b.WriteString("[-]")
 		pos = r.end
 	}
-	b.WriteString(escapeTags(sql[pos:]))
-	return b.String()
-}
-
-// escapeTags makes s render verbatim wherever tview parses tags (dynamic-color
-// text views and table cells). Each grapheme that starts with '[' is followed
-// by "[:]", a tag that sets nothing: the '[' can't open a tag because the next
-// byte is '[', and "[:]" itself is consumed as a no-op. Stepping by grapheme,
-// as tview does, keeps a combining mark after '[' attached to it. tview.Escape
-// is not enough here: it only covers style-tag characters, so URL tags like
-// '[:::https://x]', and text that already looks like an escaped tag, still
-// lose characters.
-func escapeTags(s string) string {
-	if !strings.Contains(s, "[") {
-		return s
-	}
-	var (
-		b     strings.Builder
-		c     string
-		state = -1
-	)
-	for s != "" {
-		c, s, _, state = uniseg.StepString(s, state)
-		b.WriteString(c)
-		if c[0] == '[' { // tview only reads a tag from a grapheme starting with '['.
-			b.WriteString("[:]")
-		}
-	}
+	b.WriteString(render.EscapeTags(sql[pos:]))
 	return b.String()
 }
 
@@ -474,8 +448,8 @@ func renderQueryInfo(tv *tview.TextView, q client.Query, statusMsg string) {
 		}
 		left = append(left, kv{"Wait Event", w})
 	}
-	left = append(left, kv{"Duration", fmt.Sprintf("[%s]%s[-]", durationColor(q.Duration), formatDuration(q.Duration))})
-	left = append(left, kv{"Statements", fmt.Sprintf("%d", countStatements(q.QueryText))})
+	left = append(left, kv{"Duration", fmt.Sprintf("[%s]%s[-]", durationColor(q.Duration), render.FormatDuration(q.Duration))})
+	left = append(left, kv{"Statements", fmt.Sprintf("%d", render.CountStatements(q.QueryText))})
 	if q.QueryID != 0 {
 		qhash := fmt.Sprintf("%x", uint64(q.QueryID)) //nolint:gosec // display-only hex truncation
 		if len(qhash) > 8 {
@@ -672,8 +646,8 @@ func renderTxnInfo(tv *tview.TextView, t client.Transaction, statusMsg string) {
 		left = append(left, kv{"Database", t.Database})
 	}
 	left = append(left, kv{"State", t.State})
-	left = append(left, kv{"Txn Age", fmt.Sprintf("[%s]%s[-]", durationColor(t.XactDuration), formatDuration(t.XactDuration))})
-	left = append(left, kv{"Last Query Age", fmt.Sprintf("[%s]%s[-]", durationColor(t.QueryDuration), formatDuration(t.QueryDuration))})
+	left = append(left, kv{"Txn Age", fmt.Sprintf("[%s]%s[-]", durationColor(t.XactDuration), render.FormatDuration(t.XactDuration))})
+	left = append(left, kv{"Last Query Age", fmt.Sprintf("[%s]%s[-]", durationColor(t.QueryDuration), render.FormatDuration(t.QueryDuration))})
 	left = append(left, kv{"Lock Count", fmt.Sprintf("%d", t.LockCount)})
 	renderTwoColumns(&b, left, nil)
 	tv.SetText(b.String())
@@ -700,7 +674,7 @@ func renderTxnQueriesTable(table *tview.Table, t client.Transaction, history *cl
 	if history == nil {
 		table.SetTitle(" Current Query ")
 		table.SetCell(1, 0, tview.NewTableCell("").SetTextColor(theme.ColorDim))
-		table.SetCell(1, 1, tview.NewTableCell(escapeTags(truncate(t.QueryText, 120))).SetTextColor(theme.ColorFg).SetExpansion(1))
+		table.SetCell(1, 1, tview.NewTableCell(render.EscapeTags(render.Truncate(t.QueryText, 120))).SetTextColor(theme.ColorFg).SetExpansion(1))
 		return nil
 	}
 
@@ -708,7 +682,7 @@ func renderTxnQueriesTable(table *tview.Table, t client.Transaction, history *cl
 	if len(entries) == 0 {
 		table.SetTitle(" Current Query ")
 		table.SetCell(1, 0, tview.NewTableCell("").SetTextColor(theme.ColorDim))
-		table.SetCell(1, 1, tview.NewTableCell(escapeTags(truncate(t.QueryText, 120))).SetTextColor(theme.ColorFg).SetExpansion(1))
+		table.SetCell(1, 1, tview.NewTableCell(render.EscapeTags(render.Truncate(t.QueryText, 120))).SetTextColor(theme.ColorFg).SetExpansion(1))
 		return nil
 	}
 
@@ -722,7 +696,7 @@ func renderTxnQueriesTable(table *tview.Table, t client.Transaction, history *cl
 			color = theme.ColorLogo
 		}
 		table.SetCell(row, 0, tview.NewTableCell(ts).SetTextColor(theme.ColorDim))
-		table.SetCell(row, 1, tview.NewTableCell(escapeTags(truncate(e.Query, 120))).SetTextColor(color).SetExpansion(1))
+		table.SetCell(row, 1, tview.NewTableCell(render.EscapeTags(render.Truncate(e.Query, 120))).SetTextColor(color).SetExpansion(1))
 	}
 
 	if sel > 0 && sel < table.GetRowCount() {
@@ -941,7 +915,7 @@ func NewLockDetailView(l client.Lock, k *Killer) *DetailView {
 	var mb strings.Builder
 	mb.WriteString(kvLine("Lock Type", l.LockType))
 	mb.WriteString(kvLine("Mode", l.Mode))
-	mb.WriteString(kvLineColored("Wait Time", formatDuration(l.WaitDuration), durationColor(l.WaitDuration)))
+	mb.WriteString(kvLineColored("Wait Time", render.FormatDuration(l.WaitDuration), durationColor(l.WaitDuration)))
 	mb.WriteString(kvLine("Blocked PID", fmt.Sprintf("%d", l.BlockedPID)))
 	mb.WriteString(kvLine("Blocker PID", fmt.Sprintf("%d", l.BlockingPID)))
 	metaText := mb.String()
@@ -1028,7 +1002,7 @@ func NewTableDetailView(schema, name string, dbConn client.Source, app UI) *tvie
 func renderTableMeta(tv *tview.TextView, d *client.TableDetail) {
 	var b strings.Builder
 	b.WriteString(kvLine("Table", fmt.Sprintf("%s.%s", d.Schema, d.Name)))
-	b.WriteString(kvLine("Size", formatSize(d.TotalSize)))
+	b.WriteString(kvLine("Size", render.FormatSize(d.TotalSize)))
 	b.WriteString(kvLine("Rows", fmt.Sprintf("%d", d.LiveTuples)))
 	var deadPct float64
 	total := d.LiveTuples + d.DeadTuples
@@ -1038,9 +1012,9 @@ func renderTableMeta(tv *tview.TextView, d *client.TableDetail) {
 	b.WriteString(kvLine("Dead Tuples", fmt.Sprintf("%d (%.1f%%)", d.DeadTuples, deadPct)))
 	b.WriteString(kvLine("Seq Scans", fmt.Sprintf("%d", d.SeqScan)))
 	b.WriteString(kvLine("Idx Scans", fmt.Sprintf("%d", d.IdxScan)))
-	b.WriteString(kvLine("Last Vacuum", timeAgo(d.LastVacuum)))
-	b.WriteString(kvLine("Last AutoVac", timeAgo(d.LastAutoVacuum)))
-	b.WriteString(kvLine("Last Analyze", timeAgo(d.LastAnalyze)))
+	b.WriteString(kvLine("Last Vacuum", render.TimeAgo(d.LastVacuum)))
+	b.WriteString(kvLine("Last AutoVac", render.TimeAgo(d.LastAutoVacuum)))
+	b.WriteString(kvLine("Last Analyze", render.TimeAgo(d.LastAnalyze)))
 	tv.SetText(b.String())
 }
 
@@ -1073,7 +1047,7 @@ func renderTableIndexes(tv *tview.TextView, d *client.TableDetail) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[#D78700]%-30s %10s %10s[-]\n", "NAME", "SCANS", "SIZE")
 	for _, idx := range d.Indexes {
-		fmt.Fprintf(&b, "[white]%-30s %10d %10s[-]\n", idx.IndexName, idx.Scans, formatSize(idx.Size))
+		fmt.Fprintf(&b, "[white]%-30s %10d %10s[-]\n", idx.IndexName, idx.Scans, render.FormatSize(idx.Size))
 	}
 	tv.SetText(b.String())
 }

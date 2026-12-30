@@ -11,6 +11,8 @@ import (
 
 	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/health"
+	"github.com/fraser-isbester/tusk/internal/model1"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
 	"github.com/fraser-isbester/tusk/internal/watch"
 )
@@ -162,15 +164,15 @@ func (v *Tables) render() {
 		}
 
 		// Last vacuum
-		lastVac := timeAgo(t.LastVacuum)
+		lastVac := render.TimeAgo(t.LastVacuum)
 		if t.LastAutoVacuum != nil && (t.LastVacuum == nil || t.LastAutoVacuum.After(*t.LastVacuum)) {
-			lastVac = timeAgo(t.LastAutoVacuum)
+			lastVac = render.TimeAgo(t.LastAutoVacuum)
 		}
 
-		sizeStr := formatSize(t.TotalSize)
+		sizeStr := render.FormatSize(t.TotalSize)
 		rows := fmt.Sprintf("%d", t.LiveTuples)
 
-		filter := ParseFilter(v.filterText)
+		filter := model1.ParseFilter(v.filterText)
 		if !filter.Match(t.Schema, t.Name, sizeStr, rows, deadStr, seqIdx, lastVac) {
 			continue
 		}
