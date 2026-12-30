@@ -3,7 +3,6 @@ package view
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/fraser-isbester/tusk/internal/client"
+	"github.com/fraser-isbester/tusk/internal/dao"
 	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/theme"
@@ -21,12 +21,16 @@ import (
 // Replication is the replication view: on a primary its connected standbys
 // and replication slots, on a standby the WAL receiver and replay position.
 // Each kind of row has a pane of its own; Tab moves between them.
+//
+// It is not a Browser, because it lays one status object out over several
+// tables, but it has the same seams: dao.Replication reads the status,
+// package render says what each row shows and how severe it is, and the view
+// decides which panes there are and paints them.
 type Replication struct {
 	stack      *paneStack
 	standby    *pane
 	replicas   *pane
 	slots      *pane
-	db         client.Source
 	fetch      func(context.Context) (*client.ReplicationStatus, error)
 	status     fetchStatus
 	data       *client.ReplicationStatus
@@ -44,9 +48,8 @@ func NewReplicationView(database client.Source, clock watch.Clock) *Replication 
 		standby:  newPane(),
 		replicas: newPane(),
 		slots:    newPane(),
-		db:       database,
 		clock:    clock,
-		fetch:    database.GetReplication,
+		fetch:    dao.NewReplication(database).Get,
 		health:   health.Discard,
 	}
 	v.stack = newPaneStack(v.replicas, v.standby, v.slots)
@@ -162,220 +165,12 @@ func (v *Replication) selectedKey() string {
 }
 
 // ---------------------------------------------------------------------------
-// Severity and formatting: pure, so they can be specified without a table.
-// ---------------------------------------------------------------------------
-
-type level int
-
-const (
-	levelOK level = iota
-	levelWarn
-	levelCrit
-)
-
-func (l level) color() tcell.Color {
-	switch l {
-	case levelCrit:
-		return theme.ColorRed
-	case levelWarn:
-		return theme.ColorYellow
-	}
-	return theme.ColorFg
-}
-
-const (
-	mib = int64(1) << 20
-	gib = int64(1) << 30
-
-	// A standby or replica this far behind is worth noticing, and this far
-	// behind is in trouble.
-	replicaLagWarnBytes = 64 * mib
-	replicaLagCritBytes = 1 * gib
-	replicaLagWarnTime  = 30 * time.Second
-	replicaLagCritTime  = 5 * time.Minute
-
-	// An inactive slot keeps its WAL until someone consumes it, so any amount
-	// is flagged and a gigabyte is urgent. An active slot is expected to
-	// retain a little; it is flagged only once its consumer falls far behind.
-	slotInactiveCritBytes = 1 * gib
-	slotActiveWarnBytes   = 1 * gib
-	slotActiveCritBytes   = 10 * gib
-)
-
-func maxBytes(ns ...*int64) int64 {
-	var m int64
-	for _, n := range ns {
-		if n != nil && *n > m {
-			m = *n
-		}
-	}
-	return m
-}
-
-func maxDur(ds ...*time.Duration) time.Duration {
-	var m time.Duration
-	for _, d := range ds {
-		if d != nil && *d > m {
-			m = *d
-		}
-	}
-	return m
-}
-
-// replicaLevel rates a walsender by its state and how far it is behind.
-func replicaLevel(r client.ReplicaInfo) level {
-	if r.Hidden {
-		return levelOK
-	}
-	lvl := levelOK
-	if r.State != "" && r.State != "streaming" {
-		lvl = levelWarn // catching up, starting or taking a base backup
-	}
-	bytes := maxBytes(r.SentLagBytes, r.WriteLagBytes, r.FlushLagBytes, r.ReplayLagBytes)
-	delay := maxDur(r.WriteLag, r.FlushLag, r.ReplayLag)
-	switch {
-	case bytes >= replicaLagCritBytes || delay >= replicaLagCritTime:
-		return levelCrit
-	case bytes >= replicaLagWarnBytes || delay >= replicaLagWarnTime:
-		return max(lvl, levelWarn)
-	}
-	return lvl
-}
-
-// slotLevel rates a slot by whether it is about to lose WAL its consumer
-// needs, or is holding on to WAL nobody is consuming.
-func slotLevel(s client.ReplicationSlot) level {
-	if s.InvalidationReason != "" || s.WALStatus == "lost" || s.WALStatus == "unreserved" {
-		return levelCrit
-	}
-	var retained int64
-	if s.RetainedBytes != nil {
-		retained = *s.RetainedBytes
-	}
-	if !s.Active {
-		switch {
-		case retained >= slotInactiveCritBytes:
-			return levelCrit
-		case retained > 0:
-			return levelWarn
-		}
-		return levelOK
-	}
-	switch {
-	case retained >= slotActiveCritBytes:
-		return levelCrit
-	case retained >= slotActiveWarnBytes:
-		return levelWarn
-	}
-	return levelOK
-}
-
-// standbyLevel rates a standby: a paused or receiverless standby is not
-// applying what the primary sends.
-func standbyLevel(sb client.StandbyStatus) level {
-	switch {
-	case sb.Pause == client.ReplayPaused:
-		return levelCrit
-	case sb.Pause == client.ReplayPauseRequested, !sb.HasReceiver:
-		return levelWarn
-	}
-	if sb.GapBytes != nil {
-		switch {
-		case *sb.GapBytes >= replicaLagCritBytes:
-			return levelCrit
-		case *sb.GapBytes >= replicaLagWarnBytes:
-			return levelWarn
-		}
-	}
-	return levelOK
-}
-
-// sortSlots orders slots the way an operator hunts for the disk-filler: the
-// slot retaining the most WAL first, slots that retain nothing last, ties by
-// name.
-func sortSlots(slots []client.ReplicationSlot) []client.ReplicationSlot {
-	out := append([]client.ReplicationSlot(nil), slots...)
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i].RetainedBytes, out[j].RetainedBytes
-		switch {
-		case a != nil && b != nil && *a != *b:
-			return *a > *b
-		case (a == nil) != (b == nil):
-			return a != nil
-		}
-		return out[i].Name < out[j].Name
-	})
-	return out
-}
-
-// lagBytes formats a WAL byte count; nil (the server reported NULL) is "-",
-// never "0 B".
-func lagBytes(n *int64) string {
-	if n == nil {
-		return "-"
-	}
-	return render.FormatSize(*n)
-}
-
-// lagTime formats a lag interval; nil is "-".
-func lagTime(d *time.Duration) string {
-	if d == nil {
-		return "-"
-	}
-	return render.FormatDuration(*d)
-}
-
-// replayDelayText words a standby's replay delay. The delay is the age of the
-// last replayed commit, so it grows without bound while the primary is idle;
-// when nothing received is waiting to be applied it is flagged as probably
-// that, not as lag.
-func replayDelayText(sb client.StandbyStatus) string {
-	if sb.ReplayDelay == nil {
-		return "-"
-	}
-	text := render.FormatDuration(*sb.ReplayDelay)
-	if sb.GapBytes != nil && *sb.GapBytes == 0 && *sb.ReplayDelay >= idleDelay {
-		text += " (idle?)"
-	}
-	return text
-}
-
-// idleDelay is how old the last replayed commit must be before a standby that
-// has applied everything it received is assumed to be waiting on an idle primary.
-const idleDelay = 10 * time.Second
-
-func replayStateText(p client.ReplayPause) string {
-	switch p {
-	case client.ReplayPaused:
-		return "PAUSED"
-	case client.ReplayPauseRequested:
-		return "pause requested"
-	case client.ReplayRunning:
-		return "running"
-	}
-	return "-"
-}
-
-// replicaName is what identifies a walsender to a person: its application
-// name, which a standby sets to its cluster name, else its pid.
-func replicaName(r client.ReplicaInfo) string {
-	if r.App != "" {
-		return r.App
-	}
-	return "pid " + strconv.Itoa(r.PID)
-}
-
-func replicaKey(r client.ReplicaInfo) string  { return "replica/" + strconv.Itoa(r.PID) }
-func slotKey(s client.ReplicationSlot) string { return "slot/" + s.Name }
-
-const (
-	privilegeHint = "grant pg_monitor or pg_read_all_stats to this role"
-	standbyKey    = "standby"
-)
-
-// ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
+
+// privilegeHint ends a note about rows the server withheld from this role,
+// here and in the maintenance view: what would make them visible.
+const privilegeHint = "grant pg_monitor or pg_read_all_stats to this role"
 
 func (v *Replication) render() {
 	v.mu.Lock()
@@ -427,7 +222,7 @@ func (v *Replication) renderStatus(st *client.ReplicationStatus) {
 
 	replicas := make([]client.ReplicaInfo, 0, len(st.Replicas))
 	for _, r := range st.Replicas {
-		if rowMatches(f, replicaCells(r)...) {
+		if rowMatches(f, render.ReplicaCells(r)...) {
 			replicas = append(replicas, r)
 		}
 	}
@@ -439,8 +234,8 @@ func (v *Replication) renderStatus(st *client.ReplicationStatus) {
 	}
 
 	slots := make([]client.ReplicationSlot, 0, len(st.Slots))
-	for _, sl := range sortSlots(st.Slots) {
-		if rowMatches(f, slotCells(sl)...) {
+	for _, sl := range render.SortSlots(st.Slots) {
+		if rowMatches(f, render.SlotCells(sl)...) {
 			slots = append(slots, sl)
 		}
 	}
@@ -473,10 +268,10 @@ func (v *Replication) renderReplicas(replicas []client.ReplicaInfo, cascaded boo
 	for _, r := range replicas {
 		if r.Hidden {
 			hidden++
-			p.item(replicaKey(r), render.ColorMuted, replicaName(r), strconv.Itoa(r.PID), "hidden", "hidden", "-", "-", "-", "-", "-", "-", "-", "-")
+			p.item(render.ReplicaKey(r), render.ColorMuted, render.ReplicaName(r), strconv.Itoa(r.PID), "hidden", "hidden", "-", "-", "-", "-", "-", "-", "-", "-")
 			continue
 		}
-		p.item(replicaKey(r), replicaLevel(r).color(), replicaCells(r)...)
+		p.item(render.ReplicaKey(r), render.ReplicaLevel(r).Color(), render.ReplicaCells(r)...)
 	}
 	if hidden > 0 {
 		p.note(fmt.Sprintf("%d walsender(s) hidden: this role cannot see their details. To see them, %s.", hidden, privilegeHint), render.ColorMuted)
@@ -490,61 +285,27 @@ func (v *Replication) renderSlots(slots []client.ReplicationSlot) {
 	row, key := p.reset(&v.status, fmt.Sprintf("REPLICATION SLOTS (%d)", len(slots)),
 		"SLOT", "TYPE", "DB", "ACTIVE", "RETAINED WAL", "WAL STATUS", "SAFE WAL", "INACTIVE SINCE")
 	for _, sl := range slots {
-		p.item(slotKey(sl), slotLevel(sl).color(), slotCells(sl)...)
+		p.item(render.SlotKey(sl), render.SlotLevel(sl).Color(), render.SlotCells(sl)...)
 	}
 	p.note("Sorted by retained WAL. An inactive slot keeps its WAL on disk until a consumer reads it.", render.ColorMuted)
 	p.end(row, key)
 }
 
-func replicaCells(r client.ReplicaInfo) []string {
-	if r.Hidden {
-		return []string{replicaName(r), strconv.Itoa(r.PID), "hidden", "hidden"}
-	}
-	return []string{
-		replicaName(r), strconv.Itoa(r.PID), render.OrDash(r.ClientAddr), render.OrDash(r.State), render.OrDash(r.SyncState),
-		lagBytes(r.SentLagBytes), lagBytes(r.WriteLagBytes), lagBytes(r.FlushLagBytes), lagBytes(r.ReplayLagBytes),
-		lagTime(r.WriteLag), lagTime(r.FlushLag), lagTime(r.ReplayLag),
-	}
-}
-
-func slotCells(s client.ReplicationSlot) []string {
-	typ := s.Type
-	if s.Temporary {
-		typ += " (temp)"
-	}
-	active := "no"
-	if s.Active {
-		active = "yes"
-		if s.ActivePID > 0 {
-			active += " (pid " + strconv.Itoa(s.ActivePID) + ")"
-		}
-	}
-	status := render.OrDash(s.WALStatus)
-	if s.InvalidationReason != "" {
-		status = "invalidated: " + s.InvalidationReason
-	}
-	since := "-"
-	if s.InactiveSince != nil {
-		since = render.TimeAgo(s.InactiveSince)
-	}
-	return []string{s.Name, typ, render.OrDash(s.Database), active, lagBytes(s.RetainedBytes), status, lagBytes(s.SafeWALSize), since}
-}
-
 // renderStandby fills the standby pane and reports whether it is shown (a
 // filter can hide it).
 func (v *Replication) renderStandby(sb client.StandbyStatus, filter string) bool {
-	cells := standbyCells(sb)
+	cells := render.StandbyCells(sb)
 	if !rowMatches(filter, cells...) {
 		return false
 	}
 	p := v.standby
 	row, key := p.reset(&v.status, "STANDBY (this server is in recovery)",
 		"WAL RECEIVER", "STATUS", "PRIMARY", "SLOT", "RECEIVED", "REPLAYED", "GAP", "REPLAY DELAY", "REPLAY", "LAST MSG")
-	color := standbyLevel(sb).color()
+	color := render.StandbyLevel(sb).Color()
 	if sb.ReceiverHidden {
 		color = render.ColorMuted
 	}
-	p.item(standbyKey, color, cells...)
+	p.item(render.StandbyKey, color, cells...)
 	switch {
 	case !sb.HasReceiver:
 		p.note("No WAL receiver is running: this standby replays from an archive, or cannot reach its primary.", theme.ColorYellow)
@@ -555,28 +316,4 @@ func (v *Replication) renderStandby(sb client.StandbyStatus, filter string) bool
 	p.note("while the primary is idle, so read it with GAP. Positions are this standby's own, never the primary's.", render.ColorMuted)
 	p.end(row, key)
 	return true
-}
-
-func standbyCells(sb client.StandbyStatus) []string {
-	name, status, primary, slot, last := "no WAL receiver", "not running", "-", "-", "-"
-	switch {
-	case sb.ReceiverHidden:
-		name, status = "WAL receiver (pid "+strconv.Itoa(sb.ReceiverPID)+")", "hidden"
-	case sb.HasReceiver:
-		name, status = "WAL receiver (pid "+strconv.Itoa(sb.ReceiverPID)+")", render.OrDash(sb.Status)
-		if sb.SenderHost != "" {
-			primary = sb.SenderHost
-			if sb.SenderPort > 0 {
-				primary += ":" + strconv.Itoa(sb.SenderPort)
-			}
-		}
-		slot = render.OrDash(sb.SlotName)
-		if sb.LastMsgReceipt != nil {
-			last = render.TimeAgo(sb.LastMsgReceipt)
-		}
-	}
-	return []string{
-		name, status, primary, slot, render.OrDash(sb.ReceiveLSN), render.OrDash(sb.ReplayLSN),
-		lagBytes(sb.GapBytes), replayDelayText(sb), replayStateText(sb.Pause), last,
-	}
 }

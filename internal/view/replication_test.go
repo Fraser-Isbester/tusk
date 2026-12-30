@@ -74,63 +74,63 @@ func slot(name string, active bool, retained int64) client.ReplicationSlot {
 var _ = Describe("replication presentation logic", func() {
 	DescribeTable("lagBytes and lagTime keep NULL apart from zero",
 		func(got, want string) { Expect(got).To(Equal(want)) },
-		Entry("unknown bytes", lagBytes(nil), "-"),
-		Entry("zero bytes", lagBytes(i64(0)), "0 B"),
-		Entry("some bytes", lagBytes(i64(3*mib)), "3.0 MB"),
-		Entry("unknown time", lagTime(nil), "-"),
-		Entry("zero time", lagTime(dur(0)), "0ms"),
-		Entry("some time", lagTime(dur(90*time.Second)), "1m30s"),
+		Entry("unknown bytes", render.LagBytes(nil), "-"),
+		Entry("zero bytes", render.LagBytes(i64(0)), "0 B"),
+		Entry("some bytes", render.LagBytes(i64(3*render.MiB)), "3.0 MB"),
+		Entry("unknown time", render.LagTime(nil), "-"),
+		Entry("zero time", render.LagTime(dur(0)), "0ms"),
+		Entry("some time", render.LagTime(dur(90*time.Second)), "1m30s"),
 	)
 
 	DescribeTable("slotLevel highlights inactive slots that retain WAL",
-		func(s client.ReplicationSlot, want level) { Expect(slotLevel(s)).To(Equal(want)) },
-		Entry("active and current", slot("a", true, 1*mib), levelOK),
-		Entry("active, far behind", slot("a", true, 2*gib), levelWarn),
-		Entry("active, very far behind", slot("a", true, 11*gib), levelCrit),
-		Entry("inactive, retaining nothing", slot("a", false, 0), levelOK),
-		Entry("inactive, retaining some", slot("a", false, 1*mib), levelWarn),
-		Entry("inactive, retaining a gigabyte", slot("a", false, 1*gib), levelCrit),
-		Entry("inactive with no restart_lsn", client.ReplicationSlot{Name: "a"}, levelOK),
-		Entry("unreserved is about to lose WAL", client.ReplicationSlot{Name: "a", Active: true, WALStatus: "unreserved", RetainedBytes: i64(1)}, levelCrit),
-		Entry("lost", client.ReplicationSlot{Name: "a", WALStatus: "lost"}, levelCrit),
-		Entry("invalidated", client.ReplicationSlot{Name: "a", InvalidationReason: "wal_removed"}, levelCrit),
+		func(s client.ReplicationSlot, want render.Level) { Expect(render.SlotLevel(s)).To(Equal(want)) },
+		Entry("active and current", slot("a", true, 1*render.MiB), render.LevelOK),
+		Entry("active, far behind", slot("a", true, 2*render.GiB), render.LevelWarn),
+		Entry("active, very far behind", slot("a", true, 11*render.GiB), render.LevelCrit),
+		Entry("inactive, retaining nothing", slot("a", false, 0), render.LevelOK),
+		Entry("inactive, retaining some", slot("a", false, 1*render.MiB), render.LevelWarn),
+		Entry("inactive, retaining a gigabyte", slot("a", false, 1*render.GiB), render.LevelCrit),
+		Entry("inactive with no restart_lsn", client.ReplicationSlot{Name: "a"}, render.LevelOK),
+		Entry("unreserved is about to lose WAL", client.ReplicationSlot{Name: "a", Active: true, WALStatus: "unreserved", RetainedBytes: i64(1)}, render.LevelCrit),
+		Entry("lost", client.ReplicationSlot{Name: "a", WALStatus: "lost"}, render.LevelCrit),
+		Entry("invalidated", client.ReplicationSlot{Name: "a", InvalidationReason: "wal_removed"}, render.LevelCrit),
 	)
 
 	DescribeTable("replicaLevel rates state and lag",
-		func(mod func(*client.ReplicaInfo), want level) {
+		func(mod func(*client.ReplicaInfo), want render.Level) {
 			r := replica("r", 1)
 			mod(&r)
-			Expect(replicaLevel(r)).To(Equal(want))
+			Expect(render.ReplicaLevel(r)).To(Equal(want))
 		},
-		Entry("streaming and caught up", func(*client.ReplicaInfo) {}, levelOK),
-		Entry("catching up", func(r *client.ReplicaInfo) { r.State = "catchup" }, levelWarn),
-		Entry("behind by bytes", func(r *client.ReplicaInfo) { r.ReplayLagBytes = i64(100 * mib) }, levelWarn),
-		Entry("far behind by bytes", func(r *client.ReplicaInfo) { r.SentLagBytes = i64(2 * gib) }, levelCrit),
-		Entry("slow by time", func(r *client.ReplicaInfo) { r.ReplayLag = dur(time.Minute) }, levelWarn),
-		Entry("very slow by time", func(r *client.ReplicaInfo) { r.FlushLag = dur(10 * time.Minute) }, levelCrit),
-		Entry("hidden is not rated", func(r *client.ReplicaInfo) { *r = client.ReplicaInfo{PID: 1, Hidden: true} }, levelOK),
+		Entry("streaming and caught up", func(*client.ReplicaInfo) {}, render.LevelOK),
+		Entry("catching up", func(r *client.ReplicaInfo) { r.State = "catchup" }, render.LevelWarn),
+		Entry("behind by bytes", func(r *client.ReplicaInfo) { r.ReplayLagBytes = i64(100 * render.MiB) }, render.LevelWarn),
+		Entry("far behind by bytes", func(r *client.ReplicaInfo) { r.SentLagBytes = i64(2 * render.GiB) }, render.LevelCrit),
+		Entry("slow by time", func(r *client.ReplicaInfo) { r.ReplayLag = dur(time.Minute) }, render.LevelWarn),
+		Entry("very slow by time", func(r *client.ReplicaInfo) { r.FlushLag = dur(10 * time.Minute) }, render.LevelCrit),
+		Entry("hidden is not rated", func(r *client.ReplicaInfo) { *r = client.ReplicaInfo{PID: 1, Hidden: true} }, render.LevelOK),
 		Entry("lags the server did not report", func(r *client.ReplicaInfo) {
 			r.SentLagBytes, r.WriteLagBytes, r.FlushLagBytes, r.ReplayLagBytes = nil, nil, nil, nil
 			r.WriteLag, r.FlushLag, r.ReplayLag = nil, nil, nil
-		}, levelOK),
+		}, render.LevelOK),
 	)
 
 	DescribeTable("standbyLevel",
-		func(sb client.StandbyStatus, want level) { Expect(standbyLevel(sb)).To(Equal(want)) },
-		Entry("streaming", client.StandbyStatus{HasReceiver: true, Pause: client.ReplayRunning, GapBytes: i64(0)}, levelOK),
-		Entry("paused", client.StandbyStatus{HasReceiver: true, Pause: client.ReplayPaused}, levelCrit),
-		Entry("pause requested", client.StandbyStatus{HasReceiver: true, Pause: client.ReplayPauseRequested}, levelWarn),
-		Entry("no receiver", client.StandbyStatus{Pause: client.ReplayRunning}, levelWarn),
-		Entry("a gap", client.StandbyStatus{HasReceiver: true, Pause: client.ReplayRunning, GapBytes: i64(100 * mib)}, levelWarn),
-		Entry("a large gap", client.StandbyStatus{HasReceiver: true, Pause: client.ReplayRunning, GapBytes: i64(2 * gib)}, levelCrit),
+		func(sb client.StandbyStatus, want render.Level) { Expect(render.StandbyLevel(sb)).To(Equal(want)) },
+		Entry("streaming", client.StandbyStatus{HasReceiver: true, Pause: client.ReplayRunning, GapBytes: i64(0)}, render.LevelOK),
+		Entry("paused", client.StandbyStatus{HasReceiver: true, Pause: client.ReplayPaused}, render.LevelCrit),
+		Entry("pause requested", client.StandbyStatus{HasReceiver: true, Pause: client.ReplayPauseRequested}, render.LevelWarn),
+		Entry("no receiver", client.StandbyStatus{Pause: client.ReplayRunning}, render.LevelWarn),
+		Entry("a gap", client.StandbyStatus{HasReceiver: true, Pause: client.ReplayRunning, GapBytes: i64(100 * render.MiB)}, render.LevelWarn),
+		Entry("a large gap", client.StandbyStatus{HasReceiver: true, Pause: client.ReplayRunning, GapBytes: i64(2 * render.GiB)}, render.LevelCrit),
 	)
 
 	It("sorts slots by retained WAL, largest first, slots retaining nothing last, ties by name", func() {
 		in := []client.ReplicationSlot{
-			{Name: "none-b"}, slot("small", true, 10), slot("big", false, 5*gib), {Name: "none-a"}, slot("tie-b", true, 10), slot("tie-a", true, 10),
+			{Name: "none-b"}, slot("small", true, 10), slot("big", false, 5*render.GiB), {Name: "none-a"}, slot("tie-b", true, 10), slot("tie-a", true, 10),
 		}
 		names := make([]string, 0, len(in))
-		for _, s := range sortSlots(in) {
+		for _, s := range render.SortSlots(in) {
 			names = append(names, s.Name)
 		}
 		Expect(names).To(Equal([]string{"big", "small", "tie-a", "tie-b", "none-a", "none-b"}))
@@ -138,17 +138,17 @@ var _ = Describe("replication presentation logic", func() {
 	})
 
 	DescribeTable("replayDelayText does not call an idle primary lag",
-		func(sb client.StandbyStatus, want string) { Expect(replayDelayText(sb)).To(Equal(want)) },
+		func(sb client.StandbyStatus, want string) { Expect(render.ReplayDelayText(sb)).To(Equal(want)) },
 		Entry("nothing replayed yet", client.StandbyStatus{}, "-"),
 		Entry("small delay, caught up", client.StandbyStatus{ReplayDelay: dur(2 * time.Second), GapBytes: i64(0)}, "2.0s"),
 		Entry("old delay, caught up: probably an idle primary", client.StandbyStatus{ReplayDelay: dur(10 * time.Minute), GapBytes: i64(0)}, "10m0s (idle?)"),
-		Entry("old delay with WAL waiting: real lag", client.StandbyStatus{ReplayDelay: dur(10 * time.Minute), GapBytes: i64(1 * mib)}, "10m0s"),
+		Entry("old delay with WAL waiting: real lag", client.StandbyStatus{ReplayDelay: dur(10 * time.Minute), GapBytes: i64(1 * render.MiB)}, "10m0s"),
 		Entry("old delay, gap unknown", client.StandbyStatus{ReplayDelay: dur(10 * time.Minute)}, "10m0s"),
 	)
 
 	It("names a walsender by its application, else its pid", func() {
-		Expect(replicaName(client.ReplicaInfo{PID: 7, App: "node2"})).To(Equal("node2"))
-		Expect(replicaName(client.ReplicaInfo{PID: 7})).To(Equal("pid 7"))
+		Expect(render.ReplicaName(client.ReplicaInfo{PID: 7, App: "node2"})).To(Equal("node2"))
+		Expect(render.ReplicaName(client.ReplicaInfo{PID: 7})).To(Equal("pid 7"))
 	})
 })
 
@@ -168,9 +168,9 @@ var _ = Describe("replication view", func() {
 		return &client.ReplicationStatus{
 			Replicas: []client.ReplicaInfo{replica("node2", 201), replica("node3", 202)},
 			Slots: []client.ReplicationSlot{
-				slot("active_slot", true, 1*mib),
-				slot("stuck_slot", false, 3*gib),
-				slot("idle_slot", false, 20*mib),
+				slot("active_slot", true, 1*render.MiB),
+				slot("stuck_slot", false, 3*render.GiB),
+				slot("idle_slot", false, 20*render.MiB),
 			},
 		}
 	}
@@ -402,7 +402,7 @@ var _ = Describe("replication view", func() {
 
 			// idle_slot now retains the most WAL, and moves up the list.
 			set(func() {
-				status.Slots = []client.ReplicationSlot{slot("active_slot", true, 1*mib), slot("stuck_slot", false, 3*gib), slot("idle_slot", false, 9*gib)}
+				status.Slots = []client.ReplicationSlot{slot("active_slot", true, 1*render.MiB), slot("stuck_slot", false, 3*render.GiB), slot("idle_slot", false, 9*render.GiB)}
 			})
 			cycle()
 			Expect(v.selectedKey()).To(Equal("slot/idle_slot"))
@@ -429,7 +429,7 @@ var _ = Describe("replication view", func() {
 
 		It("lands on a real row, never a header, when the selected row disappears", func() {
 			v.focusRow(v.slots, "idle_slot")
-			set(func() { status.Slots = []client.ReplicationSlot{slot("active_slot", true, 1*mib)} })
+			set(func() { status.Slots = []client.ReplicationSlot{slot("active_slot", true, 1*render.MiB)} })
 			cycle()
 			Expect(v.selectedKey()).NotTo(BeEmpty())
 		})

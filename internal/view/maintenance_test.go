@@ -36,61 +36,61 @@ func vacuumJob(pid int, table string, done, total int64) client.MaintenanceJob {
 
 var _ = Describe("maintenance thresholds and formatting", func() {
 	DescribeTable("xidLevel flags 50% and 80% of the freeze limit or of wraparound",
-		func(freeze, wrap float64, want level) { Expect(xidLevel(freeze, wrap)).To(Equal(want)) },
-		Entry("young", 5.0, 0.2, levelOK),
-		Entry("just under half", 49.9, 1.0, levelOK),
-		Entry("half of the freeze limit", 50.0, 1.0, levelWarn),
-		Entry("under 80", 79.9, 1.0, levelWarn),
-		Entry("80% of the freeze limit", 80.0, 1.0, levelCrit),
-		Entry("past the freeze limit", 140.0, 6.0, levelCrit),
-		Entry("wraparound alone can raise it", 10.0, 55.0, levelWarn),
-		Entry("and lower nothing", 10.0, 85.0, levelCrit),
+		func(freeze, wrap float64, want render.Level) { Expect(render.XIDLevel(freeze, wrap)).To(Equal(want)) },
+		Entry("young", 5.0, 0.2, render.LevelOK),
+		Entry("just under half", 49.9, 1.0, render.LevelOK),
+		Entry("half of the freeze limit", 50.0, 1.0, render.LevelWarn),
+		Entry("under 80", 79.9, 1.0, render.LevelWarn),
+		Entry("80% of the freeze limit", 80.0, 1.0, render.LevelCrit),
+		Entry("past the freeze limit", 140.0, 6.0, render.LevelCrit),
+		Entry("wraparound alone can raise it", 10.0, 55.0, render.LevelWarn),
+		Entry("and lower nothing", 10.0, 85.0, render.LevelCrit),
 	)
 
 	DescribeTable("deadLevel ignores small tables and rates the dead share",
-		func(t client.TableMaintenance, want level) { Expect(deadLevel(t)).To(Equal(want)) },
-		Entry("a few dead tuples, all of the table", tmaint("t", 0, 999, 0), levelOK),
-		Entry("plenty, a small share", tmaint("t", 100_000, 5_000, 0), levelOK),
-		Entry("a fifth", tmaint("t", 8_000, 2_000, 0), levelWarn),
-		Entry("half", tmaint("t", 5_000, 5_000, 0), levelCrit),
-		Entry("clean", tmaint("t", 5_000, 0, 0), levelOK),
+		func(t client.TableMaintenance, want render.Level) { Expect(render.DeadLevel(t)).To(Equal(want)) },
+		Entry("a few dead tuples, all of the table", tmaint("t", 0, 999, 0), render.LevelOK),
+		Entry("plenty, a small share", tmaint("t", 100_000, 5_000, 0), render.LevelOK),
+		Entry("a fifth", tmaint("t", 8_000, 2_000, 0), render.LevelWarn),
+		Entry("half", tmaint("t", 5_000, 5_000, 0), render.LevelCrit),
+		Entry("clean", tmaint("t", 5_000, 0, 0), render.LevelOK),
 	)
 
 	It("rates a table by the worse of its XID age and dead tuples", func() {
-		Expect(tableLevel(tmaint("t", 100, 0, 10))).To(Equal(levelOK))
-		Expect(tableLevel(tmaint("t", 100, 0, 100_000_000))).To(Equal(levelWarn), "50% of the freeze limit")
-		Expect(tableLevel(tmaint("t", 100, 0, 170_000_000))).To(Equal(levelCrit))
-		Expect(tableLevel(tmaint("t", 8_000, 2_000, 10))).To(Equal(levelWarn), "dead tuples alone")
-		Expect(tableLevel(tmaint("t", 5_000, 5_000, 100_000_000))).To(Equal(levelCrit), "the worse of the two")
+		Expect(render.TableLevel(tmaint("t", 100, 0, 10))).To(Equal(render.LevelOK))
+		Expect(render.TableLevel(tmaint("t", 100, 0, 100_000_000))).To(Equal(render.LevelWarn), "50% of the freeze limit")
+		Expect(render.TableLevel(tmaint("t", 100, 0, 170_000_000))).To(Equal(render.LevelCrit))
+		Expect(render.TableLevel(tmaint("t", 8_000, 2_000, 10))).To(Equal(render.LevelWarn), "dead tuples alone")
+		Expect(render.TableLevel(tmaint("t", 5_000, 5_000, 100_000_000))).To(Equal(render.LevelCrit), "the worse of the two")
 		t := tmaint("t", 100, 0, 100_000_000)
 		t.FreezeMaxAge = 1_000_000_000
-		Expect(tableLevel(t)).To(Equal(levelOK), "a table's own freeze limit is used")
+		Expect(render.TableLevel(t)).To(Equal(render.LevelOK), "a table's own freeze limit is used")
 	})
 
 	It("rates a database by its age", func() {
-		Expect(databaseLevel(client.DatabaseAge{XIDAge: 10}, freezeMax)).To(Equal(levelOK))
-		Expect(databaseLevel(client.DatabaseAge{XIDAge: 120_000_000}, freezeMax)).To(Equal(levelWarn))
-		Expect(databaseLevel(client.DatabaseAge{XIDAge: 190_000_000}, freezeMax)).To(Equal(levelCrit))
+		Expect(render.DatabaseLevel(client.DatabaseAge{XIDAge: 10}, freezeMax)).To(Equal(render.LevelOK))
+		Expect(render.DatabaseLevel(client.DatabaseAge{XIDAge: 120_000_000}, freezeMax)).To(Equal(render.LevelWarn))
+		Expect(render.DatabaseLevel(client.DatabaseAge{XIDAge: 190_000_000}, freezeMax)).To(Equal(render.LevelCrit))
 	})
 
 	It("rates an xmin holder by its XID age and how long it has been open", func() {
 		now := time.Now()
 		ago := func(d time.Duration) *time.Time { t := now.Add(-d); return &t }
-		Expect(holderLevel(client.XminHolder{Age: 10, Since: ago(time.Minute)}, freezeMax, now)).To(Equal(levelOK))
-		Expect(holderLevel(client.XminHolder{Age: 10, Since: ago(2 * time.Hour)}, freezeMax, now)).To(Equal(levelWarn))
-		Expect(holderLevel(client.XminHolder{Age: 10, Since: ago(48 * time.Hour)}, freezeMax, now)).To(Equal(levelCrit))
-		Expect(holderLevel(client.XminHolder{Age: 150_000_000}, freezeMax, now)).To(Equal(levelWarn), "no open time, old by XIDs")
-		Expect(holderLevel(client.XminHolder{Age: 10}, freezeMax, now)).To(Equal(levelOK))
+		Expect(render.HolderLevel(client.XminHolder{Age: 10, Since: ago(time.Minute)}, freezeMax, now)).To(Equal(render.LevelOK))
+		Expect(render.HolderLevel(client.XminHolder{Age: 10, Since: ago(2 * time.Hour)}, freezeMax, now)).To(Equal(render.LevelWarn))
+		Expect(render.HolderLevel(client.XminHolder{Age: 10, Since: ago(48 * time.Hour)}, freezeMax, now)).To(Equal(render.LevelCrit))
+		Expect(render.HolderLevel(client.XminHolder{Age: 150_000_000}, freezeMax, now)).To(Equal(render.LevelWarn), "no open time, old by XIDs")
+		Expect(render.HolderLevel(client.XminHolder{Age: 10}, freezeMax, now)).To(Equal(render.LevelOK))
 	})
 
 	It("flags an autovacuum to prevent wraparound, not a hidden job", func() {
-		Expect(jobLevel(client.MaintenanceJob{Kind: "vacuum", Autovacuum: true})).To(Equal(levelOK))
-		Expect(jobLevel(client.MaintenanceJob{Kind: "vacuum", Autovacuum: true, Wraparound: true})).To(Equal(levelCrit))
-		Expect(jobLevel(client.MaintenanceJob{Hidden: true, Wraparound: true})).To(Equal(levelOK))
+		Expect(render.JobLevel(client.MaintenanceJob{Kind: "vacuum", Autovacuum: true})).To(Equal(render.LevelOK))
+		Expect(render.JobLevel(client.MaintenanceJob{Kind: "vacuum", Autovacuum: true, Wraparound: true})).To(Equal(render.LevelCrit))
+		Expect(render.JobLevel(client.MaintenanceJob{Hidden: true, Wraparound: true})).To(Equal(render.LevelOK))
 	})
 
 	DescribeTable("jobLabel",
-		func(j client.MaintenanceJob, want string) { Expect(jobLabel(j)).To(Equal(want)) },
+		func(j client.MaintenanceJob, want string) { Expect(render.JobLabel(j)).To(Equal(want)) },
 		Entry("manual vacuum", client.MaintenanceJob{Kind: "vacuum"}, "vacuum"),
 		Entry("autovacuum", client.MaintenanceJob{Kind: "vacuum", Autovacuum: true}, "autovacuum"),
 		Entry("to prevent wraparound", client.MaintenanceJob{Kind: "vacuum", Autovacuum: true, Wraparound: true}, "autovacuum (wraparound)"),
@@ -102,7 +102,7 @@ var _ = Describe("maintenance thresholds and formatting", func() {
 	)
 
 	DescribeTable("formatCount",
-		func(n int64, want string) { Expect(formatCount(n)).To(Equal(want)) },
+		func(n int64, want string) { Expect(render.FormatCount(n)).To(Equal(want)) },
 		Entry("small", int64(950), "950"),
 		Entry("thousands", int64(1_200), "1.2K"),
 		Entry("millions", int64(3_400_000), "3.4M"),
@@ -111,7 +111,7 @@ var _ = Describe("maintenance thresholds and formatting", func() {
 	)
 
 	DescribeTable("progress",
-		func(j client.MaintenanceJob, want string) { Expect(jobProgress(j)).To(Equal(want)) },
+		func(j client.MaintenanceJob, want string) { Expect(render.JobProgress(j)).To(Equal(want)) },
 		Entry("half", vacuumJob(1, "t", 345, 690), "█████░░░░░  50.0%  345/690 blk"),
 		Entry("done", vacuumJob(1, "t", 690, 690), "██████████ 100.0%  690/690 blk"),
 		Entry("hidden", client.MaintenanceJob{Hidden: true}, "-"),
@@ -121,11 +121,11 @@ var _ = Describe("maintenance thresholds and formatting", func() {
 	It("words the last vacuum and marks an automatic one", func() {
 		now := time.Now()
 		h := func(n int) *time.Time { t := now.Add(-time.Duration(n) * time.Hour); return &t }
-		Expect(lastTime(nil, nil, now)).To(Equal("never"))
-		Expect(lastTime(h(3), nil, now)).To(Equal("3h ago"))
-		Expect(lastTime(nil, h(50), now)).To(Equal("2d ago (auto)"))
-		Expect(lastTime(h(1), h(5), now)).To(Equal("1h ago"), "the later of the two")
-		Expect(lastTime(h(5), h(1), now)).To(Equal("1h ago (auto)"))
+		Expect(render.LastTime(nil, nil, now)).To(Equal("never"))
+		Expect(render.LastTime(h(3), nil, now)).To(Equal("3h ago"))
+		Expect(render.LastTime(nil, h(50), now)).To(Equal("2d ago (auto)"))
+		Expect(render.LastTime(h(1), h(5), now)).To(Equal("1h ago"), "the later of the two")
+		Expect(render.LastTime(h(5), h(1), now)).To(Equal("1h ago (auto)"))
 	})
 })
 
