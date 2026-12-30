@@ -1,204 +1,88 @@
 package view
 
 import (
-	"fmt"
-	"sync"
+	"context"
 
-	"github.com/gdamore/tcell/v2"
-	"github.com/rivo/tview"
-
+	"github.com/fraser-isbester/tusk/internal/dao"
+	"github.com/fraser-isbester/tusk/internal/model1"
+	"github.com/fraser-isbester/tusk/internal/render"
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/theme"
+	"github.com/fraser-isbester/tusk/internal/ui"
 	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
-// Rules is the configured rules view.
+// Rules is the configured rules view. It installs no keys of its own: the App
+// puts the rule editing keys and Enter on its table.
 type Rules struct {
-	table  *tview.Table
-	engine *rules.Engine
-	mu     sync.Mutex
-	ticker *watch.Ticker
-	clock  watch.Clock
-	done   chan struct{}
+	*Browser[rules.Rule]
+	src *dao.Rules
 }
 
 // NewRulesView creates a new Rules view.
 func NewRulesView(engine *rules.Engine, clock watch.Clock) *Rules {
+	src := dao.NewRules(engine)
 	v := &Rules{
-		table:  tview.NewTable().SetSelectable(true, false).SetFixed(1, 0).SetSelectedStyle(theme.SelectedStyle),
-		engine: engine,
-		clock:  clock,
+		Browser: newLiveBrowser(src, clock, ui.RestoreIndexOrFirst, func() render.Renderer[rules.Rule] {
+			// The violations as they are at this paint, read once for all rows.
+			r := render.Rules{}
+			if e := src.Engine(); e != nil {
+				r.Violated, r.Recent = e.ViolatedPIDs(), e.RecentViolations()
+			}
+			return r
+		}),
+		src: src,
 	}
-	v.table.SetBackgroundColor(tcell.ColorDefault)
-	v.table.SetBorder(true).SetBorderColor(theme.ColorBorder).SetBorderPadding(0, 0, 1, 1)
+	v.notes = func(c NoteContext) []model1.Note {
+		switch {
+		case src.Engine() == nil:
+			return dimNote("No rules engine configured")
+		case c.Rows == 0:
+			return dimNote("No rules configured — add rules to your profile in ~/.config/tusk/config.yaml")
+		}
+		return nil
+	}
 	return v
 }
-
-// Table returns the underlying tview.Table.
-func (v *Rules) Table() *tview.Table { return v.table }
 
 // SetEngine attaches (or replaces) the rules engine this view renders from.
 // Used when the engine is created lazily after the first rule is added.
 func (v *Rules) SetEngine(e *rules.Engine) {
+	// Under the browser's lock, as a paint is: a paint reads the engine more
+	// than once and must find the same one each time.
 	v.mu.Lock()
-	v.engine = e
-	v.mu.Unlock()
+	defer v.mu.Unlock()
+	v.src.SetEngine(e)
 }
 
 // ItemCount returns the number of configured rules.
-func (v *Rules) ItemCount() int {
-	if v.engine == nil {
-		return 0
-	}
-	return len(v.engine.Rules())
-}
+func (v *Rules) ItemCount() int { return len(v.configured()) }
 
 // SelectedRule returns the rule name at the currently selected row.
 func (v *Rules) SelectedRule() (string, bool) {
 	row, _ := v.table.GetSelection()
-	if v.engine == nil {
-		return "", false
-	}
-	configuredRules := v.engine.Rules()
+	configured := v.configured()
 	idx := row - 1
-	if idx < 0 || idx >= len(configuredRules) {
+	if idx < 0 || idx >= len(configured) {
 		return "", false
 	}
-	return configuredRules[idx].Name, true
+	return configured[idx].Name, true
 }
 
 // SetFilter is a no-op for the rules view.
 func (v *Rules) SetFilter(_ string) {}
 
-// Start begins the periodic refresh loop.
-func (v *Rules) Start(app UI) {
-	v.Stop() // a second Start must not orphan the first loop
-	done := make(chan struct{})
-	ticker := v.clock.NewTicker(0)
-	v.done, v.ticker = done, ticker
-	go func() {
-		app.QueueUpdateDraw(func() { v.render() })
-		for {
-			select {
-			case <-ticker.C:
-				app.QueueUpdateDraw(func() { v.render() })
-			case <-done:
-				return
-			}
-		}
-	}()
+// configured returns the rules as the engine holds them now, not as they were
+// last painted: the tab count is read before the first paint, and an edit
+// changes the engine a tick before it changes the table.
+func (v *Rules) configured() []rules.Rule {
+	configured, _ := v.src.List(context.Background())
+	return configured
 }
 
-// Stop stops the periodic refresh loop.
-func (v *Rules) Stop() {
-	if v.ticker != nil {
-		v.ticker.Stop()
-	}
-	if v.done != nil {
-		close(v.done)
-		v.done = nil
-	}
-}
-
-func (v *Rules) render() {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-
-	sel, _ := v.table.GetSelection()
-	v.table.Clear()
-
-	headers := []string{"NAME", "RESOURCE", "EXPRESSION", "ACTION", "COOLDOWN", "STATUS", "BREACHES"}
-	for col, h := range headers {
-		cell := tview.NewTableCell(h).
-			SetTextColor(theme.ColorTableHeader).
-			SetAttributes(tcell.AttrBold).
-			SetSelectable(false)
-		if col == 2 {
-			cell.SetExpansion(1)
-		}
-		v.table.SetCell(0, col, cell)
-	}
-
-	if v.engine == nil {
-		v.table.SetCell(1, 0, tview.NewTableCell("No rules engine configured").
-			SetTextColor(theme.ColorDim).SetSelectable(false))
-		return
-	}
-
-	configuredRules := v.engine.Rules()
-	if len(configuredRules) == 0 {
-		v.table.SetCell(1, 0, tview.NewTableCell("No rules configured — add rules to your profile in ~/.config/tusk/config.yaml").
-			SetTextColor(theme.ColorDim).SetSelectable(false))
-		return
-	}
-
-	violatedPIDs := v.engine.ViolatedPIDs()
-	recentViolations := v.engine.RecentViolations()
-
-	for i, r := range configuredRules {
-		row := i + 1
-
-		violationCount := 0
-		for _, viol := range recentViolations {
-			if viol.RuleName == r.Name {
-				violationCount++
-			}
-		}
-
-		activePIDs := 0
-		for _, viol := range violatedPIDs {
-			if viol.RuleName == r.Name {
-				activePIDs++
-			}
-		}
-
-		expr := r.Expression
-		if len(expr) > 80 {
-			expr = expr[:77] + "..."
-		}
-
-		cooldown := "--"
-		if r.Cooldown > 0 {
-			cooldown = r.Cooldown.String()
-		}
-
-		status := "active"
-		statusColor := theme.ColorGreen
-		if r.DryRun {
-			status = "dry-run"
-			statusColor = theme.ColorYellow
-		}
-		if !r.Enabled {
-			status = "disabled"
-			statusColor = theme.ColorDim
-		}
-
-		violStr := fmt.Sprintf("%d", violationCount)
-		violColor := theme.ColorFg
-		if activePIDs > 0 {
-			violStr = fmt.Sprintf("%d (%d active)", violationCount, activePIDs)
-			violColor = theme.ColorRed
-		}
-
-		rowColor := theme.ColorFg
-		if !r.Enabled {
-			rowColor = theme.ColorDim
-		}
-
-		v.table.SetCell(row, 0, tview.NewTableCell(r.Name).SetTextColor(rowColor))
-		v.table.SetCell(row, 1, tview.NewTableCell(string(r.Resource)).SetTextColor(rowColor))
-		v.table.SetCell(row, 2, tview.NewTableCell(expr).SetTextColor(theme.ColorDim).SetExpansion(1))
-		v.table.SetCell(row, 3, tview.NewTableCell(r.Action.Name()).SetTextColor(rowColor))
-		v.table.SetCell(row, 4, tview.NewTableCell(cooldown).SetTextColor(rowColor))
-		v.table.SetCell(row, 5, tview.NewTableCell(status).SetTextColor(statusColor))
-		v.table.SetCell(row, 6, tview.NewTableCell(violStr).SetTextColor(violColor))
-	}
-
-	switch {
-	case sel > 0 && sel < v.table.GetRowCount():
-		v.table.Select(sel, 0)
-	case v.table.GetRowCount() > 1:
-		// Auto-select the first rule row so edit/delete/toggle work on entry.
-		v.table.Select(1, 0)
-	}
+// dimNote is the one line a rules or violations table shows when it has
+// nothing to list. It is as dim as an expression and, unlike mutedNote, takes
+// none of the table's spare width.
+func dimNote(text string) []model1.Note {
+	return []model1.Note{{Text: text, Color: theme.ColorDim}}
 }
