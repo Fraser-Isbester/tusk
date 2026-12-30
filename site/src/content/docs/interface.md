@@ -12,20 +12,20 @@ view by name, and the start of a name is enough when only one matches.
 
 | Command | Also | Shows |
 | --- | --- | --- |
-| `:queries` | `:q` | Running queries: duration, what they wait for, who blocks them |
-| `:transactions` | `:tx` | Open transactions, oldest first, with lock counts |
-| `:sessions` | `:s` | Connections grouped by user, application and state |
-| `:tables` | `:tbl` | Sizes, row counts, dead tuples, vacuum times |
+| `:queries` | `:q`, `:query` | Running queries: duration, what they wait for, who blocks them |
+| `:transactions` | `:tx`, `:txn` | Open transactions, oldest first, with lock counts |
+| `:sessions` | `:s`, `:session`, `:conn`, `:conns` | Connections grouped by user, application and state |
+| `:tables` | `:tbl`, `:table` | Sizes, row counts, dead tuples, vacuum times |
 | `:locks` | `:lock` | Pairs of blocked and blocking sessions |
-| `:blocking` | `:tree` | The [blocking tree](../views/#blocking) |
-| `:indexes` | `:idx` | Index sizes and scan counts |
-| `:slow` | `:statements` | The top 50 statements by [total time](../views/#slow-statements) |
+| `:blocking` | `:tree`, `:blockers` | The [blocking tree](../views/#blocking) |
+| `:indexes` | `:idx`, `:index` | Index sizes and scan counts |
+| `:slow` | `:statements`, `:stmts`, `:pgss`, `:slowqueries` | The top 50 statements by [total time](../views/#slow-statements) |
 | `:databases` | `:dbs` | Databases, with size and owner |
 | `:roles` | `:role` | Roles and their privileges |
 | `:replication` | `:repl`, `:wal` | [Standbys, slots and lag](../views/#replication) |
-| `:maintenance` | `:vacuum` | [Vacuum progress and transaction ID age](../views/#maintenance) |
-| `:rules` | `:r` | This profile's [rules](../rules/) |
-| `:violations` | `:v` | Rule matches and their history |
+| `:maintenance` | `:vacuum`, `:bloat`, `:maint` | [Vacuum progress and transaction ID age](../views/#maintenance) |
+| `:rules` | `:r`, `:rule` | This profile's [rules](../rules/) |
+| `:violations` | `:v`, `:violation` | Rule matches and their history |
 
 `Enter` on a database or a role shows its queries. `Enter` on a rule shows its violations.
 
@@ -33,9 +33,10 @@ view by name, and the start of a name is enough when only one matches.
 
 | Key | Does |
 | --- | --- |
+| `↑` `↓`, `j` `k` | Move the selection. `PgUp` and `PgDn` move a page |
 | `/` | Filter the rows. `Esc` clears it |
 | `Shift` + letter | Sort by a column |
-| `Tab` | Move between panes |
+| `Tab`, `Shift-Tab` | Move between panes |
 | `c` | [Cancel](../safety/) the selected query |
 | `t` | [Terminate](../safety/) the selected session |
 | `e` | [Explain](../explain/) the selected statement |
@@ -54,7 +55,8 @@ or off.
 ## Switch profile or database
 
 `:profile` lists the profiles in your configuration, and `:db` the databases on this server.
-`:profile prod` and `:db orders` go straight there.
+`:profile prod` and `:db orders` go straight there. `:ctx` and `:context` are other names for `:profile`, and
+`:database` for `:db`.
 
 tusk opens the new connection first. If it fails, the current session stays open. If it succeeds, all
 views are reset, including the list of violations. `:profile` brings that profile's rules and
