@@ -91,12 +91,12 @@ machine also runs `pbcopy`, `wl-copy`, `xclip` or `xsel`. If nothing is copied:
 - In iTerm2, allow applications in the terminal to access the clipboard.
 - In a terminal without OSC 52, such as GNOME Terminal or GNU screen, set `clipboard: native`.
 
-Terminals limit what they accept, so text beyond about 75 KB is cut and marked as truncated. The local
+Terminals limit what they accept, so text beyond about 55 KB is cut and marked as truncated. The local
 tools copy everything.
 
 ## The assistant
 
-`Ctrl-Y` opens a side panel. Press it again to fill the screen, and once more to close it.
+`Ctrl-Y` opens a side panel. Press it again to fill the screen, and once more to close it. `Esc` also closes it.
 
 The assistant is a set of fixed lookups, not a language model. It matches words such as "active
 queries", "blocking", "vacuum" or "explain SELECT ..." and answers from the connected server. It makes
