@@ -152,6 +152,12 @@ var _ = Describe("Table", func() {
 			Entry("with nothing when the rows are in the order they arrived", model1.SortColumn{}, []string{"PID", "APP", "STATE"}),
 			Entry("with nothing when the order is by a column that is not shown", model1.SortColumn{Name: "WAIT", Asc: true}, []string{"PID", "APP", "STATE"}),
 		)
+
+		It("marks no column of a table in the order its rows arrived, an unnamed one included", func() {
+			t.Update(&model1.TableData{Header: model1.Columns("", "NAME")})
+
+			Expect(texts(t, 0)).To(Equal([]string{"", "NAME"}))
+		})
 	})
 
 	Describe("the rows", func() {
@@ -384,6 +390,9 @@ var _ = Describe("Table", func() {
 			Entry("its row is gone and the table shrank below it: the last row", ids("a", "b", "c", "d"), 4, ids("a", "b"), 2),
 			Entry("rows arrive while it is on the header: left there", ids(), 0, ids("a", "b", "c"), 0),
 			Entry("no rows at all: left alone", ids("a", "b", "c"), 2, ids(), 2),
+			Entry("its row has no identity: its row number, not the first such row", ids(nil, nil, nil), 3, ids(nil, nil, nil), 3),
+			Entry("its row's identity is empty: its row number, not the row with it", ids("", "b", "c"), 1, ids("b", "c", ""), 1),
+			Entry("its row has no identity and the table shrank below it: the last row", ids("a", nil, nil), 3, ids("a", nil), 2),
 		)
 
 		DescribeTable("is on its row number when rows return after a paint with none, whatever row that is now",

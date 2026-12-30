@@ -57,17 +57,18 @@ func NewTable(restore Restore) *Table {
 func (t *Table) Update(data *model1.TableData) {
 	sel, _ := t.GetSelection()
 	var prev any
-	have := sel >= 1 && sel-1 < len(t.ids)
-	if have {
+	if sel >= 1 && sel-1 < len(t.ids) {
 		prev = t.ids[sel-1]
 	}
+	// A row with no identity can only be found again by its number.
+	have := prev != nil && prev != ""
 
 	t.Clear()
 	Decorate(t.Table, data.Status)
 
 	for col, h := range data.Header {
 		name := h.Name
-		if name == data.Sort.Name {
+		if data.Sort.Name != "" && name == data.Sort.Name {
 			if data.Sort.Asc {
 				name += " ▲"
 			} else {
@@ -114,8 +115,10 @@ func (t *Table) Update(data *model1.TableData) {
 		}
 		t.ids = append(t.ids, row.ID)
 	}
-	if len(data.Rows) == 0 {
-		return // nothing to put the cursor on; leave it where it is
+	if len(data.Rows) == 0 && len(data.Notes) > 0 {
+		// The view put its own explanation where the rows would be. There is
+		// nothing to put the cursor on, so it stays where it is.
+		return
 	}
 
 	switch t.restore {
@@ -129,7 +132,7 @@ func (t *Table) Update(data *model1.TableData) {
 		switch {
 		case sel > 0 && sel < t.GetRowCount():
 			t.Select(sel, 0)
-		case t.GetRowCount() > 1:
+		case len(data.Rows) > 0:
 			t.Select(1, 0)
 		}
 	default:

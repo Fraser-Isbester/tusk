@@ -43,7 +43,8 @@ type Cell struct {
 // Row is one resource rendered for a table.
 type Row struct {
 	// ID identifies the resource across refreshes, so the cursor can follow
-	// it. It must be comparable. Nil is a row with no identity.
+	// it. It must be comparable. Nil, or the empty string, is a row with no
+	// identity.
 	ID    any
 	Cells []Cell
 	// Match is what a filter is tested against: the values a user would
