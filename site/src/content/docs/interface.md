@@ -45,8 +45,8 @@ view by name, and the start of a name is enough when only one matches.
 | `r` | Refresh once, also while paused |
 | `Ctrl-E` | Show or hide the full header |
 | `Ctrl-Y` | Open the assistant |
-| `?` | Help |
-| `q` | Quit |
+| `?` or `h` | Help |
+| `q` or `Ctrl-C` | Quit |
 
 In the rules view, `n` makes a rule, `e` edits the selected one, `d` deletes it and `Space` turns it on
 or off.
