@@ -9,7 +9,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -20,7 +20,7 @@ type countingExec struct {
 	pids []int
 }
 
-func (c *countingExec) Execute(_ context.Context, _ db.Source, t db.Target) error {
+func (c *countingExec) Execute(_ context.Context, _ client.Source, t client.Target) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pids = append(c.pids, t.Backend.PID)
@@ -57,7 +57,7 @@ var _ = Describe("ActionGate", func() {
 		exec   *countingExec
 		engine *rules.Engine
 		ctx    = context.Background()
-		snap   = rules.Snapshot{Queries: []db.Query{activeQuery(7)}}
+		snap   = rules.Snapshot{Queries: []client.Query{activeQuery(7)}}
 	)
 
 	build := func(action string, cooldown time.Duration, dryRun bool) {
@@ -66,7 +66,7 @@ var _ = Describe("ActionGate", func() {
 		if action != "log" {
 			r.Action = exec
 		}
-		engine = rules.NewEngine([]rules.Rule{r}, nil, rules.WithRetention(5*time.Minute, 100), rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}), rules.WithActionGate(gate))
+		engine = rules.NewEngine([]rules.Rule{r}, nil, rules.WithRetention(5*time.Minute, 100), rules.WithDirectory(&fakeDirectory{roles: []client.RoleAttr{{Name: "app_user"}}}), rules.WithActionGate(gate))
 	}
 
 	BeforeEach(func() { gate = &switchGate{} })
@@ -205,7 +205,7 @@ var _ = Describe("ActionGate", func() {
 		r := compile(rules.RuleConfig{Name: "r", Resource: "query", When: "true", Action: "log"}, false)
 		exec = &countingExec{name: "terminate"}
 		r.Action = exec
-		engine = rules.NewEngine([]rules.Rule{r}, nil, rules.WithRetention(time.Minute, 10), rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}))
+		engine = rules.NewEngine([]rules.Rule{r}, nil, rules.WithRetention(time.Minute, 10), rules.WithDirectory(&fakeDirectory{roles: []client.RoleAttr{{Name: "app_user"}}}))
 		engine.Evaluate(ctx, snap)
 		Expect(exec.count()).To(Equal(1))
 	})

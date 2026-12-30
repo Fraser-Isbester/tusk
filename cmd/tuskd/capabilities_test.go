@@ -4,7 +4,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -16,7 +16,7 @@ var _ = Describe("capabilityWarnings", func() {
 		{Name: "off", Action: "terminate", Enabled: &disabled},
 		{Name: "just-log", Action: "log"},
 	}
-	full := db.Capabilities{User: "tusk", ReadAllStats: true, SignalBackend: true, StatStatements: db.StatStatementsOK}
+	full := client.Capabilities{User: "tusk", ReadAllStats: true, SignalBackend: true, StatStatements: client.StatStatementsOK}
 
 	It("logs nothing when fully capable", func() {
 		Expect(capabilityWarnings(full, ruleCfgs)).To(BeEmpty())
@@ -41,7 +41,7 @@ var _ = Describe("capabilityWarnings", func() {
 	})
 
 	It("does not warn about kill rules for a superuser", func() {
-		c := db.Capabilities{User: "root", Superuser: true, ReadAllStats: true, SignalBackend: true, StatStatements: db.StatStatementsMissing}
+		c := client.Capabilities{User: "root", Superuser: true, ReadAllStats: true, SignalBackend: true, StatStatements: client.StatStatementsMissing}
 		Expect(capabilityWarnings(c, ruleCfgs)).To(HaveLen(1))
 	})
 })

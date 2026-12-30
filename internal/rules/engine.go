@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/fraser-isbester/tusk/internal/db"
-	"github.com/fraser-isbester/tusk/internal/snapshot"
+	"github.com/fraser-isbester/tusk/internal/client"
+	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
 // actionTimeout bounds one action's database round trip. It matches the pool's
@@ -22,12 +22,12 @@ const actionTimeout = 5 * time.Second
 // engine consumes the poller's snapshots directly. A resource whose fetch
 // failed has a non-nil error and a nil slice: that is "unknown", not "empty",
 // so its rules are not evaluated and its violations are not closed.
-type Snapshot = snapshot.Snapshot
+type Snapshot = watch.Snapshot
 
 // Engine evaluates rules against snapshots and manages violation history.
 type Engine struct {
 	rules      []Rule
-	database   db.Source
+	database   client.Source
 	violations *ViolationStore
 	gate       ActionGate // immutable after NewEngine
 	mu         sync.RWMutex
@@ -68,7 +68,7 @@ func WithSafety(s Safety) Option { return func(e *Engine, _ *engineSettings) { e
 
 // WithReadOnly makes the engine never send a gated action (cancel, terminate,
 // anything but log): automatic actions stay dry-run annotations (BuildRules
-// forces that), ManualAction refuses them, and log actions still run. Pair it with db.WithReadOnly, which
+// forces that), ManualAction refuses them, and log actions still run. Pair it with client.WithReadOnly, which
 // enforces the same thing at the lowest layer.
 func WithReadOnly() Option { return func(e *Engine, _ *engineSettings) { e.readOnly = true } }
 
@@ -92,7 +92,7 @@ func WithClock(now func() time.Time) Option {
 }
 
 // NewEngine creates a new rules engine.
-func NewEngine(rules []Rule, database db.Source, opts ...Option) *Engine {
+func NewEngine(rules []Rule, database client.Source, opts ...Option) *Engine {
 	e := &Engine{
 		rules:         rules,
 		database:      database,
@@ -131,7 +131,7 @@ func (e *Engine) Guards() *Guards { return e.guards }
 type pendingAction struct {
 	vid    uint64
 	rule   *Rule
-	target db.Target
+	target client.Target
 }
 
 // authorize asks the gate to permit the action of violation id. A nil error
@@ -208,7 +208,7 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
 					if b, ok := matched.Value().(bool); ok && b {
 						qCopy := q
-						e.recordViolation(ctx, &pending, rule, db.QueryTarget(q.ID(), q.QueryStart), &qCopy, nil, nil)
+						e.recordViolation(ctx, &pending, rule, client.QueryTarget(q.ID(), q.QueryStart), &qCopy, nil, nil)
 					}
 				}
 			}
@@ -221,7 +221,7 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
 					if b, ok := matched.Value().(bool); ok && b {
 						tCopy := t
-						e.recordViolation(ctx, &pending, rule, db.TransactionTarget(t.ID(), t.XactStart), nil, &tCopy, nil)
+						e.recordViolation(ctx, &pending, rule, client.TransactionTarget(t.ID(), t.XactStart), nil, &tCopy, nil)
 					}
 				}
 			}
@@ -234,7 +234,7 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 				if matched, _, _ := rule.Program.Eval(activation); matched != nil {
 					if b, ok := matched.Value().(bool); ok && b {
 						lCopy := l
-						e.recordViolation(ctx, &pending, rule, db.BackendTarget(l.BlockedID()), nil, nil, &lCopy)
+						e.recordViolation(ctx, &pending, rule, client.BackendTarget(l.BlockedID()), nil, nil, &lCopy)
 					}
 				}
 			}
@@ -248,7 +248,7 @@ func (e *Engine) Evaluate(ctx context.Context, snap Snapshot) {
 	e.violations.Prune()
 }
 
-func (e *Engine) recordViolation(ctx context.Context, pending *[]pendingAction, rule *Rule, target db.Target, qSnap *db.Query, tSnap *db.Transaction, lSnap *db.Lock) {
+func (e *Engine) recordViolation(ctx context.Context, pending *[]pendingAction, rule *Rule, target client.Target, qSnap *client.Query, tSnap *client.Transaction, lSnap *client.Lock) {
 	now := time.Now()
 
 	v := Violation{
@@ -413,7 +413,7 @@ func (e *Engine) flush(ctx context.Context, pending []pendingAction) {
 
 // execute runs the rule's action against the target and appends the outcome
 // to the violation's log. It returns the message for display.
-func (e *Engine) execute(ctx context.Context, rule *Rule, target db.Target, vid uint64, manual bool) string {
+func (e *Engine) execute(ctx context.Context, rule *Rule, target client.Target, vid uint64, manual bool) string {
 	msg, _ := e.run(ctx, rule, target, vid, manual)
 	return msg
 }
@@ -421,11 +421,11 @@ func (e *Engine) execute(ctx context.Context, rule *Rule, target db.Target, vid 
 // run is execute that also reports whether the action counts against the
 // caps: false when nothing was signaled because the target was gone, could not
 // be verified, or a guard refused it at signal time.
-func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint64, manual bool) (string, bool) {
+func (e *Engine) run(ctx context.Context, rule *Rule, target client.Target, vid uint64, manual bool) (string, bool) {
 	pid := target.Backend.PID
 	if gated(rule.Action) && e.readOnly {
 		// Automatic actions are dry-run in a read-only profile and never get
-		// here; this and db.ErrReadOnly are the backstops.
+		// here; this and client.ErrReadOnly are the backstops.
 		b := readOnlyBlock()
 		e.violations.AppendSkipOnce(vid, b.skipMessage())
 		return b.skipMessage(), false
@@ -448,9 +448,9 @@ func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.actionTimeout)
 	defer cancel()
 	err := rule.Action.Execute(ctx, e.database, target)
-	var guarded *db.GuardedError
+	var guarded *client.GuardedError
 	switch {
-	case errors.Is(err, db.ErrReadOnly):
+	case errors.Is(err, client.ErrReadOnly):
 		b := readOnlyBlock()
 		e.violations.AppendSkipOnce(vid, b.skipMessage())
 		return b.skipMessage(), false
@@ -459,11 +459,11 @@ func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint
 		e.violations.AppendSkipOnce(vid, b.skipMessage())
 		e.violations.ReleaseCooldown(vid)
 		return b.skipMessage(), false
-	case errors.Is(err, db.ErrBackendGone):
+	case errors.Is(err, client.ErrBackendGone):
 		return e.skip(vid, fmt.Sprintf("action skipped: target on PID %d is gone or was reused by another backend, transaction or query", pid)), false
-	case errors.Is(err, db.ErrIdentityUnknown):
+	case errors.Is(err, client.ErrIdentityUnknown):
 		return e.skip(vid, unknownIdentity(target)), false
-	case db.IsInsufficientPrivilege(err):
+	case client.IsInsufficientPrivilege(err):
 		msg := fmt.Sprintf("action failed: insufficient privilege to signal PID %d (the monitoring role needs pg_signal_backend or membership in the session's role): %s", pid, err.Error())
 		e.violations.AppendEvents(vid, ViolationEvent{Time: time.Now(), Kind: EventError, Manual: manual, Message: msg})
 		return msg, true
@@ -480,9 +480,9 @@ func (e *Engine) run(ctx context.Context, rule *Rule, target db.Target, vid uint
 // unknownIdentity says why a target could not be verified. A visible session
 // with no transaction or query start (a background worker, or a session that
 // has not run one) has nothing to pin to, and no grant would change that.
-func unknownIdentity(t db.Target) string {
+func unknownIdentity(t client.Target) string {
 	pid := t.Backend.PID
-	if t.Scope != db.ScopeBackend && !t.Backend.BackendStart.IsZero() && t.Backend.BackendStart.Unix() != 0 {
+	if t.Scope != client.ScopeBackend && !t.Backend.BackendStart.IsZero() && t.Backend.BackendStart.Unix() != 0 {
 		return fmt.Sprintf("action skipped: PID %d has no %s start recorded (a background worker, or a session that has not run one), so there is no %s to signal", pid, t.Scope, t.Scope)
 	}
 
@@ -518,13 +518,13 @@ func (e *Engine) ManualAction(id uint64) string { return e.manualAction(id, nil)
 // ManualActionExpecting is ManualAction for a caller that showed the target to
 // a person first (a confirmation): it refuses, sending nothing, unless the
 // violation's action and target are still exactly the ones that were shown.
-func (e *Engine) ManualActionExpecting(id uint64, action string, target db.Target) string {
+func (e *Engine) ManualActionExpecting(id uint64, action string, target client.Target) string {
 	return e.manualAction(id, &expectation{action: action, target: target})
 }
 
 type expectation struct {
 	action string
-	target db.Target
+	target client.Target
 }
 
 func (e *Engine) manualAction(id uint64, want *expectation) string {
@@ -671,21 +671,21 @@ func liveSet(snap Snapshot) LiveSet {
 	// A resource whose fetch failed keeps a nil map: its liveness is unknown.
 	var live LiveSet
 	if snap.QueriesErr == nil {
-		live.Queries = make(map[db.TargetKey]bool, len(snap.Queries))
+		live.Queries = make(map[client.TargetKey]bool, len(snap.Queries))
 		for _, q := range snap.Queries {
-			live.Queries[db.QueryTarget(q.ID(), q.QueryStart).Key()] = true
+			live.Queries[client.QueryTarget(q.ID(), q.QueryStart).Key()] = true
 		}
 	}
 	if snap.TransactionsErr == nil {
-		live.Transactions = make(map[db.TargetKey]bool, len(snap.Transactions))
+		live.Transactions = make(map[client.TargetKey]bool, len(snap.Transactions))
 		for _, t := range snap.Transactions {
-			live.Transactions[db.TransactionTarget(t.ID(), t.XactStart).Key()] = true
+			live.Transactions[client.TransactionTarget(t.ID(), t.XactStart).Key()] = true
 		}
 	}
 	if snap.LocksErr == nil {
-		live.Locks = make(map[db.TargetKey]bool, len(snap.Locks))
+		live.Locks = make(map[client.TargetKey]bool, len(snap.Locks))
 		for _, l := range snap.Locks {
-			live.Locks[db.BackendTarget(l.BlockedID()).Key()] = true
+			live.Locks[client.BackendTarget(l.BlockedID()).Key()] = true
 		}
 	}
 	return live
@@ -693,7 +693,7 @@ func liveSet(snap Snapshot) LiveSet {
 
 // --- Activation builders ---
 
-func queryActivation(q db.Query) map[string]any {
+func queryActivation(q client.Query) map[string]any {
 	return map[string]any{
 		"pid":             int64(q.PID),
 		"user":            q.User,
@@ -715,7 +715,7 @@ func queryActivation(q db.Query) map[string]any {
 	}
 }
 
-func transactionActivation(t db.Transaction) map[string]any {
+func transactionActivation(t client.Transaction) map[string]any {
 	return map[string]any{
 		"pid":            int64(t.PID),
 		"user":           t.User,
@@ -730,7 +730,7 @@ func transactionActivation(t db.Transaction) map[string]any {
 	}
 }
 
-func lockActivation(l db.Lock) map[string]any {
+func lockActivation(l client.Lock) map[string]any {
 	return map[string]any{
 		"blocked_pid":           int64(l.BlockedPID),
 		"blocking_pid":          int64(l.BlockingPID),

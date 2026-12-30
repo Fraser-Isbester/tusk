@@ -9,7 +9,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -48,7 +48,7 @@ var _ = Describe("EventSink", func() {
 	)
 
 	BeforeEach(func() {
-		engine = rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 100), rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}))
+		engine = rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 100), rules.WithDirectory(&fakeDirectory{roles: []client.RoleAttr{{Name: "app_user"}}}))
 		sink = &recordingSink{}
 		engine.SetEventSink(sink)
 	})
@@ -57,7 +57,7 @@ var _ = Describe("EventSink", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log", Cooldown: "1m",
 		}, false)})
-		snap := rules.Snapshot{Queries: []db.Query{activeQuery(1)}}
+		snap := rules.Snapshot{Queries: []client.Query{activeQuery(1)}}
 
 		engine.Evaluate(ctx, snap)
 		engine.Evaluate(ctx, snap) // in cooldown: nothing new
@@ -77,7 +77,7 @@ var _ = Describe("EventSink", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "terminate", DryRun: true,
 		}, false)})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(1)}})
 
 		Expect(sink.kinds()).To(Equal([]rules.EventKind{rules.EventDetected, rules.EventAction}))
 		for _, s := range sink.seen {
@@ -90,7 +90,7 @@ var _ = Describe("EventSink", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log",
 		}, false)})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(1)}})
 		engine.Evaluate(ctx, rules.Snapshot{})
 		engine.Evaluate(ctx, rules.Snapshot{})
 
@@ -106,7 +106,7 @@ var _ = Describe("EventSink", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log", DryRun: true,
 		}, false)})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(1)}})
 		before := len(sink.seen)
 
 		engine.ManualAction(engine.ViolatedPIDs()[1].ID())
@@ -118,7 +118,7 @@ var _ = Describe("EventSink", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log", Cooldown: "1m",
 		}, false)})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(1)}})
 
 		Expect(sink.seen).NotTo(BeEmpty())
 		for i, s := range sink.seen {
@@ -133,7 +133,7 @@ var _ = Describe("EventSink", func() {
 		r := compile(rules.RuleConfig{Name: "r", Resource: "query", When: "true", Action: "log"}, false)
 		r.Action = failingAction{}
 		engine.UpdateRules([]rules.Rule{r})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(1)}})
 
 		Expect(sink.kinds()).To(Equal([]rules.EventKind{rules.EventDetected, rules.EventAction, rules.EventError}))
 		Expect(sink.seen[2].e.Message).To(ContainSubstring("boom"))
@@ -143,7 +143,7 @@ var _ = Describe("EventSink", func() {
 		r := compile(rules.RuleConfig{Name: "r", Resource: "query", When: "true", Action: "log", DryRun: true}, false)
 		r.Action = failingAction{}
 		engine.UpdateRules([]rules.Rule{r})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(1)}})
 		engine.ManualAction(engine.ViolatedPIDs()[1].ID())
 
 		for i, s := range sink.seen {
@@ -157,7 +157,7 @@ var _ = Describe("EventSink", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log",
 		}, false)})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(1)}})
 
 		engine.SetEventSink(sink)
 		Expect(sink.seen).To(BeEmpty())
@@ -169,7 +169,7 @@ var _ = Describe("EventSink", func() {
 		var capEngine *rules.Engine
 
 		BeforeEach(func() {
-			capEngine = rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 2), rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}))
+			capEngine = rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 2), rules.WithDirectory(&fakeDirectory{roles: []client.RoleAttr{{Name: "app_user"}}}))
 			capEngine.SetEventSink(sink)
 			capEngine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 				Name: "r", Resource: "query", When: "true", Action: "log", Cooldown: "1h",
@@ -188,7 +188,7 @@ var _ = Describe("EventSink", func() {
 		}
 
 		It("closes an active violation it must evict, exactly once", func() {
-			capEngine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1), activeQuery(2), activeQuery(3)}})
+			capEngine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(1), activeQuery(2), activeQuery(3)}})
 
 			var evicted []sunk
 			for _, s := range sink.seen {
@@ -223,9 +223,9 @@ var _ = Describe("EventSink", func() {
 		})
 
 		It("evicts inactive violations first, without a second closed event", func() {
-			capEngine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1), activeQuery(2)}})
-			capEngine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(2)}}) // pid 1 closes
-			capEngine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(2), activeQuery(3)}})
+			capEngine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(1), activeQuery(2)}})
+			capEngine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(2)}}) // pid 1 closes
+			capEngine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(2), activeQuery(3)}})
 
 			// pid 2 stayed active and was never evicted.
 			Expect(capEngine.ViolatedPIDs()).To(HaveKey(2))
@@ -253,7 +253,7 @@ var _ = Describe("EventSink", func() {
 			Name: "r", Resource: "query", When: "true", Action: "log",
 		}, false)})
 		Expect(func() {
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1)}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(1)}})
 			engine.Evaluate(ctx, rules.Snapshot{})
 			engine.ManualAction(engine.ViolatedPIDs()[1].ID())
 		}).NotTo(Panic())
@@ -264,7 +264,7 @@ var _ = Describe("EventSink", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log", DryRun: true,
 		}, false)})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(1)}})
 
 		var wg sync.WaitGroup
 		for range 4 {
@@ -278,7 +278,7 @@ var _ = Describe("EventSink", func() {
 			go func() {
 				defer wg.Done()
 				for i := range 50 {
-					engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1 + i%2)}})
+					engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(1 + i%2)}})
 				}
 			}()
 			go func() {
@@ -307,5 +307,7 @@ var _ = Describe("EventSink", func() {
 
 type failingAction struct{}
 
-func (failingAction) Execute(context.Context, db.Source, db.Target) error { return errors.New("boom") }
-func (failingAction) Name() string                                        { return "terminate" }
+func (failingAction) Execute(context.Context, client.Source, client.Target) error {
+	return errors.New("boom")
+}
+func (failingAction) Name() string { return "terminate" }

@@ -10,8 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/config"
-	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/session"
 )
 
@@ -80,14 +80,14 @@ func runDoctor(ctx context.Context, args []string, profileFlag, format string, s
 	problems := caps.Problems()
 	if format == "json" {
 		if problems == nil {
-			problems = []db.Problem{}
+			problems = []client.Problem{}
 		}
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(struct {
-			OK           bool            `json:"ok"`
-			Capabilities db.Capabilities `json:"capabilities"`
-			Problems     []db.Problem    `json:"problems"`
+			OK           bool                `json:"ok"`
+			Capabilities client.Capabilities `json:"capabilities"`
+			Problems     []client.Problem    `json:"problems"`
 		}{len(problems) == 0, caps, problems})
 	} else {
 		writeDoctorText(stdout, caps)
@@ -98,12 +98,12 @@ func runDoctor(ctx context.Context, args []string, profileFlag, format string, s
 	return doctorOK
 }
 
-func writeDoctorText(w io.Writer, caps db.Capabilities) {
+func writeDoctorText(w io.Writer, caps client.Capabilities) {
 	role := "primary"
 	if caps.InRecovery {
 		role = "standby (in recovery)"
 	}
-	_, _ = fmt.Fprintf(w, "tusk doctor: role %s, server_version_num %d, %s", db.QuoteIdent(caps.User), caps.ServerVersionNum, role)
+	_, _ = fmt.Fprintf(w, "tusk doctor: role %s, server_version_num %d, %s", client.QuoteIdent(caps.User), caps.ServerVersionNum, role)
 	if caps.Superuser {
 		_, _ = fmt.Fprint(w, ", superuser")
 	}

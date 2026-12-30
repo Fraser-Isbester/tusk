@@ -18,13 +18,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/fraser-isbester/tusk/internal/audit"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/connect"
-	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/notify"
 	"github.com/fraser-isbester/tusk/internal/rules"
-	"github.com/fraser-isbester/tusk/internal/snapshot"
 	"github.com/fraser-isbester/tusk/internal/version"
+	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
 func main() {
@@ -84,7 +84,7 @@ func main() {
 			}
 			defer func() { _ = closeTunnel() }()
 
-			database, err := db.New(target.DSN, append(target.Options(), profile.DBOptions()...)...)
+			database, err := client.New(target.DSN, append(target.Options(), profile.DBOptions()...)...)
 			if err != nil {
 				return fmt.Errorf("connecting to database: %w", err)
 			}
@@ -262,15 +262,15 @@ func openAudit(path string, stdout io.Writer) (io.Writer, func() error, func() e
 	return f, f.Close, f.Reopen, nil
 }
 
-// snapshotter is the poller's data source. *db.DB satisfies it; a fake is used
+// snapshotter is the poller's data source. *client.DB satisfies it; a fake is used
 // in tests so the daemon's loop is testable without a real database.
-type snapshotter = snapshot.Source
+type snapshotter = watch.Source
 
 // runDaemon polls the database on interval and evaluates rules once per
 // snapshot until ctx is canceled (the caller wires ctx to SIGINT/SIGTERM).
 // obs, if non-nil, is told about every completed tick.
 func runDaemon(ctx context.Context, engine *rules.Engine, source snapshotter, interval time.Duration, obs tickObserver) error {
-	poller := snapshot.NewPoller(source, interval)
+	poller := watch.NewPoller(source, interval)
 	snaps, unsubscribe := poller.Subscribe()
 	defer unsubscribe()
 
@@ -307,7 +307,7 @@ func runDaemon(ctx context.Context, engine *rules.Engine, source snapshotter, in
 // evaluate runs the engine against one snapshot. Fetch errors for a single
 // resource are logged and that resource is skipped for the tick: a transient
 // database blip should not crash the daemon.
-func evaluate(ctx context.Context, engine *rules.Engine, snap snapshot.Snapshot) tickResult {
+func evaluate(ctx context.Context, engine *rules.Engine, snap watch.Snapshot) tickResult {
 	start := time.Now()
 	res := tickResult{
 		QueriesErr:      snap.QueriesErr,

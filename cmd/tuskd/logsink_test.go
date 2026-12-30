@@ -8,7 +8,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -27,7 +27,7 @@ var _ = Describe("logSink", func() {
 
 		next := &captureSink{}
 		l := logSink{next: next}
-		v := rules.Violation{RuleName: "r", Target: db.BackendTarget(db.BackendID{PID: 4}), ActionName: "terminate"}
+		v := rules.Violation{RuleName: "r", Target: client.BackendTarget(client.BackendID{PID: 4}), ActionName: "terminate"}
 		for _, k := range []rules.EventKind{rules.EventDetected, rules.EventSent, rules.EventError} {
 			l.ViolationEvent(v, rules.ViolationEvent{Kind: k, Message: "m"})
 		}

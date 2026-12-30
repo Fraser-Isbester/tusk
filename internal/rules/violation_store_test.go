@@ -6,7 +6,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -21,7 +21,7 @@ var _ = Describe("ViolationStore", func() {
 		return rules.Violation{
 			RuleName:     ruleName,
 			ResourceType: rules.ResourceQuery,
-			Target:       db.QueryTarget(db.BackendID{PID: pid}, time.Time{}),
+			Target:       client.QueryTarget(client.BackendID{PID: pid}, time.Time{}),
 			Expression:   "duration > duration('5s')",
 			ActionName:   "cancel",
 			Active:       true,
@@ -32,11 +32,11 @@ var _ = Describe("ViolationStore", func() {
 	}
 
 	live := func(pids ...int) rules.LiveSet {
-		m := map[db.TargetKey]bool{}
+		m := map[client.TargetKey]bool{}
 		for _, p := range pids {
-			m[db.QueryTarget(db.BackendID{PID: p}, time.Time{}).Key()] = true
+			m[client.QueryTarget(client.BackendID{PID: p}, time.Time{}).Key()] = true
 		}
-		return rules.LiveSet{Queries: m, Transactions: map[db.TargetKey]bool{}, Locks: map[db.TargetKey]bool{}}
+		return rules.LiveSet{Queries: m, Transactions: map[client.TargetKey]bool{}, Locks: map[client.TargetKey]bool{}}
 	}
 
 	Describe("AppendEvents", func() {
@@ -180,24 +180,24 @@ var _ = Describe("ViolationStore", func() {
 
 	Describe("identity beyond the PID", func() {
 		t0 := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
-		backend := func(_ int, start time.Time) db.BackendID { return db.BackendID{PID: 7, BackendStart: start} }
-		violation := func(rule string, rt rules.ResourceType, target db.Target) rules.Violation {
+		backend := func(_ int, start time.Time) client.BackendID { return client.BackendID{PID: 7, BackendStart: start} }
+		violation := func(rule string, rt rules.ResourceType, target client.Target) rules.Violation {
 			v := makeViolation(rule, target.Backend.PID)
 			v.ResourceType = rt
 			v.Target = target
 			return v
 		}
-		queryLive := func(targets ...db.Target) rules.LiveSet {
-			m := map[db.TargetKey]bool{}
+		queryLive := func(targets ...client.Target) rules.LiveSet {
+			m := map[client.TargetKey]bool{}
 			for _, t := range targets {
 				m[t.Key()] = true
 			}
-			return rules.LiveSet{Queries: m, Transactions: map[db.TargetKey]bool{}, Locks: map[db.TargetKey]bool{}}
+			return rules.LiveSet{Queries: m, Transactions: map[client.TargetKey]bool{}, Locks: map[client.TargetKey]bool{}}
 		}
 
 		It("keeps one violation per backend start for the same PID, and closes only the old one", func() {
-			oldT := db.QueryTarget(backend(7, t0), t0)
-			newT := db.QueryTarget(backend(7, t0.Add(time.Hour)), t0)
+			oldT := client.QueryTarget(backend(7, t0), t0)
+			newT := client.QueryTarget(backend(7, t0.Add(time.Hour)), t0)
 			store.RecordOrUpdate(violation("r", rules.ResourceQuery, oldT), 0)
 			store.RecordOrUpdate(violation("r", rules.ResourceQuery, newT), 0)
 			Expect(store.Recent()).To(HaveLen(2))
@@ -211,8 +211,8 @@ var _ = Describe("ViolationStore", func() {
 		})
 
 		It("applies cooldown per target, not per PID", func() {
-			a := db.QueryTarget(backend(7, t0), t0)
-			b := db.QueryTarget(backend(7, t0.Add(time.Hour)), t0)
+			a := client.QueryTarget(backend(7, t0), t0)
+			b := client.QueryTarget(backend(7, t0.Add(time.Hour)), t0)
 			_, act := store.RecordOrUpdate(violation("r", rules.ResourceQuery, a), time.Hour)
 			Expect(act).To(BeTrue())
 			_, act = store.RecordOrUpdate(violation("r", rules.ResourceQuery, a), time.Hour)
@@ -223,8 +223,8 @@ var _ = Describe("ViolationStore", func() {
 
 		It("keys transaction violations on xact_start", func() {
 			id := backend(7, t0)
-			first := db.TransactionTarget(id, t0.Add(time.Second))
-			second := db.TransactionTarget(id, t0.Add(time.Minute))
+			first := client.TransactionTarget(id, t0.Add(time.Second))
+			second := client.TransactionTarget(id, t0.Add(time.Minute))
 			store.RecordOrUpdate(violation("r", rules.ResourceTransaction, first), 0)
 			store.RecordOrUpdate(violation("r", rules.ResourceTransaction, first), 0)
 			Expect(store.Recent()).To(HaveLen(1))
@@ -234,16 +234,16 @@ var _ = Describe("ViolationStore", func() {
 
 		It("keys query violations on query_start", func() {
 			id := backend(7, t0)
-			store.RecordOrUpdate(violation("r", rules.ResourceQuery, db.QueryTarget(id, t0)), 0)
-			store.RecordOrUpdate(violation("r", rules.ResourceQuery, db.QueryTarget(id, t0.Add(time.Second))), 0)
+			store.RecordOrUpdate(violation("r", rules.ResourceQuery, client.QueryTarget(id, t0)), 0)
+			store.RecordOrUpdate(violation("r", rules.ResourceQuery, client.QueryTarget(id, t0.Add(time.Second))), 0)
 			Expect(store.Recent()).To(HaveLen(2))
 		})
 
 		It("closes each violation against its own resource type's snapshot", func() {
 			id := backend(7, t0)
-			qT := db.QueryTarget(id, t0)
-			xT := db.TransactionTarget(id, t0)
-			lT := db.BackendTarget(id)
+			qT := client.QueryTarget(id, t0)
+			xT := client.TransactionTarget(id, t0)
+			lT := client.BackendTarget(id)
 			store.RecordOrUpdate(violation("q", rules.ResourceQuery, qT), 0)
 			store.RecordOrUpdate(violation("x", rules.ResourceTransaction, xT), 0)
 			store.RecordOrUpdate(violation("l", rules.ResourceLock, lT), 0)
@@ -259,12 +259,12 @@ var _ = Describe("ViolationStore", func() {
 
 		It("leaves a resource's violations alone when its fetch failed (nil set), and closes them for an empty one", func() {
 			id := backend(7, t0)
-			store.RecordOrUpdate(violation("x", rules.ResourceTransaction, db.TransactionTarget(id, t0)), 0)
+			store.RecordOrUpdate(violation("x", rules.ResourceTransaction, client.TransactionTarget(id, t0)), 0)
 
-			store.MarkActive(rules.LiveSet{Queries: map[db.TargetKey]bool{}, Locks: map[db.TargetKey]bool{}}) // Transactions nil
+			store.MarkActive(rules.LiveSet{Queries: map[client.TargetKey]bool{}, Locks: map[client.TargetKey]bool{}}) // Transactions nil
 			Expect(store.Recent()[0].Active).To(BeTrue())
 
-			store.MarkActive(rules.LiveSet{Transactions: map[db.TargetKey]bool{}})
+			store.MarkActive(rules.LiveSet{Transactions: map[client.TargetKey]bool{}})
 			Expect(store.Recent()[0].Active).To(BeFalse())
 		})
 	})

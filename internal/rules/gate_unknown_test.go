@@ -9,7 +9,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -18,20 +18,20 @@ import (
 type targetExec struct {
 	countingExec
 	mu2     sync.Mutex
-	targets []db.Target
+	targets []client.Target
 }
 
-func (t *targetExec) Execute(ctx context.Context, d db.Source, tg db.Target) error {
+func (t *targetExec) Execute(ctx context.Context, d client.Source, tg client.Target) error {
 	t.mu2.Lock()
 	t.targets = append(t.targets, tg)
 	t.mu2.Unlock()
 	return t.countingExec.Execute(ctx, d, tg)
 }
 
-func (t *targetExec) got() []db.Target {
+func (t *targetExec) got() []client.Target {
 	t.mu2.Lock()
 	defer t.mu2.Unlock()
-	return append([]db.Target(nil), t.targets...)
+	return append([]client.Target(nil), t.targets...)
 }
 
 // An executor the engine has never heard of (a future webhook, a renamed
@@ -53,7 +53,7 @@ var _ = Describe("An unknown action", func() {
 		all := append([]rules.Option{
 			rules.WithRetention(5*time.Minute, 100),
 			rules.WithSafety(safety),
-			rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}),
+			rules.WithDirectory(&fakeDirectory{roles: []client.RoleAttr{{Name: "app_user"}}}),
 			rules.WithActionGate(gate),
 		}, opts...)
 		return rules.NewEngine([]rules.Rule{r}, nil, all...)
@@ -64,7 +64,7 @@ var _ = Describe("An unknown action", func() {
 
 	It("is offered to the gate before it runs", func() {
 		engine := build(rules.Safety{})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(7)}})
 
 		Expect(gate.actions).To(Equal([]string{"webhook"}))
 		Expect(exec.count()).To(Equal(1))
@@ -73,7 +73,7 @@ var _ = Describe("An unknown action", func() {
 	It("does not run when the gate refuses", func() {
 		gate.set(errors.New("no audit"))
 		engine := build(rules.Safety{})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(7)}})
 
 		Expect(exec.count()).To(BeZero())
 		Expect(engine.RecentViolations()[0].LastEvent().Kind).To(Equal(rules.EventSkipped))
@@ -81,7 +81,7 @@ var _ = Describe("An unknown action", func() {
 
 	It("counts against the per-tick cap", func() {
 		engine := build(rules.Safety{MaxActionsPerTick: 1})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7), activeQuery(8), activeQuery(9)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(7), activeQuery(8), activeQuery(9)}})
 
 		Expect(exec.count()).To(Equal(1))
 		Expect(gate.calls()).To(Equal(1), "a suppressed action is never offered to the gate")
@@ -91,7 +91,7 @@ var _ = Describe("An unknown action", func() {
 		engine := build(rules.Safety{})
 		q := activeQuery(7)
 		q.BackendType = "walsender"
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{q}})
 
 		Expect(exec.count()).To(BeZero())
 		Expect(gate.calls()).To(BeZero())
@@ -99,7 +99,7 @@ var _ = Describe("An unknown action", func() {
 
 	It("is refused by a read-only engine", func() {
 		engine := build(rules.Safety{}, rules.WithReadOnly())
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(7)}})
 		Expect(exec.count()).To(BeZero())
 
 		v := engine.RecentViolations()[0]
@@ -113,8 +113,8 @@ var _ = Describe("An unknown action", func() {
 		var engine *rules.Engine
 		var v rules.Violation
 
-		fire := func(q db.Query) string {
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q}})
+		fire := func(q client.Query) string {
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{q}})
 			Expect(exec.count()).To(BeZero(), "the dry-run tick sends nothing")
 			Expect(gate.calls()).To(BeZero())
 			v = engine.RecentViolations()[0]
@@ -159,7 +159,7 @@ var _ = Describe("An unknown action", func() {
 		engine := buildNamed("log", false, rules.Safety{MaxActionsPerTick: 1})
 		q := activeQuery(7)
 		q.BackendType = "walsender"
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q, activeQuery(8), activeQuery(9)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{q, activeQuery(8), activeQuery(9)}})
 
 		Expect(exec.count()).To(Equal(1), "the walsender is refused and the cap leaves one of the two clients")
 		Expect(gate.actions).To(Equal([]string{"log"}), "only the one that ran was offered to the gate")
@@ -167,7 +167,7 @@ var _ = Describe("An unknown action", func() {
 	})
 
 	Describe("the signal-time guard", func() {
-		check := func(tg db.Target) {
+		check := func(tg client.Target) {
 			GinkgoHelper()
 			Expect(tg.Guard.ClientBackendOnly).To(BeTrue())
 			Expect(tg.Guard.ExpectApp).NotTo(BeNil(), "the app name the guards saw is pinned")
@@ -183,14 +183,14 @@ var _ = Describe("An unknown action", func() {
 
 		It("is set on the target an unknown executor gets from the automatic path", func() {
 			engine, te := build(false)
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(7)}})
 			Expect(te.got()).To(HaveLen(1))
 			check(te.got()[0])
 		})
 
 		It("is set on the target an unknown executor gets from the manual path", func() {
 			engine, te := build(true)
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(7)}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(7)}})
 			Expect(te.got()).To(BeEmpty())
 			engine.ManualAction(engine.RecentViolations()[0].ID())
 			Expect(te.got()).To(HaveLen(1))
@@ -204,7 +204,7 @@ var _ = Describe("An unknown action", func() {
 			rules.WithSafety(rules.Safety{MaxActionsPerTick: 1}), rules.WithActionGate(gate))
 		q := activeQuery(7)
 		q.BackendType = "walsender"
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q, activeQuery(8), activeQuery(9)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{q, activeQuery(8), activeQuery(9)}})
 
 		Expect(gate.calls()).To(BeZero())
 		for _, v := range engine.RecentViolations() {

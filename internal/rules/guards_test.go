@@ -7,7 +7,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -19,7 +19,7 @@ var _ = Describe("Guards", func() {
 	}
 	dir := func() *fakeDirectory {
 		return &fakeDirectory{
-			roles: []db.RoleAttr{
+			roles: []client.RoleAttr{
 				{Name: "app_user"}, {Name: "root", Superuser: true}, {Name: "repl", Replication: true},
 			},
 			own: map[int]bool{99: true},
@@ -73,8 +73,8 @@ var _ = Describe("Guards", func() {
 
 	It("puts the same protections on the target for the signal statement", func() {
 		Expect(rules.NewGuards(rules.DefaultSafety(), dir()).SignalGuard()).To(Equal(
-			db.Guard{ClientBackendOnly: true, NotSuperuser: true, NotReplication: true}))
-		Expect(rules.NewGuards(rules.Safety{}, dir()).SignalGuard()).To(Equal(db.Guard{ClientBackendOnly: true}))
+			client.Guard{ClientBackendOnly: true, NotSuperuser: true, NotReplication: true}))
+		Expect(rules.NewGuards(rules.Safety{}, dir()).SignalGuard()).To(Equal(client.Guard{ClientBackendOnly: true}))
 	})
 
 	It("is the engine's own check", func() {
@@ -87,10 +87,10 @@ var _ = Describe("Guards", func() {
 	})
 
 	It("names the guard behind a signal-time refusal", func() {
-		Expect(rules.GuardedRefusal(&db.GuardedError{PID: 1, Reason: "superuser"}).Guard).To(Equal("protect.superusers"))
-		Expect(rules.GuardedRefusal(&db.GuardedError{PID: 1, Reason: "replication"}).Guard).To(Equal("protect.replication"))
-		Expect(rules.GuardedRefusal(&db.GuardedError{PID: 1, Reason: "backend_type"}).Guard).To(Equal("backend_type"))
-		Expect(rules.GuardedRefusal(&db.GuardedError{PID: 1, Reason: "role_unknown"}).Guard).To(Equal("role_lookup"))
+		Expect(rules.GuardedRefusal(&client.GuardedError{PID: 1, Reason: "superuser"}).Guard).To(Equal("protect.superusers"))
+		Expect(rules.GuardedRefusal(&client.GuardedError{PID: 1, Reason: "replication"}).Guard).To(Equal("protect.replication"))
+		Expect(rules.GuardedRefusal(&client.GuardedError{PID: 1, Reason: "backend_type"}).Guard).To(Equal("backend_type"))
+		Expect(rules.GuardedRefusal(&client.GuardedError{PID: 1, Reason: "role_unknown"}).Guard).To(Equal("role_lookup"))
 	})
 })
 
@@ -101,11 +101,11 @@ var _ = Describe("ManualActionExpecting", func() {
 	)
 	BeforeEach(func() {
 		engine = rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 100),
-			rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}))
+			rules.WithDirectory(&fakeDirectory{roles: []client.RoleAttr{{Name: "app_user"}}}))
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "copilot", Resource: "query", When: "true", Action: "log", DryRun: true,
 		}, false)})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(3)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(3)}})
 	})
 
 	It("finds a violation by id", func() {

@@ -4,7 +4,7 @@ package main
 // and prints what they would act on, without acting.
 //
 // Safety is structural: this file depends only on rules.Source (three read
-// methods) and rules.Preview. It does not import internal/db, construct an
+// methods) and rules.Preview. It does not import internal/client, construct an
 // rules.Engine, or reference any Executor, so no code path here can cancel or
 // terminate a backend. A spec parses this file and fails if that changes.
 

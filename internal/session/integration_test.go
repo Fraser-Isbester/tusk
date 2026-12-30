@@ -8,8 +8,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/config"
-	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/pgtest"
 	"github.com/fraser-isbester/tusk/internal/session"
 )
@@ -52,7 +52,7 @@ var _ = Describe("Opener.Open against PostgreSQL", Label("integration"), Ordered
 	currentDatabase := func(s *session.Session) string {
 		GinkgoHelper()
 		var name string
-		Expect(s.Source.(*db.DB).Pool().QueryRow(ctx, "SELECT current_database()").Scan(&name)).To(Succeed())
+		Expect(s.Source.(*client.DB).Pool().QueryRow(ctx, "SELECT current_database()").Scan(&name)).To(Succeed())
 		return name
 	}
 
@@ -90,7 +90,7 @@ var _ = Describe("Opener.Open against PostgreSQL", Label("integration"), Ordered
 		// mid-statement.
 		DeferCleanup(func() {
 			for _, c := range []*pgx.Conn{ca, cb} {
-				_, _ = sb.Source.(*db.DB).Pool().Exec(ctx, "SELECT pg_cancel_backend($1)", c.PgConn().PID())
+				_, _ = sb.Source.(*client.DB).Pool().Exec(ctx, "SELECT pg_cancel_backend($1)", c.PgConn().PID())
 			}
 			Eventually(doneA).Should(Receive())
 			Eventually(doneB).Should(Receive())

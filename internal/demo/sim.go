@@ -1,5 +1,5 @@
 // Package demo is a simulated PostgreSQL server for `tusk --demo`: a
-// deterministic, in-memory implementation of db.Source that the views, the
+// deterministic, in-memory implementation of client.Source that the views, the
 // poller and the rules engine read exactly as they read a real server.
 //
 // The simulation runs on a virtual clock. Nothing in it reads the wall clock or

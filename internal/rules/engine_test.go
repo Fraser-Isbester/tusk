@@ -7,7 +7,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -34,9 +34,9 @@ var _ = Describe("Engine", func() {
 			engine.UpdateRules([]rules.Rule{r})
 
 			snap := rules.Snapshot{
-				Queries: []db.Query{
+				Queries: []client.Query{
 					{
-						ResourceBase: db.ResourceBase{PID: 42, State: "active"},
+						ResourceBase: client.ResourceBase{PID: 42, State: "active"},
 						Duration:     5 * time.Second,
 						QueryText:    "SELECT pg_sleep(5)",
 					},
@@ -55,9 +55,9 @@ var _ = Describe("Engine", func() {
 			engine.UpdateRules([]rules.Rule{r})
 
 			snap := rules.Snapshot{
-				Queries: []db.Query{
+				Queries: []client.Query{
 					{
-						ResourceBase: db.ResourceBase{PID: 42, State: "active"},
+						ResourceBase: client.ResourceBase{PID: 42, State: "active"},
 						Duration:     1 * time.Second,
 					},
 				},
@@ -72,8 +72,8 @@ var _ = Describe("Engine", func() {
 			engine.UpdateRules([]rules.Rule{r})
 
 			snap := rules.Snapshot{
-				Queries: []db.Query{
-					{ResourceBase: db.ResourceBase{PID: 1, State: "active"}},
+				Queries: []client.Query{
+					{ResourceBase: client.ResourceBase{PID: 1, State: "active"}},
 				},
 			}
 			engine.Evaluate(context.Background(), snap)
@@ -85,9 +85,9 @@ var _ = Describe("Engine", func() {
 			engine.UpdateRules([]rules.Rule{r})
 
 			snap := rules.Snapshot{
-				Transactions: []db.Transaction{
+				Transactions: []client.Transaction{
 					{
-						ResourceBase: db.ResourceBase{PID: 10, State: "idle in transaction"},
+						ResourceBase: client.ResourceBase{PID: 10, State: "idle in transaction"},
 						XactDuration: 60 * time.Second,
 					},
 				},
@@ -105,7 +105,7 @@ var _ = Describe("Engine", func() {
 			engine.UpdateRules([]rules.Rule{r})
 
 			snap := rules.Snapshot{
-				Locks: []db.Lock{
+				Locks: []client.Lock{
 					{
 						BlockedPID:   20,
 						BlockingPID:  21,
@@ -128,8 +128,8 @@ var _ = Describe("Engine", func() {
 
 			// First tick — PID 42 present
 			snap1 := rules.Snapshot{
-				Queries: []db.Query{
-					{ResourceBase: db.ResourceBase{PID: 42, State: "active"}},
+				Queries: []client.Query{
+					{ResourceBase: client.ResourceBase{PID: 42, State: "active"}},
 				},
 			}
 			engine.Evaluate(context.Background(), snap1)

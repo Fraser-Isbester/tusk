@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 )
 
 // EventKind identifies a type of violation lifecycle event.
@@ -72,16 +72,16 @@ type Violation struct {
 	// and query rules, the transaction or query. For lock rules it is the
 	// blocked backend. PIDs are reused and a pooled backend runs many
 	// transactions and queries, so identity includes the starts.
-	Target     db.Target
+	Target     client.Target
 	Expression string
 	ActionName string
 	Active     bool
 	DryRun     bool
 	Events     []ViolationEvent
 
-	QuerySnap       *db.Query
-	TransactionSnap *db.Transaction
-	LockSnap        *db.Lock
+	QuerySnap       *client.Query
+	TransactionSnap *client.Transaction
+	LockSnap        *client.Lock
 
 	// id identifies the violation inside its store. Callers append events by id
 	// rather than through a pointer into the store's slice, which Prune and the
@@ -114,7 +114,7 @@ func (v Violation) CreatedAt() time.Time {
 
 type violationKey struct {
 	RuleName string
-	Target   db.TargetKey
+	Target   client.TargetKey
 }
 
 func (v *Violation) key() violationKey {
@@ -457,12 +457,12 @@ func (s *ViolationStore) Recent() []Violation {
 // nothing is known and its violations are left as they are; an empty non-nil
 // map means nothing of that type is running.
 type LiveSet struct {
-	Queries      map[db.TargetKey]bool
-	Transactions map[db.TargetKey]bool
-	Locks        map[db.TargetKey]bool
+	Queries      map[client.TargetKey]bool
+	Transactions map[client.TargetKey]bool
+	Locks        map[client.TargetKey]bool
 }
 
-func (l LiveSet) forResource(rt ResourceType) map[db.TargetKey]bool {
+func (l LiveSet) forResource(rt ResourceType) map[client.TargetKey]bool {
 	switch rt {
 	case ResourceQuery:
 		return l.Queries

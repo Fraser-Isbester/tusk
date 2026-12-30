@@ -9,7 +9,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -30,12 +30,12 @@ func compile(cfg rules.RuleConfig, readonly bool) rules.Rule {
 	return built[0]
 }
 
-func activeQuery(pid int) db.Query {
-	return db.Query{ResourceBase: db.ResourceBase{PID: pid, State: "active", BackendType: "client backend", User: "app_user"}, Duration: time.Minute}
+func activeQuery(pid int) client.Query {
+	return client.Query{ResourceBase: client.ResourceBase{PID: pid, State: "active", BackendType: "client backend", User: "app_user"}, Duration: time.Minute}
 }
 
 // Lifecycle semantics of the engine's audit log. The engine is built with a nil
-// *db.DB throughout: only the log action (which ignores the DB) or dry-run rules
+// *client.DB throughout: only the log action (which ignores the DB) or dry-run rules
 // are used, so any accidental real execution would panic the spec.
 var _ = Describe("Engine lifecycle", func() {
 	var (
@@ -45,7 +45,7 @@ var _ = Describe("Engine lifecycle", func() {
 
 	BeforeEach(func() {
 		engine = rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 100),
-			rules.WithDirectory(&fakeDirectory{roles: []db.RoleAttr{{Name: "app_user"}}}))
+			rules.WithDirectory(&fakeDirectory{roles: []client.RoleAttr{{Name: "app_user"}}}))
 	})
 
 	single := func() rules.Violation {
@@ -59,7 +59,7 @@ var _ = Describe("Engine lifecycle", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log",
 		}, false)})
-		snap := rules.Snapshot{Queries: []db.Query{activeQuery(1)}}
+		snap := rules.Snapshot{Queries: []client.Query{activeQuery(1)}}
 
 		for range 3 {
 			engine.Evaluate(ctx, snap)
@@ -76,7 +76,7 @@ var _ = Describe("Engine lifecycle", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log", Cooldown: "1h",
 		}, false)})
-		snap := rules.Snapshot{Queries: []db.Query{activeQuery(1)}}
+		snap := rules.Snapshot{Queries: []client.Query{activeQuery(1)}}
 
 		for range 3 {
 			engine.Evaluate(ctx, snap)
@@ -93,7 +93,7 @@ var _ = Describe("Engine lifecycle", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "terminate", DryRun: true,
 		}, false)})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(1)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(1)}})
 
 		v := single()
 		Expect(v.DryRun).To(BeTrue())
@@ -106,7 +106,7 @@ var _ = Describe("Engine lifecycle", func() {
 			Name: "r", Resource: "transaction", When: "true", Action: "terminate",
 		}, true)})
 		Expect(func() {
-			engine.Evaluate(ctx, rules.Snapshot{Transactions: []db.Transaction{{ResourceBase: db.ResourceBase{PID: 1}}}})
+			engine.Evaluate(ctx, rules.Snapshot{Transactions: []client.Transaction{{ResourceBase: client.ResourceBase{PID: 1}}}})
 		}).NotTo(Panic())
 		Expect(single().DryRun).To(BeTrue())
 	})
@@ -117,7 +117,7 @@ var _ = Describe("Engine lifecycle", func() {
 		}, false)})
 		q := activeQuery(1)
 		q.App = "not-a-number"
-		Expect(func() { engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q}}) }).NotTo(Panic())
+		Expect(func() { engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{q}}) }).NotTo(Panic())
 		Expect(engine.RecentViolations()).To(BeEmpty())
 	})
 
@@ -127,13 +127,13 @@ var _ = Describe("Engine lifecycle", func() {
 			When: "route.startsWith('/admin') && framework == 'rails' && blocked_by == 99",
 		}, false)})
 		hit := activeQuery(1)
-		hit.Comment = db.SQLComment{Route: "/admin/users", Framework: "rails"}
+		hit.Comment = client.SQLComment{Route: "/admin/users", Framework: "rails"}
 		hit.BlockedBy = 99
 		miss := activeQuery(2)
-		miss.Comment = db.SQLComment{Route: "/public", Framework: "rails"}
+		miss.Comment = client.SQLComment{Route: "/public", Framework: "rails"}
 		miss.BlockedBy = 99
 
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{hit, miss}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{hit, miss}})
 		Expect(single().Target.Backend.PID).To(Equal(1))
 	})
 
@@ -142,9 +142,9 @@ var _ = Describe("Engine lifecycle", func() {
 			Name: "r", Resource: "query", When: "true", Action: "log", DryRun: true,
 		}, false)})
 		q := activeQuery(1)
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{q}})
 		q.Duration = 2 * time.Hour
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{q}})
 
 		v := single()
 		Expect(v.QuerySnap).NotTo(BeNil())
@@ -155,9 +155,9 @@ var _ = Describe("Engine lifecycle", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log", DryRun: true,
 		}, false)})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(5)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(5)}})
 		// Next tick PID 5 is still blocking someone, but it is no longer a query.
-		engine.Evaluate(ctx, rules.Snapshot{Locks: []db.Lock{{BlockedPID: 6, BlockingPID: 5}}})
+		engine.Evaluate(ctx, rules.Snapshot{Locks: []client.Lock{{BlockedPID: 6, BlockingPID: 5}}})
 		Expect(engine.ViolatedPIDs()).NotTo(HaveKey(5))
 
 		v := single()
@@ -169,7 +169,7 @@ var _ = Describe("Engine lifecycle", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log", Cooldown: "1h",
 		}, false)})
-		good := rules.Snapshot{Queries: []db.Query{activeQuery(1)}}
+		good := rules.Snapshot{Queries: []client.Query{activeQuery(1)}}
 		engine.Evaluate(ctx, good)
 		// The queries fetch failed: nil slice, non-nil error.
 		engine.Evaluate(ctx, rules.Snapshot{QueriesErr: errors.New("connection reset")})
@@ -186,9 +186,9 @@ var _ = Describe("Engine lifecycle", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log", Cooldown: "1h",
 		}, false)})
-		good := rules.Snapshot{Queries: []db.Query{activeQuery(1)}}
+		good := rules.Snapshot{Queries: []client.Query{activeQuery(1)}}
 		engine.Evaluate(ctx, good)
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{}}) // a real (successful) empty tick closes it
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{}}) // a real (successful) empty tick closes it
 		engine.Evaluate(ctx, good)
 
 		vs := engine.RecentViolations()
@@ -205,9 +205,9 @@ var _ = Describe("Engine lifecycle", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log", DryRun: true,
 		}, false)})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(5)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(5)}})
 		engine.Evaluate(ctx, rules.Snapshot{})
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(5)}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(5)}})
 
 		vs := engine.RecentViolations()
 		Expect(vs).To(HaveLen(2))
@@ -217,22 +217,22 @@ var _ = Describe("Engine lifecycle", func() {
 
 	Describe("backend identity", func() {
 		t0 := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
-		queryAt := func(_ int, start time.Time) db.Query {
+		queryAt := func(_ int, start time.Time) client.Query {
 			q := activeQuery(7)
 			q.BackendStart = start
 			return q
 		}
-		txnAt := func(pid int, x time.Time) db.Transaction {
-			return db.Transaction{ResourceBase: db.ResourceBase{PID: pid, BackendStart: t0}, XactStart: x}
+		txnAt := func(pid int, x time.Time) client.Transaction {
+			return client.Transaction{ResourceBase: client.ResourceBase{PID: pid, BackendStart: t0}, XactStart: x}
 		}
 
 		It("treats a reused PID with a new BackendStart as a new violation without inheriting cooldown", func() {
 			engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 				Name: "r", Resource: "query", When: "true", Action: "log", Cooldown: "1h",
 			}, false)})
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{queryAt(7, t0)}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{queryAt(7, t0)}})
 			// Same PID, different backend, on the very next tick.
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{queryAt(7, t0.Add(time.Minute))}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{queryAt(7, t0.Add(time.Minute))}})
 
 			vs := engine.RecentViolations() // newest first
 			Expect(vs).To(HaveLen(2))
@@ -250,12 +250,12 @@ var _ = Describe("Engine lifecycle", func() {
 			engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 				Name: "r", Resource: "transaction", When: "true", Action: "log", Cooldown: "1h",
 			}, false)})
-			engine.Evaluate(ctx, rules.Snapshot{Transactions: []db.Transaction{txnAt(9, t0.Add(time.Second))}})
-			engine.Evaluate(ctx, rules.Snapshot{Transactions: []db.Transaction{txnAt(9, t0.Add(time.Second))}})
+			engine.Evaluate(ctx, rules.Snapshot{Transactions: []client.Transaction{txnAt(9, t0.Add(time.Second))}})
+			engine.Evaluate(ctx, rules.Snapshot{Transactions: []client.Transaction{txnAt(9, t0.Add(time.Second))}})
 			Expect(engine.RecentViolations()).To(HaveLen(1))
 
 			// T1 committed; the same backend is now in T2.
-			engine.Evaluate(ctx, rules.Snapshot{Transactions: []db.Transaction{txnAt(9, t0.Add(time.Minute))}})
+			engine.Evaluate(ctx, rules.Snapshot{Transactions: []client.Transaction{txnAt(9, t0.Add(time.Minute))}})
 			vs := engine.RecentViolations()
 			Expect(vs).To(HaveLen(2))
 			Expect(vs[0].Target.Start).To(Equal(t0.Add(time.Minute)))
@@ -270,10 +270,10 @@ var _ = Describe("Engine lifecycle", func() {
 			engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 				Name: "r", Resource: "query", When: "true", Action: "log", DryRun: true,
 			}, false)})
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{queryAt(7, t0)}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{queryAt(7, t0)}})
 			newer := queryAt(7, t0)
 			newer.QueryStart = t0.Add(time.Minute)
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{newer}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{newer}})
 
 			vs := engine.RecentViolations()
 			Expect(vs).To(HaveLen(2))
@@ -285,14 +285,14 @@ var _ = Describe("Engine lifecycle", func() {
 			engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 				Name: "r", Resource: "lock", When: "true", Action: "log", DryRun: true,
 			}, false)})
-			lock := db.Lock{BlockedPID: 6, BlockedStart: t0, BlockingPID: 5, BlockingStart: t0}
-			engine.Evaluate(ctx, rules.Snapshot{Locks: []db.Lock{lock}})
+			lock := client.Lock{BlockedPID: 6, BlockedStart: t0, BlockingPID: 5, BlockingStart: t0}
+			engine.Evaluate(ctx, rules.Snapshot{Locks: []client.Lock{lock}})
 			lock.BlockedStart = t0.Add(time.Minute) // PID 6 reused
-			engine.Evaluate(ctx, rules.Snapshot{Locks: []db.Lock{lock}})
+			engine.Evaluate(ctx, rules.Snapshot{Locks: []client.Lock{lock}})
 
 			vs := engine.RecentViolations()
 			Expect(vs).To(HaveLen(2))
-			Expect(vs[0].Target.Backend).To(Equal(db.BackendID{PID: 6, BackendStart: t0.Add(time.Minute)}))
+			Expect(vs[0].Target.Backend).To(Equal(client.BackendID{PID: 6, BackendStart: t0.Add(time.Minute)}))
 			Expect(vs[1].Active).To(BeFalse())
 		})
 	})
@@ -309,7 +309,7 @@ var _ = Describe("Engine lifecycle", func() {
 		})
 
 		It("executes a dry-run rule's action on demand and appends to its log", func() {
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(3)}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(3)}})
 			v := single()
 			Expect(engine.ManualAction(v.ID())).To(Equal("executed log on PID 3"))
 
@@ -325,11 +325,11 @@ var _ = Describe("Engine lifecycle", func() {
 				Name: "copilot", Resource: "transaction", When: "true", Action: "log", DryRun: true,
 			}, false)})
 			t0 := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
-			txn := func(x time.Time) db.Transaction {
-				return db.Transaction{ResourceBase: db.ResourceBase{PID: 4, BackendStart: t0}, XactStart: x}
+			txn := func(x time.Time) client.Transaction {
+				return client.Transaction{ResourceBase: client.ResourceBase{PID: 4, BackendStart: t0}, XactStart: x}
 			}
 			// Both transactions are live, so both violations are open.
-			both := []db.Transaction{txn(t0.Add(time.Second)), txn(t0.Add(time.Minute))}
+			both := []client.Transaction{txn(t0.Add(time.Second)), txn(t0.Add(time.Minute))}
 			engine.Evaluate(ctx, rules.Snapshot{Transactions: both})
 			vs := engine.RecentViolations() // newest first
 			Expect(vs).To(HaveLen(2))
@@ -342,9 +342,9 @@ var _ = Describe("Engine lifecycle", func() {
 		})
 
 		It("refuses a closed violation, and says so in the log", func() {
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(3)}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(3)}})
 			id := single().ID()
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{}}) // the query is over
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{}}) // the query is over
 
 			Expect(engine.ManualAction(id)).To(ContainSubstring("violation closed; target no longer matches"))
 			v := single()
@@ -353,7 +353,7 @@ var _ = Describe("Engine lifecycle", func() {
 		})
 
 		It("refuses, and says so in the log, when the rule was removed", func() {
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(3)}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(3)}})
 			id := single().ID()
 			engine.UpdateRules(nil)
 
@@ -362,7 +362,7 @@ var _ = Describe("Engine lifecycle", func() {
 		})
 
 		It("refuses when the rule's action changed since the violation was recorded", func() {
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{activeQuery(3)}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{activeQuery(3)}})
 			id := single().ID()
 			// terminate with a nil DB would panic if it were executed.
 			engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
@@ -384,7 +384,7 @@ var _ = Describe("Engine lifecycle", func() {
 		engine.UpdateRules([]rules.Rule{compile(rules.RuleConfig{
 			Name: "r", Resource: "query", When: "true", Action: "log",
 		}, false)})
-		snap := rules.Snapshot{Queries: []db.Query{activeQuery(1)}}
+		snap := rules.Snapshot{Queries: []client.Query{activeQuery(1)}}
 
 		var wg sync.WaitGroup
 		wg.Add(2)

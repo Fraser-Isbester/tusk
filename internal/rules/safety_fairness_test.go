@@ -9,7 +9,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -23,7 +23,7 @@ type scriptedAction struct {
 
 func (a *scriptedAction) Name() string { return a.name }
 
-func (a *scriptedAction) Execute(_ context.Context, _ db.Source, t db.Target) error {
+func (a *scriptedAction) Execute(_ context.Context, _ client.Source, t client.Target) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.pids = append(a.pids, t.Backend.PID)
@@ -94,9 +94,9 @@ var _ = Describe("Safety fairness and signal-time outcomes", func() {
 				Expect(action.attempted()).To(Equal([]int{1, 2, 3}))
 				Expect(eventMessages(violationFor(engine, 3), rules.EventSent)).To(HaveLen(1))
 			},
-			Entry("target gone", db.ErrBackendGone),
-			Entry("identity unknown", db.ErrIdentityUnknown),
-			Entry("refused by the guard at signal time", &db.GuardedError{PID: 1, Reason: "superuser"}),
+			Entry("target gone", client.ErrBackendGone),
+			Entry("identity unknown", client.ErrIdentityUnknown),
+			Entry("refused by the guard at signal time", &client.GuardedError{PID: 1, Reason: "superuser"}),
 		)
 
 		It("still counts any other failure", func() {
@@ -155,7 +155,7 @@ var _ = Describe("Safety fairness and signal-time outcomes", func() {
 	Describe("a refusal by the database at signal time", func() {
 		It("records the guard, releases the cooldown and is retried", func() {
 			engine := build(rules.RuleConfig{Cooldown: "1h"}, rules.DefaultSafety(),
-				map[int]error{1: &db.GuardedError{PID: 1, Reason: "superuser"}})
+				map[int]error{1: &client.GuardedError{PID: 1, Reason: "superuser"}})
 			engine.Evaluate(ctx, clientSnap(1))
 			engine.Evaluate(ctx, clientSnap(1))
 			Expect(action.attempted()).To(Equal([]int{1, 1}))
@@ -168,7 +168,7 @@ var _ = Describe("Safety fairness and signal-time outcomes", func() {
 		DescribeTable("names the guard for each reason",
 			func(reason, guard string) {
 				engine := build(rules.RuleConfig{}, rules.DefaultSafety(),
-					map[int]error{1: &db.GuardedError{PID: 1, Reason: reason}})
+					map[int]error{1: &client.GuardedError{PID: 1, Reason: reason}})
 				engine.Evaluate(ctx, clientSnap(1))
 				Expect(violationFor(engine, 1).LastEvent().Message).To(HavePrefix("action skipped: blocked by guard " + guard + ": "))
 			},

@@ -14,22 +14,22 @@ import (
 	. "github.com/onsi/gomega"
 	. "github.com/onsi/gomega/gstruct"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
-func mkQuery(pid int, user, app, state string, d time.Duration, text string) db.Query {
-	return db.Query{
-		ResourceBase: db.ResourceBase{PID: pid, User: user, App: app, Database: "d", State: state,
+func mkQuery(pid int, user, app, state string, d time.Duration, text string) client.Query {
+	return client.Query{
+		ResourceBase: client.ResourceBase{PID: pid, User: user, App: app, Database: "d", State: state,
 			BackendStart: time.Unix(1_700_000_000+int64(pid), 0)},
 		Duration:  d,
 		QueryText: text,
 	}
 }
 
-func mkTxn(pid int, app, state string, d time.Duration, locks int) db.Transaction {
-	return db.Transaction{
-		ResourceBase: db.ResourceBase{PID: pid, User: "u", App: app, Database: "d", State: state,
+func mkTxn(pid int, app, state string, d time.Duration, locks int) client.Transaction {
+	return client.Transaction{
+		ResourceBase: client.ResourceBase{PID: pid, User: "u", App: app, Database: "d", State: state,
 			BackendStart: time.Unix(1_700_000_000+int64(pid), 0)},
 		XactStart:    time.Unix(1_700_001_000+int64(pid), 0),
 		XactDuration: d,
@@ -38,8 +38,8 @@ func mkTxn(pid int, app, state string, d time.Duration, locks int) db.Transactio
 	}
 }
 
-func mkLock(blocked, blocking int, wait time.Duration) db.Lock {
-	return db.Lock{
+func mkLock(blocked, blocking int, wait time.Duration) client.Lock {
+	return client.Lock{
 		BlockedPID: blocked, BlockingPID: blocking, BlockedUser: "bu", BlockingUser: "gu",
 		BlockedApp: "web", BlockingApp: "batch", LockType: "relation", Mode: "AccessExclusiveLock",
 		WaitDuration: wait, BlockedQuery: "ALTER TABLE t ADD COLUMN c int",
@@ -57,16 +57,16 @@ func pids(ms []rules.Match) []int {
 
 var _ = Describe("Preview", func() {
 	snap := rules.Snapshot{
-		Queries: []db.Query{
+		Queries: []client.Query{
 			mkQuery(1, "alice", "web", "active", 10*time.Second, "SELECT 1"),
 			mkQuery(2, "bob", "web", "active", time.Second, "SELECT 2"),
 			mkQuery(3, "alice", "batch", "idle", 0, ""),
 		},
-		Transactions: []db.Transaction{
+		Transactions: []client.Transaction{
 			mkTxn(10, "web", "idle in transaction", 2*time.Minute, 3),
 			mkTxn(11, "web", "active", 5*time.Second, 0),
 		},
-		Locks: []db.Lock{mkLock(20, 21, 30*time.Second), mkLock(22, 21, time.Second)},
+		Locks: []client.Lock{mkLock(20, 21, 30*time.Second), mkLock(22, 21, time.Second)},
 	}
 
 	DescribeTable("returns the matched resources for each resource type",
@@ -126,7 +126,7 @@ var _ = Describe("Preview", func() {
 	It("truncates and flattens long multi-line queries", func() {
 		long := "SELECT\n\t" + strings.Repeat("x", 500)
 		res := rules.Preview(compile(rules.RuleConfig{Name: "q", Resource: "query", Action: "log", When: "true"}, false),
-			rules.Snapshot{Queries: []db.Query{mkQuery(1, "u", "a", "active", 0, long)}})
+			rules.Snapshot{Queries: []client.Query{mkQuery(1, "u", "a", "active", 0, long)}})
 		Expect(res.Matches[0].Query).To(HavePrefix("SELECT xxx"))
 		Expect(res.Matches[0].Query).NotTo(ContainSubstring("\n"))
 		Expect([]rune(res.Matches[0].Query)).To(HaveLen(rules.MaxMatchQueryLen))
@@ -156,7 +156,7 @@ var _ = Describe("Preview", func() {
 
 		It("still reports matches for resources that evaluate cleanly", func() {
 			cfg := rules.RuleConfig{Name: "mixed", Resource: "query", Action: "log", When: "int(app) > 0"}
-			s := rules.Snapshot{Queries: []db.Query{
+			s := rules.Snapshot{Queries: []client.Query{
 				mkQuery(1, "u", "42", "active", 0, ""),
 				mkQuery(2, "u", "web", "active", 0, ""),
 			}}
@@ -167,7 +167,7 @@ var _ = Describe("Preview", func() {
 		})
 
 		It("caps stored samples but counts every error", func() {
-			qs := make([]db.Query, rules.MaxPreviewErrors+15)
+			qs := make([]client.Query, rules.MaxPreviewErrors+15)
 			for i := range qs {
 				qs[i] = mkQuery(i+1, "u", "web", "active", 0, "")
 			}
@@ -193,7 +193,7 @@ var _ = Describe("Preview", func() {
 	It("stops early when its context is canceled", func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		qs := make([]db.Query, 1000)
+		qs := make([]client.Query, 1000)
 		for i := range qs {
 			qs[i] = mkQuery(i+1, "u", "a", "active", 0, "")
 		}

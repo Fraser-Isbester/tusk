@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/connect"
-	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
-// productionRulesTestDeps wires `rules test` to a real database. The *db.DB is
+// productionRulesTestDeps wires `rules test` to a real database. The *client.DB is
 // returned as a rules.Source, so the command itself (rules_test_cmd.go) only
 // ever sees the three read methods.
 func productionRulesTestDeps() rulesTestDeps {
@@ -39,7 +39,7 @@ func openSource(ctx context.Context, p config.Profile, dsn string) (rules.Source
 	if err != nil {
 		return nil, nil, err
 	}
-	database, err := db.New(target.DSN, target.Options()...)
+	database, err := client.New(target.DSN, target.Options()...)
 	if err != nil {
 		_ = closeTunnel()
 		return nil, nil, err

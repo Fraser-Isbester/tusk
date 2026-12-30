@@ -7,7 +7,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/pgtest"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
@@ -28,7 +28,7 @@ var _ = Describe("Read-only profile against PostgreSQL", Label("integration"), f
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { Expect(tmp.Drop(context.Background())).To(Succeed()) })
 
-		database, err := db.New(tmp.DSN, db.WithReadOnly())
+		database, err := client.New(tmp.DSN, client.WithReadOnly())
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(database.Close)
 

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/connect"
-	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -104,7 +104,7 @@ func (o Opener) Open(ctx context.Context, spec Spec) (*Session, error) {
 	var (
 		dsn         string
 		closeTunnel func() error
-		dbOpts      []db.Option
+		dbOpts      []client.Option
 	)
 	if o.Dial != nil {
 		dsn, closeTunnel, err = o.Dial(ctx, spec.Profile)
@@ -121,8 +121,8 @@ func (o Opener) Open(ctx context.Context, spec Spec) (*Session, error) {
 	}
 
 	dbOpts = append(dbOpts, spec.Profile.DBOptions()...)
-	dbOpts = append(dbOpts, db.WithDatabase(spec.Database))
-	database, err := db.New(dsn, dbOpts...)
+	dbOpts = append(dbOpts, client.WithDatabase(spec.Database))
+	database, err := client.New(dsn, dbOpts...)
 	if err != nil {
 		_ = closeTunnel()
 		return nil, err

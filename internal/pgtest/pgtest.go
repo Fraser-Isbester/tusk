@@ -149,7 +149,7 @@ func appendParam(dsn, key, value string) string {
 }
 
 // Client opens a dedicated connection that plays the role of an application
-// backend. Unlike db.New's pool it has no statement_timeout, so it can hold
+// backend. Unlike client.New's pool it has no statement_timeout, so it can hold
 // locks or sleep for as long as a test needs.
 func Client(ctx context.Context, dsn, appName string) (*pgx.Conn, error) {
 	cfg, err := pgx.ParseConfig(dsn)

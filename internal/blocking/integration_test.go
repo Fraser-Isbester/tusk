@@ -9,9 +9,9 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/blocking"
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/pgtest"
-	"github.com/fraser-isbester/tusk/internal/snapshot"
+	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
 // These specs build the forest from a real snapshot of a real server, with
@@ -21,10 +21,10 @@ var _ = Describe("BuildForest against PostgreSQL", Label("integration"), Ordered
 	var (
 		ctx    context.Context
 		tmp    *pgtest.TempDB
-		poller *snapshot.Poller
+		poller *watch.Poller
 	)
 
-	client := func(app string) (*pgx.Conn, int) {
+	dial := func(app string) (*pgx.Conn, int) {
 		GinkgoHelper()
 		conn, err := pgtest.Client(ctx, tmp.DSN, app)
 		Expect(err).NotTo(HaveOccurred())
@@ -45,7 +45,7 @@ var _ = Describe("BuildForest against PostgreSQL", Label("integration"), Ordered
 	forest := func() []*blocking.Node {
 		GinkgoHelper()
 		start := time.Now()
-		var snap snapshot.Snapshot
+		var snap watch.Snapshot
 		for pass := 0; pass < 2; pass++ {
 			deadline := time.Now().Add(10 * time.Second)
 			for {
@@ -107,7 +107,7 @@ var _ = Describe("BuildForest against PostgreSQL", Label("integration"), Ordered
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { Expect(tmp.Drop(context.Background())).To(Succeed()) })
 
-		database, err := db.New(tmp.DSN)
+		database, err := client.New(tmp.DSN)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(database.Close)
 
@@ -119,7 +119,7 @@ var _ = Describe("BuildForest against PostgreSQL", Label("integration"), Ordered
 		`)
 		Expect(setup.Close(ctx)).To(Succeed())
 
-		poller = snapshot.NewPoller(database, time.Hour)
+		poller = watch.NewPoller(database, time.Hour)
 		runCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() { defer close(done); poller.Run(runCtx) }()
@@ -128,19 +128,19 @@ var _ = Describe("BuildForest against PostgreSQL", Label("integration"), Ordered
 
 	It("shows a three-level chain and a second independent root, then re-roots when the first root commits", func() {
 		// A holds a row lock and sits idle in its transaction.
-		a, aPID := client(pgtest.UniqueName("chain_a"))
+		a, aPID := dial(pgtest.UniqueName("chain_a"))
 		exec(a, "BEGIN; UPDATE rows_t SET v = 1 WHERE id = 1")
 		// B holds a different row, then waits on A's.
-		b, bPID := client(pgtest.UniqueName("chain_b"))
+		b, bPID := dial(pgtest.UniqueName("chain_b"))
 		exec(b, "BEGIN; UPDATE rows_t SET v = 1 WHERE id = 2")
 		bDone := pgtest.Background(ctx, b, "UPDATE rows_t SET v = 2 WHERE id = 1")
 		// C waits on B's row.
-		c, cPID := client(pgtest.UniqueName("chain_c"))
+		c, cPID := dial(pgtest.UniqueName("chain_c"))
 		cDone := pgtest.Background(ctx, c, "UPDATE rows_t SET v = 3 WHERE id = 2")
 		// D and E: an independent, smaller pile-up.
-		d, dPID := client(pgtest.UniqueName("other_d"))
+		d, dPID := dial(pgtest.UniqueName("other_d"))
 		exec(d, "BEGIN; UPDATE rows_t SET v = 1 WHERE id = 5")
-		e, ePID := client(pgtest.UniqueName("other_e"))
+		e, ePID := dial(pgtest.UniqueName("other_e"))
 		eDone := pgtest.Background(ctx, e, "UPDATE rows_t SET v = 2 WHERE id = 5")
 
 		Eventually(func() bool {
@@ -202,8 +202,8 @@ var _ = Describe("BuildForest against PostgreSQL", Label("integration"), Ordered
 	})
 
 	It("names the relation a table-level waiter is stuck on", func() {
-		holder, holderPID := client(pgtest.UniqueName("rel_holder"))
-		waiter, waiterPID := client(pgtest.UniqueName("rel_waiter"))
+		holder, holderPID := dial(pgtest.UniqueName("rel_holder"))
+		waiter, waiterPID := dial(pgtest.UniqueName("rel_waiter"))
 		exec(holder, "BEGIN; LOCK TABLE rows_t IN ACCESS EXCLUSIVE MODE")
 		done := pgtest.Background(ctx, waiter, "SELECT count(*) FROM rows_t")
 
@@ -221,7 +221,7 @@ var _ = Describe("BuildForest against PostgreSQL", Label("integration"), Ordered
 	})
 
 	It("shows waiters stuck behind a prepared transaction under a PID 0 root", func() {
-		admin, _ := client(pgtest.UniqueName("prep_admin"))
+		admin, _ := dial(pgtest.UniqueName("prep_admin"))
 		var maxPrepared string
 		Expect(admin.QueryRow(ctx, "SELECT current_setting('max_prepared_transactions')").Scan(&maxPrepared)).To(Succeed())
 		if maxPrepared == "0" {
@@ -231,7 +231,7 @@ var _ = Describe("BuildForest against PostgreSQL", Label("integration"), Ordered
 		exec(admin, "BEGIN; UPDATE rows_t SET v = 9 WHERE id = 7; PREPARE TRANSACTION '"+gid+"'")
 		DeferCleanup(func() { _, _ = admin.Exec(context.Background(), "ROLLBACK PREPARED '"+gid+"'") })
 
-		waiter, waiterPID := client(pgtest.UniqueName("prep_waiter"))
+		waiter, waiterPID := dial(pgtest.UniqueName("prep_waiter"))
 		done := pgtest.Background(ctx, waiter, "UPDATE rows_t SET v = 1 WHERE id = 7")
 
 		Eventually(func() bool {

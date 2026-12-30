@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 )
 
 // Node is one occurrence of a session in the forest.
@@ -36,7 +36,7 @@ type Node struct {
 	Wait                     time.Duration
 
 	// Link is the lock row joining this occurrence to its parent; nil for roots.
-	Link *db.Lock
+	Link *client.Lock
 
 	// TxnAge is how long the session's transaction has been open (0 if the
 	// transactions snapshot does not have it).
@@ -77,7 +77,7 @@ func (n *Node) Key() string {
 type session struct {
 	pid     int
 	node    Node // identity fields only
-	waits   []db.Lock
+	waits   []client.Lock
 	blocks  []int // pids this session blocks, sorted
 	blocked int   // distinct sessions transitively blocked
 	longest time.Duration
@@ -90,15 +90,15 @@ type session struct {
 // queries and txns only add identity and transaction age. Output is
 // deterministic: siblings are ordered by transitive blocked count, then
 // longest wait, then PID.
-func BuildForest(locks []db.Lock, queries []db.Query, txns []db.Transaction) []*Node {
+func BuildForest(locks []client.Lock, queries []client.Query, txns []client.Transaction) []*Node {
 	if len(locks) == 0 {
 		return nil
 	}
-	qByPID := make(map[int]db.Query, len(queries))
+	qByPID := make(map[int]client.Query, len(queries))
 	for _, q := range queries {
 		qByPID[q.PID] = q
 	}
-	tByPID := make(map[int]db.Transaction, len(txns))
+	tByPID := make(map[int]client.Transaction, len(txns))
 	for _, t := range txns {
 		tByPID[t.PID] = t
 	}
@@ -198,8 +198,8 @@ func BuildForest(locks []db.Lock, queries []db.Query, txns []db.Transaction) []*
 	}
 
 	onPath := map[int]bool{}
-	var build func(s *session, via *db.Lock) *Node
-	build = func(s *session, via *db.Lock) *Node {
+	var build func(s *session, via *client.Lock) *Node
+	build = func(s *session, via *client.Lock) *Node {
 		n := s.node
 		n.Blocked, n.LongestWait = s.blocked, s.longest
 		if via != nil {
@@ -220,7 +220,7 @@ func BuildForest(locks []db.Lock, queries []db.Query, txns []db.Transaction) []*
 		onPath[s.pid] = true
 		for _, pid := range byWeight(s.blocks) {
 			child := sessions[pid]
-			var link *db.Lock
+			var link *client.Lock
 			for i := range child.waits {
 				if child.waits[i].BlockingPID == s.pid {
 					link = &child.waits[i]
@@ -286,7 +286,7 @@ func Walk(forest []*Node, fn func(n *Node, depth int)) {
 }
 
 // WaitingSessions is the number of distinct sessions waiting on a lock.
-func WaitingSessions(locks []db.Lock) int {
+func WaitingSessions(locks []client.Lock) int {
 	seen := map[int]bool{}
 	for _, l := range locks {
 		seen[l.BlockedPID] = true
