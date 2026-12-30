@@ -55,8 +55,8 @@ A rule's action is checked in this order: the read-only profile, the guards, the
 violation is checked in the same order, without the caps. If a guard blocks it, the violation records
 the skip with the name of the guard, and nothing is recorded as triggered.
 
-When a rule's action is sent, the server checks the backend type, the protected role attributes and
-the application name again in the statement that sends the signal.
+When an action is sent, by key or by rule, the server checks the backend type, the protected role
+attributes and the application name again in the statement that sends the signal.
 
 ## Rate limits and dry run
 
