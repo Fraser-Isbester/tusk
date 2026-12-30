@@ -11,7 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/notify"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
@@ -85,11 +85,11 @@ func (p Profile) Safety() (rules.Safety, error) {
 	return rules.NewSafety(p.Protect, p.MaxActionsPerTick, p.MaxActionsPerMinute)
 }
 
-// DBOptions are the options db.New must get for this profile. A readonly
+// DBOptions are the options client.New must get for this profile. A readonly
 // profile gets a DB that refuses cancel and terminate by any path.
-func (p Profile) DBOptions() []db.Option {
+func (p Profile) DBOptions() []client.Option {
 	if p.Readonly {
-		return []db.Option{db.WithReadOnly()}
+		return []client.Option{client.WithReadOnly()}
 	}
 	return nil
 }

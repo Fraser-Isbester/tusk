@@ -8,8 +8,8 @@ import (
 	. "github.com/onsi/gomega"
 	"gopkg.in/yaml.v3"
 
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/config"
-	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -17,9 +17,9 @@ import (
 var _ = Describe("readonly wiring", func() {
 	const dsn = "postgres://nobody@127.0.0.1:1/none?connect_timeout=1"
 
-	newDB := func(p config.Profile) *db.DB {
+	newDB := func(p config.Profile) *client.DB {
 		GinkgoHelper()
-		d, err := db.New(dsn, p.DBOptions()...)
+		d, err := client.New(dsn, p.DBOptions()...)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(d.Close)
 		return d
@@ -30,7 +30,7 @@ var _ = Describe("readonly wiring", func() {
 		Expect(yaml.Unmarshal([]byte("url: "+dsn+"\nreadonly: true\n"), &p)).To(Succeed())
 		d := newDB(p)
 		Expect(d.ReadOnly()).To(BeTrue())
-		Expect(d.TerminateBackendByID(context.Background(), db.BackendTarget(db.BackendID{PID: 1, BackendStart: time.Now()}))).To(MatchError(db.ErrReadOnly))
+		Expect(d.TerminateBackendByID(context.Background(), client.BackendTarget(client.BackendID{PID: 1, BackendStart: time.Now()}))).To(MatchError(client.ErrReadOnly))
 	})
 
 	It("builds a normal DB otherwise", func() {

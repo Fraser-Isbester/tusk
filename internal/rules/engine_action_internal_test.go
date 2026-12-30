@@ -7,7 +7,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 )
 
 // blockingAction stands in for a database round trip: it signals when it has
@@ -25,7 +25,7 @@ func newBlockingAction() *blockingAction {
 // gated action: they get a client-backend session and no protected roles.
 func (a *blockingAction) Name() string { return "log" }
 
-func (a *blockingAction) Execute(ctx context.Context, _ db.Source, _ db.Target) error {
+func (a *blockingAction) Execute(ctx context.Context, _ client.Source, _ client.Target) error {
 	close(a.started)
 	select {
 	case <-a.release:
@@ -39,21 +39,21 @@ func (a *blockingAction) Execute(ctx context.Context, _ db.Source, _ db.Target) 
 type failingAction struct{ err error }
 
 func (a failingAction) Name() string { return "log" }
-func (a failingAction) Execute(context.Context, db.Source, db.Target) error {
+func (a failingAction) Execute(context.Context, client.Source, client.Target) error {
 	return a.err
 }
 
 type countingAction struct{ calls *int }
 
 func (a countingAction) Name() string { return "log" }
-func (a countingAction) Execute(context.Context, db.Source, db.Target) error {
+func (a countingAction) Execute(context.Context, client.Source, client.Target) error {
 	*a.calls++
 	return nil
 }
 
 var _ = Describe("Engine action outcomes", func() {
-	snap := Snapshot{Queries: []db.Query{{
-		ResourceBase: db.ResourceBase{PID: 1, State: "active", BackendType: "client backend"}, Duration: time.Minute,
+	snap := Snapshot{Queries: []client.Query{{
+		ResourceBase: client.ResourceBase{PID: 1, State: "active", BackendType: "client backend"}, Duration: time.Minute,
 	}}}
 
 	run := func(err error) Violation {
@@ -68,13 +68,13 @@ var _ = Describe("Engine action outcomes", func() {
 	}
 
 	It("records a gone target as skipped, not sent or failed", func() {
-		v := run(db.ErrBackendGone)
+		v := run(client.ErrBackendGone)
 		Expect(v.LastEvent().Kind).To(Equal(EventSkipped))
 		Expect(v.LastEvent().Message).To(ContainSubstring("gone or was reused"))
 	})
 
 	It("records an unknown identity as skipped with the privilege hint", func() {
-		v := run(db.ErrIdentityUnknown)
+		v := run(client.ErrIdentityUnknown)
 		Expect(v.LastEvent().Kind).To(Equal(EventSkipped))
 		Expect(v.LastEvent().Message).To(ContainSubstring("pg_read_all_stats"))
 	})
@@ -82,10 +82,10 @@ var _ = Describe("Engine action outcomes", func() {
 	It("says a visible session with no query start has none, not that a grant is missing", func() {
 		built, berr := BuildRules([]RuleConfig{{Name: "r", Resource: "query", When: "true", Action: "log"}}, false)
 		Expect(berr).NotTo(HaveOccurred())
-		built[0].Action = failingAction{err: db.ErrIdentityUnknown}
+		built[0].Action = failingAction{err: client.ErrIdentityUnknown}
 		engine := NewEngine(built, nil, WithRetention(5*time.Minute, 100), WithSafety(Safety{}))
-		visible := db.ResourceBase{PID: 1, State: "active", BackendType: "client backend", BackendStart: time.Now().Add(-time.Hour)}
-		engine.Evaluate(context.Background(), Snapshot{Queries: []db.Query{{ResourceBase: visible, Duration: time.Minute}}})
+		visible := client.ResourceBase{PID: 1, State: "active", BackendType: "client backend", BackendStart: time.Now().Add(-time.Hour)}
+		engine.Evaluate(context.Background(), Snapshot{Queries: []client.Query{{ResourceBase: visible, Duration: time.Minute}}})
 
 		vs := engine.RecentViolations()
 		Expect(vs).To(HaveLen(1))
@@ -121,8 +121,8 @@ var _ = Describe("Engine action context", func() {
 	var (
 		engine *Engine
 		action *blockingAction
-		snap   = Snapshot{Queries: []db.Query{{
-			ResourceBase: db.ResourceBase{PID: 1, State: "active", BackendType: "client backend"}, Duration: time.Minute,
+		snap   = Snapshot{Queries: []client.Query{{
+			ResourceBase: client.ResourceBase{PID: 1, State: "active", BackendType: "client backend"}, Duration: time.Minute,
 		}}}
 	)
 

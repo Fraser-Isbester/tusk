@@ -11,7 +11,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/pgtest"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
@@ -24,7 +24,7 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 	var (
 		ctx      context.Context
 		tmp      *pgtest.TempDB
-		database *db.DB
+		database *client.DB
 	)
 
 	BeforeAll(func() {
@@ -40,7 +40,7 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 		tmp, err = pgtest.CreateDatabase(ctx, dsn)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { Expect(tmp.Drop(context.Background())).To(Succeed()) })
-		database, err = db.New(tmp.DSN)
+		database, err = client.New(tmp.DSN)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(database.Close)
 	})
@@ -135,7 +135,7 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 		Expect(err).NotTo(HaveOccurred())
 		roles, err := database.RoleAttributes(ctx)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(roles).To(ContainElement(db.RoleAttr{Name: repl, Replication: true}))
+		Expect(roles).To(ContainElement(client.RoleAttr{Name: repl, Replication: true}))
 		Expect(roles).To(ContainElement(And(HaveField("Name", currentUser()), HaveField("Superuser", true))))
 	})
 
@@ -266,17 +266,17 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 	})
 
 	Describe("the signal statement's own guard", func() {
-		target := func(pid int) db.Target {
+		target := func(pid int) client.Target {
 			GinkgoHelper()
 			qs, err := database.GetActiveQueries(ctx)
 			Expect(err).NotTo(HaveOccurred())
 			for _, q := range qs {
 				if q.PID == pid {
-					return db.BackendTarget(q.ID())
+					return client.BackendTarget(q.ID())
 				}
 			}
 			Fail("session not visible")
-			return db.Target{}
+			return client.Target{}
 		}
 
 		It("refuses a superuser, a replication role and a server process, and signals nothing", func() {
@@ -286,13 +286,13 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 			Expect(err).NotTo(HaveOccurred())
 			repl, replPID := connect(replDSN, pgtest.UniqueName("g_repl"))
 
-			guard := db.Guard{ClientBackendOnly: true, NotSuperuser: true, NotReplication: true}
+			guard := client.Guard{ClientBackendOnly: true, NotSuperuser: true, NotReplication: true}
 			for pid, reason := range map[int]string{superPID: "superuser", replPID: "replication"} {
 				t := target(pid)
 				t.Guard = guard
 				err := database.TerminateBackendByID(ctx, t)
-				Expect(err).To(MatchError(db.ErrGuarded))
-				var ge *db.GuardedError
+				Expect(err).To(MatchError(client.ErrGuarded))
+				var ge *client.GuardedError
 				Expect(errors.As(err, &ge)).To(BeTrue())
 				Expect(ge.Reason).To(Equal(reason))
 			}
@@ -303,9 +303,9 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 			Expect(err).NotTo(HaveOccurred())
 			for _, q := range qs {
 				if q.BackendType == "checkpointer" {
-					t := db.BackendTarget(q.ID())
+					t := client.BackendTarget(q.ID())
 					t.Guard = guard
-					Expect(database.TerminateBackendByID(ctx, t)).To(MatchError(db.ErrGuarded))
+					Expect(database.TerminateBackendByID(ctx, t)).To(MatchError(client.ErrGuarded))
 				}
 			}
 		})
@@ -313,17 +313,17 @@ var _ = Describe("Blast radius against PostgreSQL", Label("integration"), Ordere
 		It("still reports a gone target as gone, not guarded", func() {
 			c, pid := connect(tmp.DSN, pgtest.UniqueName("g_gone"))
 			t := target(pid)
-			t.Guard = db.Guard{ClientBackendOnly: true, NotSuperuser: true, NotReplication: true}
+			t.Guard = client.Guard{ClientBackendOnly: true, NotSuperuser: true, NotReplication: true}
 			_ = c.Close(ctx)
 			Eventually(gone(pid)).WithTimeout(5 * time.Second).Should(BeTrue())
-			Expect(database.TerminateBackendByID(ctx, t)).To(MatchError(db.ErrBackendGone))
+			Expect(database.TerminateBackendByID(ctx, t)).To(MatchError(client.ErrBackendGone))
 		})
 
 		It("signals a plain client session that passes the guard", func() {
 			_, dsn := role("g_ok")
 			c, pid := connect(dsn, pgtest.UniqueName("g_ok"))
 			t := target(pid)
-			t.Guard = db.Guard{ClientBackendOnly: true, NotSuperuser: true, NotReplication: true}
+			t.Guard = client.Guard{ClientBackendOnly: true, NotSuperuser: true, NotReplication: true}
 			Expect(database.TerminateBackendByID(ctx, t)).To(Succeed())
 			Eventually(gone(pid)).WithTimeout(5 * time.Second).Should(BeTrue())
 			_ = c

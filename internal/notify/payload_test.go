@@ -9,7 +9,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/audit"
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/notify"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
@@ -61,8 +61,8 @@ var _ = Describe("generic webhook payload", func() {
 	})
 
 	It("carries blocking_pid for lock violations", func() {
-		v := rules.Violation{RuleName: "l", ResourceType: rules.ResourceLock, Target: db.BackendTarget(db.BackendID{PID: 7}), ActionName: "log",
-			LockSnap: &db.Lock{BlockedPID: 7, BlockingPID: 9}}
+		v := rules.Violation{RuleName: "l", ResourceType: rules.ResourceLock, Target: client.BackendTarget(client.BackendID{PID: 7}), ActionName: "log",
+			LockSnap: &client.Lock{BlockedPID: 7, BlockingPID: 9}}
 		req := sendOne("webhook", v, event(rules.EventDetected), "detected")
 		Expect(string(req.Body)).To(ContainSubstring(`"blocking_pid":9`))
 	})

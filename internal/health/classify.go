@@ -84,7 +84,7 @@ const MaxRawLen = 120
 
 // ExtensionError is what the db layer returns when a query needs an extension
 // that is not installed or not loaded. Classify recognizes it through the
-// Extension method, so the db package need not import this one.
+// Extension method, so the client package need not import this one.
 type ExtensionError interface {
 	error
 	Extension() string

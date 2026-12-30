@@ -8,7 +8,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 )
 
 // The CEL environments (what a rule may reference) and the activation builders
@@ -38,19 +38,19 @@ var _ = Describe("CEL environment / activation contract", func() {
 				Expect(out.Type().TypeName()).To(Equal(typeName), "type of %q", name)
 			}
 		},
-		Entry("query", ResourceQuery, queryActivation(db.Query{})),
-		Entry("transaction", ResourceTransaction, transactionActivation(db.Transaction{})),
-		Entry("lock", ResourceLock, lockActivation(db.Lock{})),
+		Entry("query", ResourceQuery, queryActivation(client.Query{})),
+		Entry("transaction", ResourceTransaction, transactionActivation(client.Transaction{})),
+		Entry("lock", ResourceLock, lockActivation(client.Lock{})),
 	)
 
 	It("maps query struct fields onto the variables users write rules against", func() {
-		q := db.Query{
-			ResourceBase:  db.ResourceBase{PID: 7, User: "u", App: "a", Database: "d", ClientAddr: "10.0.0.1", State: "active", BackendType: "client backend"},
+		q := client.Query{
+			ResourceBase:  client.ResourceBase{PID: 7, User: "u", App: "a", Database: "d", ClientAddr: "10.0.0.1", State: "active", BackendType: "client backend"},
 			Duration:      3 * time.Second,
 			WaitEventType: "Lock",
 			WaitEvent:     "transactionid",
 			QueryText:     "SELECT 1",
-			Comment:       db.SQLComment{Route: "/r", Controller: "c", Action: "act", Framework: "f"},
+			Comment:       client.SQLComment{Route: "/r", Controller: "c", Action: "act", Framework: "f"},
 			BlockedBy:     9,
 			QueryID:       -42,
 		}

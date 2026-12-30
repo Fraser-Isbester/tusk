@@ -11,9 +11,9 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/gleak"
 
+	"github.com/fraser-isbester/tusk/internal/client"
+	"github.com/fraser-isbester/tusk/internal/client/clienttest"
 	"github.com/fraser-isbester/tusk/internal/config"
-	"github.com/fraser-isbester/tusk/internal/db"
-	"github.com/fraser-isbester/tusk/internal/db/dbtest"
 	"github.com/fraser-isbester/tusk/internal/rules"
 	"github.com/fraser-isbester/tusk/internal/session"
 )
@@ -38,11 +38,11 @@ func (l *log) snapshot() []string {
 
 // pollSource is a fake whose every poll is written to the log.
 type pollSource struct {
-	dbtest.Fake
+	clienttest.Fake
 	log *log
 }
 
-func (p *pollSource) GetActiveQueries(ctx context.Context) ([]db.Query, error) {
+func (p *pollSource) GetActiveQueries(ctx context.Context) ([]client.Query, error) {
 	p.log.add("poll")
 	return p.Fake.GetActiveQueries(ctx)
 }
@@ -158,7 +158,7 @@ var _ = Describe("Session", func() {
 		})
 
 		It("evaluates snapshots of its own session only", func() {
-			src.Queries = []db.Query{{ResourceBase: db.ResourceBase{PID: 7, State: "active"}, QueryText: "select 1"}}
+			src.Queries = []client.Query{{ResourceBase: client.ResourceBase{PID: 7, State: "active"}, QueryText: "select 1"}}
 			p := parts()
 			p.Rules = compile()
 			s := session.New(p)
@@ -169,7 +169,7 @@ var _ = Describe("Session", func() {
 		})
 
 		It("keeps violations open and takes no action while the activity fetch fails", func() {
-			flaky := &flakySource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 7, State: "active"}}}}
+			flaky := &flakySource{queries: []client.Query{{ResourceBase: client.ResourceBase{PID: 7, State: "active"}}}}
 			p := parts()
 			p.Source = flaky
 			p.Rules = cooldownRule()
@@ -229,14 +229,14 @@ func compile() []rules.Rule {
 // blockingSource blocks its first poll until released, ignoring ctx the way a
 // slow statement does.
 type blockingSource struct {
-	dbtest.Fake
+	clienttest.Fake
 	log     *log
 	release chan struct{}
 	entered chan struct{}
 	once    sync.Once
 }
 
-func (b *blockingSource) GetActiveQueries(ctx context.Context) ([]db.Query, error) {
+func (b *blockingSource) GetActiveQueries(ctx context.Context) ([]client.Query, error) {
 	b.once.Do(func() {
 		b.entered <- struct{}{}
 		<-b.release
@@ -269,9 +269,9 @@ func kindsOf(vs []rules.Violation) [][]rules.EventKind {
 // mode and poll number, so a spec can see in the session's history which
 // polls' snapshots were consumed. Safe to change while the poller reads it.
 type flakySource struct {
-	dbtest.Fake
+	clienttest.Fake
 	mu      sync.Mutex
-	queries []db.Query
+	queries []client.Query
 	err     error
 	polls   int
 }
@@ -289,7 +289,7 @@ func (f *flakySource) setErr(err error) int {
 	return f.polls
 }
 
-func (f *flakySource) setQueries(q []db.Query) {
+func (f *flakySource) setQueries(q []client.Query) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.queries = q
@@ -298,7 +298,7 @@ func (f *flakySource) setQueries(q []db.Query) {
 // consumed reports whether h holds the probe of a poll in the given mode that
 // started after the switch at base. The poll in flight at the switch may mix
 // modes, so it is skipped.
-func (f *flakySource) consumed(h *db.QueryHistory, failed bool, base int) bool {
+func (f *flakySource) consumed(h *client.QueryHistory, failed bool, base int) bool {
 	f.mu.Lock()
 	n := f.polls
 	f.mu.Unlock()
@@ -314,7 +314,7 @@ func (f *flakySource) consumed(h *db.QueryHistory, failed bool, base int) bool {
 	return false
 }
 
-func (f *flakySource) GetActiveQueries(context.Context) ([]db.Query, error) {
+func (f *flakySource) GetActiveQueries(context.Context) ([]client.Query, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
@@ -323,7 +323,7 @@ func (f *flakySource) GetActiveQueries(context.Context) ([]db.Query, error) {
 	return f.queries, nil
 }
 
-func (f *flakySource) GetTransactions(context.Context) ([]db.Transaction, error) {
+func (f *flakySource) GetTransactions(context.Context) ([]client.Transaction, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.polls++
@@ -331,11 +331,11 @@ func (f *flakySource) GetTransactions(context.Context) ([]db.Transaction, error)
 	if f.err != nil {
 		tag = probeFailed
 	}
-	probe := db.Transaction{ResourceBase: db.ResourceBase{PID: tag + f.polls, State: "idle"}, QueryText: "probe"}
-	return []db.Transaction{probe}, nil
+	probe := client.Transaction{ResourceBase: client.ResourceBase{PID: tag + f.polls, State: "idle"}, QueryText: "probe"}
+	return []client.Transaction{probe}, nil
 }
 
-func (f *flakySource) GetLocks(context.Context) ([]db.Lock, error) {
+func (f *flakySource) GetLocks(context.Context) ([]client.Lock, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return nil, f.err

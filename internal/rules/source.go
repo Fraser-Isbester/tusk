@@ -3,17 +3,17 @@ package rules
 import (
 	"context"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 )
 
 // Source is the read-only slice of the database that rule evaluation needs.
 // It deliberately has no signaling methods: code that takes a Source (the
 // `tusk rules test` command, previews) cannot cancel or terminate a backend.
-// *db.DB satisfies it.
+// *client.DB satisfies it.
 type Source interface {
-	GetActiveQueries(ctx context.Context) ([]db.Query, error)
-	GetTransactions(ctx context.Context) ([]db.Transaction, error)
-	GetLocks(ctx context.Context) ([]db.Lock, error)
+	GetActiveQueries(ctx context.Context) ([]client.Query, error)
+	GetTransactions(ctx context.Context) ([]client.Transaction, error)
+	GetLocks(ctx context.Context) ([]client.Lock, error)
 }
 
 // FetchSnapshot reads one Snapshot from src, the same three reads the TUI and

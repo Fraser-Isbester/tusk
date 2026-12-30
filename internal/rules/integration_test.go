@@ -11,7 +11,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/pgtest"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
@@ -23,7 +23,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 	var (
 		ctx      context.Context
 		tmp      *pgtest.TempDB
-		database *db.DB
+		database *client.DB
 	)
 
 	BeforeAll(func() {
@@ -39,12 +39,12 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 		tmp, err = pgtest.CreateDatabase(ctx, dsn)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { Expect(tmp.Drop(context.Background())).To(Succeed()) })
-		database, err = db.New(tmp.DSN)
+		database, err = client.New(tmp.DSN)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(database.Close)
 	})
 
-	client := func(app string) (*pgx.Conn, int) {
+	dial := func(app string) (*pgx.Conn, int) {
 		conn, err := pgtest.Client(ctx, tmp.DSN, app)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { _ = conn.Close(context.Background()) })
@@ -70,10 +70,10 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 
 	// sleeping starts a long pg_sleep on a fresh session and waits until tusk sees it.
 	sleeping := func(app string) (int, <-chan error) {
-		c, pid := client(app)
+		c, pid := dial(app)
 		done := pgtest.Background(ctx, c, "SELECT pg_sleep(30)")
 		DeferCleanup(func() { cancelPID(database, pid); <-done })
-		Eventually(func() ([]db.Query, error) { return database.GetActiveQueries(ctx) }).
+		Eventually(func() ([]client.Query, error) { return database.GetActiveQueries(ctx) }).
 			WithTimeout(5 * time.Second).
 			Should(ContainElement(And(HaveField("PID", pid), HaveField("WaitEvent", "PgSleep"))))
 		return pid, done
@@ -106,7 +106,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 
 	It("terminates an idle-in-transaction session", func() {
 		app := pgtest.UniqueName("rule_term")
-		c, pid := client(app)
+		c, pid := dial(app)
 		_, err := c.Exec(ctx, "BEGIN; SELECT 1")
 		Expect(err).NotTo(HaveOccurred())
 
@@ -119,7 +119,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 			return engine.ViolatedPIDs()
 		}).WithTimeout(5 * time.Second).Should(HaveKey(pid))
 
-		Eventually(func() ([]db.Transaction, error) { return database.GetTransactions(ctx) }).
+		Eventually(func() ([]client.Transaction, error) { return database.GetTransactions(ctx) }).
 			WithTimeout(5 * time.Second).Should(Not(ContainElement(HaveField("PID", pid))))
 		_, err = c.Exec(ctx, "SELECT 1")
 		Expect(err).To(HaveOccurred())
@@ -202,7 +202,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 		now := time.Now()
 		q := activeQuery(2147483000)
 		q.BackendStart, q.QueryStart = now, now
-		engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q}})
+		engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{q}})
 
 		v := engine.RecentViolations()
 		Expect(v).To(HaveLen(1))
@@ -212,7 +212,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 
 	It("never signals a session whose transaction ended, even after a new one began on the same backend", func() {
 		app := pgtest.UniqueName("rule_t1t2")
-		c, pid := client(app)
+		c, pid := dial(app)
 		_, err := c.Exec(ctx, "BEGIN; SELECT 1")
 		Expect(err).NotTo(HaveOccurred())
 		// Manual-only (dry-run), so the T1 violation outlives T1 as in a real copilot flow.
@@ -249,7 +249,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 
 	It("never cancels a newer query on the same backend as the one that violated", func() {
 		app := pgtest.UniqueName("rule_q1q2")
-		c, pid := client(app)
+		c, pid := dial(app)
 		first := pgtest.Background(ctx, c, "SELECT pg_sleep(30)")
 		DeferCleanup(func() {
 			cancelPID(database, pid)
@@ -290,8 +290,8 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 
 	It("does not signal the waiter of a lock violation that closed when the holder committed", func() {
 		holderApp, waiterApp := pgtest.UniqueName("rule_lk_holder"), pgtest.UniqueName("rule_lk_waiter")
-		holder, _ := client(holderApp)
-		waiter, _ := client(waiterApp)
+		holder, _ := dial(holderApp)
+		waiter, _ := dial(waiterApp)
 		_, err := holder.Exec(ctx, "CREATE TABLE IF NOT EXISTS lk_t (id int)")
 		Expect(err).NotTo(HaveOccurred())
 		_, err = holder.Exec(ctx, "BEGIN; LOCK TABLE lk_t IN ACCESS EXCLUSIVE MODE")
@@ -323,12 +323,12 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 		// victim starts an idle-in-transaction session owned by the (super)user
 		// running the suite, which the roles below are not.
 		victim := func(app string) (*pgx.Conn, int) {
-			c, pid := client(app)
+			c, pid := dial(app)
 			_, err := c.Exec(ctx, "BEGIN; SELECT 1")
 			Expect(err).NotTo(HaveOccurred())
 			return c, pid
 		}
-		engineOn := func(d *db.DB, cfg rules.RuleConfig) *rules.Engine {
+		engineOn := func(d *client.DB, cfg rules.RuleConfig) *rules.Engine {
 			built, err := rules.BuildRules([]rules.RuleConfig{cfg}, false)
 			Expect(err).NotTo(HaveOccurred())
 			return rules.NewEngine(built, d, rules.WithRetention(5*time.Minute, 100), rules.WithSafety(rules.Safety{}))
@@ -339,7 +339,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 			// superuser's backend, so the verified signal reaches Postgres and fails.
 			dsn, err := tmp.CreateRole(ctx, "tusk_mon", "pg_read_all_stats", "pg_signal_backend")
 			Expect(err).NotTo(HaveOccurred())
-			mon, err := db.New(dsn)
+			mon, err := client.New(dsn)
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(mon.Close)
 
@@ -362,7 +362,7 @@ var _ = Describe("Engine against PostgreSQL", Label("integration"), Ordered, Con
 		It("skips with a privilege hint, and signals nothing, when start times are hidden", func() {
 			dsn, err := tmp.CreateRole(ctx, "tusk_blind", "pg_signal_backend")
 			Expect(err).NotTo(HaveOccurred())
-			blind, err := db.New(dsn)
+			blind, err := client.New(dsn)
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(blind.Close)
 

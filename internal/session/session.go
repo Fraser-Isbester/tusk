@@ -2,7 +2,7 @@
 // one connection to one server, everything that is bound to it, and the
 // teardown that releases all of it in the right order.
 //
-// A Session owns the pool (a db.Source), any tunnel in front of it, the
+// A Session owns the pool (a client.Source), any tunnel in front of it, the
 // snapshot poller that reads it, the rules engine that evaluates those
 // snapshots, the query history and the connection-health tracker. None of
 // those may outlive the session or be carried into another one: the engine
@@ -16,12 +16,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/clipboard"
 	"github.com/fraser-isbester/tusk/internal/config"
-	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/rules"
-	"github.com/fraser-isbester/tusk/internal/snapshot"
+	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
 const (
@@ -46,7 +46,7 @@ type Parts struct {
 	// ConnUser is the role the connection runs as.
 	ConnUser string
 	// Source is the data source the views, poller and engine read.
-	Source db.Source
+	Source client.Source
 	// Rules are the profile's compiled rules. Empty means no engine until one
 	// is added.
 	Rules []rules.Rule
@@ -87,10 +87,10 @@ type Session struct {
 	Safety       rules.Safety
 	ConfirmKills bool
 
-	Source  db.Source
-	Poller  *snapshot.Poller
+	Source  client.Source
+	Poller  *watch.Poller
 	Health  *health.Tracker
-	History *db.QueryHistory
+	History *client.QueryHistory
 
 	mu     sync.Mutex
 	engine *rules.Engine
@@ -127,7 +127,7 @@ func New(parts Parts) *Session {
 		Demo:        parts.Demo,
 		Source:      parts.Source,
 		Health:      tracker,
-		History:     db.NewQueryHistory(historySize),
+		History:     client.NewQueryHistory(historySize),
 		closeDB:     parts.CloseDB,
 		closeTunnel: parts.CloseTunnel,
 	}
@@ -136,7 +136,7 @@ func New(parts Parts) *Session {
 		s.Safety = *parts.Safety
 	}
 	s.ConfirmKills = parts.Profile.ConfirmKillsEnabled()
-	s.Poller = snapshot.NewPoller(parts.Source, refresh, snapshot.WithHealth(tracker))
+	s.Poller = watch.NewPoller(parts.Source, refresh, watch.WithHealth(tracker))
 	if len(parts.Rules) > 0 {
 		s.engine = s.newEngine(parts.Rules)
 	}
@@ -207,7 +207,7 @@ func (s *Session) Start() {
 // consume does the per-snapshot work that is not tied to a view: history and
 // rules evaluation each run exactly once per snapshot, however many views are
 // subscribed. A failed fetch records nothing for that resource.
-func (s *Session) consume(ctx context.Context, snap snapshot.Snapshot) {
+func (s *Session) consume(ctx context.Context, snap watch.Snapshot) {
 	if snap.QueriesErr == nil {
 		s.History.RecordAll(snap.Queries)
 	}

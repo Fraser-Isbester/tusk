@@ -14,8 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/config"
-	"github.com/fraser-isbester/tusk/internal/db"
 )
 
 const (
@@ -32,7 +32,7 @@ const (
 // PGPASSWORD). tunneled reports that the DSN points at a local tunnel port.
 // The config file's trust (it supplies the argv) is checked once, in
 // config.Load.
-func passwordSource(profile config.Profile, tunneled bool) db.PasswordSource {
+func passwordSource(profile config.Profile, tunneled bool) client.PasswordSource {
 	if len(profile.PasswordCommand) > 0 {
 		timeout := profile.PasswordCommandTimeout
 		if timeout == 0 {
@@ -61,7 +61,7 @@ func passwordSource(profile config.Profile, tunneled bool) db.PasswordSource {
 // every connection, so edits take effect without a restart. Finding nothing is
 // an error: the profile named an entry, and silently falling back to the
 // tunnel's 127.0.0.1 lookup would hide a typo.
-func pgpassSource(profile config.Profile) db.PasswordSource {
+func pgpassSource(profile config.Profile) client.PasswordSource {
 	port := profile.PgpassPort
 	if port == 0 {
 		port = 5432

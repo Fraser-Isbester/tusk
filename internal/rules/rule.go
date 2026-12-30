@@ -28,7 +28,7 @@ type Rule struct {
 	DryRun     bool
 }
 
-// QueryEnv returns a CEL environment for evaluating rules against db.Query resources.
+// QueryEnv returns a CEL environment for evaluating rules against client.Query resources.
 func QueryEnv() (*cel.Env, error) {
 	return cel.NewEnv(
 		cel.Variable("pid", cel.IntType),
@@ -51,7 +51,7 @@ func QueryEnv() (*cel.Env, error) {
 	)
 }
 
-// TransactionEnv returns a CEL environment for evaluating rules against db.Transaction resources.
+// TransactionEnv returns a CEL environment for evaluating rules against client.Transaction resources.
 func TransactionEnv() (*cel.Env, error) {
 	return cel.NewEnv(
 		cel.Variable("pid", cel.IntType),
@@ -67,7 +67,7 @@ func TransactionEnv() (*cel.Env, error) {
 	)
 }
 
-// LockEnv returns a CEL environment for evaluating rules against db.Lock resources.
+// LockEnv returns a CEL environment for evaluating rules against client.Lock resources.
 func LockEnv() (*cel.Env, error) {
 	return cel.NewEnv(
 		cel.Variable("blocked_pid", cel.IntType),

@@ -13,8 +13,8 @@ import (
 	"github.com/fraser-isbester/tusk/internal/config"
 	"github.com/fraser-isbester/tusk/internal/demo"
 	"github.com/fraser-isbester/tusk/internal/session"
-	"github.com/fraser-isbester/tusk/internal/tui"
 	"github.com/fraser-isbester/tusk/internal/version"
+	"github.com/fraser-isbester/tusk/internal/view"
 )
 
 func main() {
@@ -62,7 +62,7 @@ func main() {
 			}
 			var notice string
 			if sess == nil {
-				res, ok := tui.RunSetup(cfg, opener, reason)
+				res, ok := view.RunSetup(cfg, opener, reason)
 				if !ok {
 					return nil // user quit setup
 				}
@@ -79,7 +79,7 @@ func main() {
 				}
 			}
 
-			app := tui.NewApp(sess, cfg, tui.WithOpener(opener.Open), tui.WithStartupNotice(notice), splashOpt())
+			app := view.NewApp(sess, cfg, view.WithOpener(opener.Open), view.WithStartupNotice(notice), splashOpt())
 			if err := app.Run(); err != nil {
 				return fmt.Errorf("running tusk: %w", err)
 			}
@@ -137,17 +137,17 @@ func runDemo(seed int64, refresh time.Duration) error {
 	refuse := func(context.Context, session.Spec) (*session.Session, error) {
 		return nil, errors.New("demo mode does not connect anywhere")
 	}
-	if err := tui.NewApp(sess, nil, tui.WithOpener(refuse), splashOpt()).Run(); err != nil {
+	if err := view.NewApp(sess, nil, view.WithOpener(refuse), splashOpt()).Run(); err != nil {
 		return fmt.Errorf("running tusk: %w", err)
 	}
 	return nil
 }
 
-func splashOpt() tui.Option {
+func splashOpt() view.Option {
 	if os.Getenv("TUSK_NO_SPLASH") != "" {
-		return tui.WithSplash("", 0)
+		return view.WithSplash("", 0)
 	}
-	return tui.WithSplash(version.Version, 1200*time.Millisecond)
+	return view.WithSplash(version.Version, 1200*time.Millisecond)
 }
 
 // establish attempts to open and validate a connection. It returns a live

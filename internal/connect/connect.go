@@ -17,28 +17,28 @@ import (
 	"net"
 	"time"
 
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/config"
-	"github.com/fraser-isbester/tusk/internal/db"
 )
 
 // establishTimeout bounds how long we wait for a tunnel's local port to start
 // accepting connections before giving up.
 const establishTimeout = 15 * time.Second
 
-// Target is everything db.New needs to open a pool for a profile: a DSN that is
+// Target is everything client.New needs to open a pool for a profile: a DSN that is
 // reachable from localhost and, when the profile's password does not live in
 // the DSN, the source that supplies it for each new connection.
 type Target struct {
 	DSN      string
-	Password db.PasswordSource // nil: the DSN (and pgx's pgpass/PGPASSWORD lookup) decides
+	Password client.PasswordSource // nil: the DSN (and pgx's pgpass/PGPASSWORD lookup) decides
 }
 
-// Options returns the db.New options that carry the password source.
-func (t Target) Options() []db.Option {
+// Options returns the client.New options that carry the password source.
+func (t Target) Options() []client.Option {
 	if t.Password == nil {
 		return nil
 	}
-	return []db.Option{db.WithPasswordSource(t.Password)}
+	return []client.Option{client.WithPasswordSource(t.Password)}
 }
 
 // String redacts the DSN, which may embed a password.

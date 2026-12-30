@@ -12,7 +12,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -26,7 +26,7 @@ type recordingAction struct {
 
 func (a *recordingAction) Name() string { return a.name }
 
-func (a *recordingAction) Execute(_ context.Context, _ db.Source, t db.Target) error {
+func (a *recordingAction) Execute(_ context.Context, _ client.Source, t client.Target) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.pids = append(a.pids, t.Backend.PID)
@@ -39,9 +39,9 @@ func (a *recordingAction) signaled() []int {
 	return append([]int(nil), a.pids...)
 }
 
-func clientQuery(pid int, user, app string) db.Query {
-	return db.Query{
-		ResourceBase: db.ResourceBase{PID: pid, User: user, App: app, State: "active", BackendType: "client backend"},
+func clientQuery(pid int, user, app string) client.Query {
+	return client.Query{
+		ResourceBase: client.ResourceBase{PID: pid, User: user, App: app, State: "active", BackendType: "client backend"},
 		Duration:     time.Minute,
 	}
 }
@@ -67,7 +67,7 @@ func violationFor(engine *rules.Engine, pid int) rules.Violation {
 	return rules.Violation{}
 }
 
-var roleList = []db.RoleAttr{
+var roleList = []client.RoleAttr{
 	{Name: "app_user"},
 	{Name: "root", Superuser: true},
 	{Name: "replicator", Replication: true},
@@ -107,7 +107,7 @@ var _ = Describe("Safety", func() {
 				engine := build(actionName, rules.RuleConfig{}, rules.DefaultSafety())
 				q := clientQuery(1, "app_user", "web")
 				q.BackendType = backendType
-				engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q}})
+				engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{q}})
 
 				v := violationFor(engine, 1)
 				if blocked {
@@ -134,7 +134,7 @@ var _ = Describe("Safety", func() {
 			engine := build("log", rules.RuleConfig{}, rules.DefaultSafety())
 			q := clientQuery(1, "root", "tusk")
 			q.BackendType = "walsender"
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{q}})
 			Expect(violationFor(engine, 1).LastEvent().Kind).To(Equal(rules.EventSent))
 			Expect(eventMessages(violationFor(engine, 1), rules.EventSkipped)).To(BeEmpty())
 		})
@@ -143,7 +143,7 @@ var _ = Describe("Safety", func() {
 			engine := build("terminate", rules.RuleConfig{}, rules.DefaultSafety())
 			q := clientQuery(1, "app_user", "web")
 			q.BackendType = ""
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{q}})
 			Expect(violationFor(engine, 1).LastEvent().Message).To(ContainSubstring("pg_read_all_stats"))
 		})
 	})
@@ -153,7 +153,7 @@ var _ = Describe("Safety", func() {
 			func(safety rules.Safety, user, app, guard string) {
 				for _, name := range []string{"cancel", "terminate"} {
 					engine := build(name, rules.RuleConfig{}, safety)
-					engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{clientQuery(1, user, app)}})
+					engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{clientQuery(1, user, app)}})
 					Expect(action.signaled()).To(BeEmpty(), name)
 					Expect(violationFor(engine, 1).LastEvent().Message).
 						To(HavePrefix("action skipped: blocked by guard " + guard + ": "))
@@ -169,33 +169,33 @@ var _ = Describe("Safety", func() {
 
 		It("lets a role through that is not protected", func() {
 			engine := build("terminate", rules.RuleConfig{}, rules.Safety{Users: []string{"ops"}, Apps: []string{"pg_dump", "pgbackrest*"}, Superusers: true, Replication: true})
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{clientQuery(1, "app_user", "pg_dump2")}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{clientQuery(1, "app_user", "pg_dump2")}})
 			Expect(action.signaled()).To(Equal([]int{1}))
 		})
 
 		It("recognizes tusk's own connections by PID, whatever their application_name", func() {
 			dir.own[7] = true
 			engine := build("terminate", rules.RuleConfig{}, rules.Safety{})
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{clientQuery(7, "app_user", "renamed")}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{clientQuery(7, "app_user", "renamed")}})
 			Expect(action.signaled()).To(BeEmpty())
 			Expect(violationFor(engine, 7).LastEvent().Message).To(ContainSubstring("protect.self"))
 		})
 
 		It("protects tusk's own application_name even with everything else off", func() {
 			engine := build("terminate", rules.RuleConfig{}, rules.Safety{})
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{clientQuery(1, "app_user", "tusk")}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{clientQuery(1, "app_user", "tusk")}})
 			Expect(action.signaled()).To(BeEmpty())
 		})
 
 		It("acts on superusers once superusers: false", func() {
 			engine := build("terminate", rules.RuleConfig{}, rules.Safety{Replication: true})
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{clientQuery(1, "root", "web")}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{clientQuery(1, "root", "web")}})
 			Expect(action.signaled()).To(Equal([]int{1}))
 		})
 
 		It("does not read roles when neither role protection is on", func() {
 			engine := build("terminate", rules.RuleConfig{}, rules.Safety{})
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{clientQuery(1, "root", "web")}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{clientQuery(1, "root", "web")}})
 			Expect(dir.calls).To(BeZero())
 			Expect(action.signaled()).To(Equal([]int{1}))
 		})
@@ -203,7 +203,7 @@ var _ = Describe("Safety", func() {
 		It("reads roles once, then again only after the refresh interval", func() {
 			now := time.Now()
 			engine := build("terminate", rules.RuleConfig{Cooldown: ""}, rules.DefaultSafety(), rules.WithClock(func() time.Time { return now }))
-			snap := rules.Snapshot{Queries: []db.Query{clientQuery(1, "app_user", "web")}}
+			snap := rules.Snapshot{Queries: []client.Query{clientQuery(1, "app_user", "web")}}
 			engine.Evaluate(ctx, snap)
 			engine.Evaluate(ctx, snap)
 			Expect(dir.calls).To(Equal(1))
@@ -214,7 +214,7 @@ var _ = Describe("Safety", func() {
 
 		It("never applies to the log action", func() {
 			engine := build("log", rules.RuleConfig{}, rules.Safety{Users: []string{"root"}, Superusers: true})
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{clientQuery(1, "root", "tusk")}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{clientQuery(1, "root", "tusk")}})
 			Expect(violationFor(engine, 1).LastEvent().Kind).To(Equal(rules.EventSent))
 		})
 	})
@@ -224,7 +224,7 @@ var _ = Describe("Safety", func() {
 			now := time.Now()
 			dir.err = errors.New("boom")
 			engine := build("terminate", rules.RuleConfig{}, rules.DefaultSafety(), rules.WithClock(func() time.Time { return now }))
-			snap := rules.Snapshot{Queries: []db.Query{clientQuery(1, "app_user", "web")}}
+			snap := rules.Snapshot{Queries: []client.Query{clientQuery(1, "app_user", "web")}}
 
 			engine.Evaluate(ctx, snap)
 			Expect(action.signaled()).To(BeEmpty())
@@ -238,7 +238,7 @@ var _ = Describe("Safety", func() {
 		It("stops trusting a stale cache once refreshes keep failing", func() {
 			now := time.Now()
 			engine := build("terminate", rules.RuleConfig{}, rules.DefaultSafety(), rules.WithClock(func() time.Time { return now }))
-			snap := rules.Snapshot{Queries: []db.Query{clientQuery(1, "app_user", "web")}}
+			snap := rules.Snapshot{Queries: []client.Query{clientQuery(1, "app_user", "web")}}
 			engine.Evaluate(ctx, snap) // loads the cache
 			Expect(action.signaled()).To(Equal([]int{1}))
 
@@ -255,7 +255,7 @@ var _ = Describe("Safety", func() {
 
 		It("fails closed for a role that is not in pg_roles", func() {
 			engine := build("terminate", rules.RuleConfig{}, rules.DefaultSafety())
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{clientQuery(1, "ghost", "web")}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{clientQuery(1, "ghost", "web")}})
 			Expect(action.signaled()).To(BeEmpty())
 			Expect(violationFor(engine, 1).LastEvent().Message).To(ContainSubstring("guard role_lookup"))
 		})
@@ -265,7 +265,7 @@ var _ = Describe("Safety", func() {
 			action = &recordingAction{name: "terminate"}
 			rule.Action = action
 			engine := rules.NewEngine([]rules.Rule{rule}, nil)
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{clientQuery(1, "app_user", "web")}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{clientQuery(1, "app_user", "web")}})
 			Expect(action.signaled()).To(BeEmpty())
 		})
 	})
@@ -275,7 +275,7 @@ var _ = Describe("Safety", func() {
 			engine := build("terminate", rules.RuleConfig{DryRun: true}, rules.DefaultSafety())
 			q := clientQuery(1, "app_user", "web")
 			q.BackendType = "autovacuum worker"
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q, clientQuery(2, "root", "web"), clientQuery(3, "app_user", "web")}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{q, clientQuery(2, "root", "web"), clientQuery(3, "app_user", "web")}})
 
 			Expect(action.signaled()).To(BeEmpty())
 			v := violationFor(engine, 1)
@@ -384,7 +384,7 @@ var _ = Describe("Safety", func() {
 
 		It("spends no cap on an action a guard blocked", func() {
 			engine := build("terminate", rules.RuleConfig{}, rules.Safety{MaxActionsPerTick: 1, Superusers: true})
-			snap := rules.Snapshot{Queries: []db.Query{clientQuery(1, "root", "web"), clientQuery(2, "app_user", "web")}}
+			snap := rules.Snapshot{Queries: []client.Query{clientQuery(1, "root", "web"), clientQuery(2, "app_user", "web")}}
 			engine.Evaluate(ctx, snap)
 			Expect(action.signaled()).To(Equal([]int{2}))
 		})
@@ -406,7 +406,7 @@ var _ = Describe("Safety", func() {
 
 		It("is refused on a protected session, with the guard's message", func() {
 			engine := build("terminate", rules.RuleConfig{DryRun: true}, rules.DefaultSafety())
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{clientQuery(1, "root", "web")}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{clientQuery(1, "root", "web")}})
 			msg := manual(engine, 1)
 			Expect(msg).To(HavePrefix("action skipped: blocked by guard protect.superusers: "))
 			Expect(action.signaled()).To(BeEmpty())
@@ -418,7 +418,7 @@ var _ = Describe("Safety", func() {
 			engine := build("cancel", rules.RuleConfig{DryRun: true}, rules.DefaultSafety())
 			q := clientQuery(1, "app_user", "web")
 			q.BackendType = "walsender"
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{q}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{q}})
 			Expect(manual(engine, 1)).To(ContainSubstring("guard backend_type"))
 		})
 
@@ -432,7 +432,7 @@ var _ = Describe("Safety", func() {
 
 		It("allows a log action on anything", func() {
 			engine := build("log", rules.RuleConfig{}, rules.DefaultSafety())
-			engine.Evaluate(ctx, rules.Snapshot{Queries: []db.Query{clientQuery(1, "root", "tusk")}})
+			engine.Evaluate(ctx, rules.Snapshot{Queries: []client.Query{clientQuery(1, "root", "tusk")}})
 			Expect(manual(engine, 1)).To(Equal("executed log on PID 1"))
 		})
 	})
@@ -443,7 +443,7 @@ var _ = Describe("Safety", func() {
 			action = &recordingAction{name: "terminate"}
 			rule.Action = action
 			engine := rules.NewEngine([]rules.Rule{rule}, nil, rules.WithDirectory(dir))
-			engine.Evaluate(ctx, rules.Snapshot{Locks: []db.Lock{{
+			engine.Evaluate(ctx, rules.Snapshot{Locks: []client.Lock{{
 				BlockedPID: 1, BlockingPID: 2,
 				BlockedUser: "app_user", BlockingUser: "root",
 				BlockedBackendType: blockedType, BlockingBackendType: blockingType,
@@ -467,9 +467,9 @@ var _ = Describe("Safety", func() {
 		It("lets a rule match on backend_type", func() {
 			rule := compile(rules.RuleConfig{Name: "r", Resource: "transaction", When: "backend_type == 'client backend'", Action: "log"}, false)
 			engine := rules.NewEngine([]rules.Rule{rule}, nil)
-			engine.Evaluate(ctx, rules.Snapshot{Transactions: []db.Transaction{
-				{ResourceBase: db.ResourceBase{PID: 1, BackendType: "client backend"}},
-				{ResourceBase: db.ResourceBase{PID: 2, BackendType: "walsender"}},
+			engine.Evaluate(ctx, rules.Snapshot{Transactions: []client.Transaction{
+				{ResourceBase: client.ResourceBase{PID: 1, BackendType: "client backend"}},
+				{ResourceBase: client.ResourceBase{PID: 2, BackendType: "walsender"}},
 			}})
 			Expect(engine.RecentViolations()).To(HaveLen(1))
 		})
@@ -477,7 +477,7 @@ var _ = Describe("Safety", func() {
 })
 
 func clientSnap(pids ...int) rules.Snapshot {
-	qs := make([]db.Query, 0, len(pids))
+	qs := make([]client.Query, 0, len(pids))
 	for _, p := range pids {
 		qs = append(qs, clientQuery(p, "app_user", "web"))
 	}

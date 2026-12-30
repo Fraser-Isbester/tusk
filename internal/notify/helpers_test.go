@@ -14,7 +14,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/notify"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
@@ -244,9 +244,9 @@ var evTime = time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
 
 func violation(rule string, pid int, dry bool) rules.Violation {
 	return rules.Violation{
-		RuleName: rule, ResourceType: rules.ResourceQuery, Target: db.BackendTarget(db.BackendID{PID: pid}), ActionName: "terminate", DryRun: dry,
-		QuerySnap: &db.Query{
-			ResourceBase: db.ResourceBase{PID: pid, User: "app", App: "billing", Database: "prod", State: "idle in transaction"},
+		RuleName: rule, ResourceType: rules.ResourceQuery, Target: client.BackendTarget(client.BackendID{PID: pid}), ActionName: "terminate", DryRun: dry,
+		QuerySnap: &client.Query{
+			ResourceBase: client.ResourceBase{PID: pid, User: "app", App: "billing", Database: "prod", State: "idle in transaction"},
 			QueryText:    "SELECT 1",
 		},
 	}
@@ -276,7 +276,7 @@ func storedViolation(rule string, pid int, dry bool) rules.Violation {
 	v.Events = []rules.ViolationEvent{event(rules.EventDetected)}
 	idStore.RecordOrUpdate(v, 0)
 	out := idSink.v
-	out.Target = db.BackendTarget(db.BackendID{PID: pid})
+	out.Target = client.BackendTarget(client.BackendID{PID: pid})
 	return out
 }
 

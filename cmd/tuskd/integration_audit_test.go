@@ -10,7 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/audit"
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/pgtest"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
@@ -29,7 +29,7 @@ var _ = Describe("tuskd --audit-required against PostgreSQL", Label("integration
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { Expect(tmp.Drop(context.Background())).To(Succeed()) })
 
-		database, err := db.New(tmp.DSN)
+		database, err := client.New(tmp.DSN)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(database.Close)
 
@@ -73,7 +73,7 @@ var _ = Describe("tuskd --audit-required against PostgreSQL", Label("integration
 		Expect(file.text()).To(BeEmpty())
 
 		file.fail(nil)
-		Eventually(func() ([]db.Transaction, error) { return database.GetTransactions(ctx) }).
+		Eventually(func() ([]client.Transaction, error) { return database.GetTransactions(ctx) }).
 			WithTimeout(10 * time.Second).Should(Not(ContainElement(HaveField("PID", pid))))
 		_, err = victim.Exec(ctx, "SELECT 1")
 		Expect(err).To(HaveOccurred())

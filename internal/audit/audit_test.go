@@ -17,7 +17,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/audit"
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -74,9 +74,9 @@ var _ = Describe("JSONSink", func() {
 		var buf bytes.Buffer
 		s := audit.NewJSONSink(&buf)
 		v := rules.Violation{
-			RuleName: "slow", ResourceType: rules.ResourceQuery, Target: db.BackendTarget(db.BackendID{PID: 42}), ActionName: "cancel", DryRun: true,
-			QuerySnap: &db.Query{
-				ResourceBase: db.ResourceBase{PID: 42, User: "u", App: "a", Database: "d", ClientAddr: "10.0.0.1", State: "active"},
+			RuleName: "slow", ResourceType: rules.ResourceQuery, Target: client.BackendTarget(client.BackendID{PID: 42}), ActionName: "cancel", DryRun: true,
+			QuerySnap: &client.Query{
+				ResourceBase: client.ResourceBase{PID: 42, User: "u", App: "a", Database: "d", ClientAddr: "10.0.0.1", State: "active"},
 				QueryText:    "SELECT 1",
 			},
 		}
@@ -96,12 +96,12 @@ var _ = Describe("JSONSink", func() {
 		var buf bytes.Buffer
 		s := audit.NewJSONSink(&buf)
 		s.ViolationEvent(rules.Violation{
-			RuleName: "l", ResourceType: rules.ResourceLock, Target: db.BackendTarget(db.BackendID{PID: 7}), ActionName: "log",
-			LockSnap: &db.Lock{BlockedPID: 7, BlockingPID: 9, BlockedUser: "bu", BlockedQuery: "UPDATE t"},
+			RuleName: "l", ResourceType: rules.ResourceLock, Target: client.BackendTarget(client.BackendID{PID: 7}), ActionName: "log",
+			LockSnap: &client.Lock{BlockedPID: 7, BlockingPID: 9, BlockedUser: "bu", BlockedQuery: "UPDATE t"},
 		}, rules.ViolationEvent{Time: at, Kind: rules.EventDetected})
 		s.ViolationEvent(rules.Violation{
-			RuleName: "t", ResourceType: rules.ResourceTransaction, Target: db.BackendTarget(db.BackendID{PID: 8}), ActionName: "terminate",
-			TransactionSnap: &db.Transaction{ResourceBase: db.ResourceBase{User: "tu", State: "idle in transaction"}, QueryText: "BEGIN"},
+			RuleName: "t", ResourceType: rules.ResourceTransaction, Target: client.BackendTarget(client.BackendID{PID: 8}), ActionName: "terminate",
+			TransactionSnap: &client.Transaction{ResourceBase: client.ResourceBase{User: "tu", State: "idle in transaction"}, QueryText: "BEGIN"},
 		}, rules.ViolationEvent{Time: at, Kind: rules.EventClosed})
 
 		recs := decode(&buf)
@@ -117,7 +117,7 @@ var _ = Describe("JSONSink", func() {
 		var buf bytes.Buffer
 		s := audit.NewJSONSink(&buf)
 		long := strings.Repeat("é", audit.MaxQueryRunes+10) // 2 bytes per rune
-		s.ViolationEvent(rules.Violation{QuerySnap: &db.Query{QueryText: long}}, rules.ViolationEvent{Time: at})
+		s.ViolationEvent(rules.Violation{QuerySnap: &client.Query{QueryText: long}}, rules.ViolationEvent{Time: at})
 
 		q := decode(&buf)[0]["query"].(string)
 		Expect(utf8.ValidString(q)).To(BeTrue())
@@ -223,7 +223,7 @@ var _ = Describe("JSONSink", func() {
 		engine.UpdateRules(built)
 		engine.SetEventSink(audit.NewJSONSink(&buf))
 
-		engine.Evaluate(context.Background(), rules.Snapshot{Queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 3}}}})
+		engine.Evaluate(context.Background(), rules.Snapshot{Queries: []client.Query{{ResourceBase: client.ResourceBase{PID: 3}}}})
 		engine.Evaluate(context.Background(), rules.Snapshot{})
 
 		kinds := make([]any, 0, 4)

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 )
 
 const (
@@ -134,11 +134,11 @@ func (s Safety) Summary() string {
 		clientBackend, s.Superusers, s.Replication, s.Users, s.Apps, limit(s.MaxActionsPerTick), limit(s.MaxActionsPerMinute))
 }
 
-// Directory is what the guards need to know about the server. *db.DB
+// Directory is what the guards need to know about the server. *client.DB
 // implements it.
 type Directory interface {
 	// RoleAttributes returns every role's superuser and replication flags.
-	RoleAttributes(ctx context.Context) ([]db.RoleAttr, error)
+	RoleAttributes(ctx context.Context) ([]client.RoleAttr, error)
 	// OwnBackend reports whether pid is one of tusk's own connections.
 	OwnBackend(pid int) bool
 }
@@ -193,7 +193,7 @@ type roleCache struct {
 	mu      sync.Mutex
 	dir     Directory
 	now     func() time.Time
-	byName  map[string]db.RoleAttr
+	byName  map[string]client.RoleAttr
 	fetched time.Time
 	loaded  bool
 	lastErr error
@@ -221,7 +221,7 @@ func (c *roleCache) refresh(ctx context.Context, timeout time.Duration) {
 		c.lastErr = err
 		return
 	}
-	c.byName = make(map[string]db.RoleAttr, len(roles))
+	c.byName = make(map[string]client.RoleAttr, len(roles))
 	for _, r := range roles {
 		c.byName[r.Name] = r
 	}
@@ -231,7 +231,7 @@ func (c *roleCache) refresh(ctx context.Context, timeout time.Duration) {
 // lookup returns the role's attributes, or an error when the cache cannot be
 // trusted (never loaded, or too old after failed refreshes) or the role is not
 // in it.
-func (c *roleCache) lookup(name string) (db.RoleAttr, error) {
+func (c *roleCache) lookup(name string) (client.RoleAttr, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.loaded || c.now().Sub(c.fetched) > roleMaxStale {
@@ -239,12 +239,12 @@ func (c *roleCache) lookup(name string) (db.RoleAttr, error) {
 		if err == nil {
 			err = errors.New("not loaded")
 		}
-		return db.RoleAttr{}, fmt.Errorf("role attributes unavailable: %w", err)
+		return client.RoleAttr{}, fmt.Errorf("role attributes unavailable: %w", err)
 	}
 	r, ok := c.byName[name]
 	if !ok {
 		c.unknown = true
-		return db.RoleAttr{}, fmt.Errorf("role %q is not in the cached pg_roles list (it will be reloaded)", name)
+		return client.RoleAttr{}, fmt.Errorf("role %q is not in the cached pg_roles list (it will be reloaded)", name)
 	}
 	return r, nil
 }
@@ -261,7 +261,7 @@ type Guards struct {
 }
 
 // NewGuards creates the guards for a profile's safety limits. dir supplies
-// role attributes and tusk's own backends (usually the *db.DB); with a nil dir
+// role attributes and tusk's own backends (usually the *client.DB); with a nil dir
 // the role guards refuse everything, as in the engine.
 func NewGuards(s Safety, dir Directory) *Guards {
 	return newGuards(s, dir, time.Now, actionTimeout)
@@ -318,11 +318,11 @@ func (g *Guards) Check(s Subject) *Refusal {
 	return &Refusal{Guard: b.guard, Detail: b.detail}
 }
 
-// SignalGuard is the guard to put on a db.Target, so the database re-checks
+// SignalGuard is the guard to put on a client.Target, so the database re-checks
 // the session's role and backend type atomically with the signal.
-func (g *Guards) SignalGuard() db.Guard {
+func (g *Guards) SignalGuard() client.Guard {
 	s := g.limits()
-	return db.Guard{
+	return client.Guard{
 		ClientBackendOnly: true,
 		NotSuperuser:      s.Superusers,
 		NotReplication:    s.Replication,
@@ -330,7 +330,7 @@ func (g *Guards) SignalGuard() db.Guard {
 }
 
 // GuardedRefusal names the guard behind a signal-time refusal from the database.
-func GuardedRefusal(ge *db.GuardedError) Refusal {
+func GuardedRefusal(ge *client.GuardedError) Refusal {
 	b := guardedBlock(ge)
 	return Refusal{Guard: b.guard, Detail: b.detail}
 }
@@ -376,7 +376,7 @@ func (g *Guards) check(subj Subject) *block {
 }
 
 // guardedBlock names the guard behind a signal-time refusal from the database.
-func guardedBlock(g *db.GuardedError) block {
+func guardedBlock(g *client.GuardedError) block {
 	switch g.Reason {
 	case "backend_type":
 		return block{guardBackendType, fmt.Sprintf("PID %d is not a client backend (checked when signaling)", g.PID)}

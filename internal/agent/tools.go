@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/fraser-isbester/tusk/internal/blocking"
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
-	"github.com/fraser-isbester/tusk/internal/snapshot"
+	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
 // ToolSpec describes a callable agent tool and its safety metadata.
@@ -57,7 +57,7 @@ func (r *ToolRegistry) List() []ToolSpec {
 // NewPostgresTools builds a ToolRegistry populated with tusk's built-in
 // read-only Postgres diagnostic tools. feed may be nil, in which case tools
 // read directly from src.
-func NewPostgresTools(src db.Source, feed snapshot.Feed) *ToolRegistry {
+func NewPostgresTools(src client.Source, feed watch.Feed) *ToolRegistry {
 	reg := NewToolRegistry()
 	reg.Register(listActiveQueriesTool(src, feed))
 	reg.Register(blockingTreeTool(src, feed))
@@ -67,7 +67,7 @@ func NewPostgresTools(src db.Source, feed snapshot.Feed) *ToolRegistry {
 	return reg
 }
 
-func listActiveQueriesTool(src db.Source, feed snapshot.Feed) ToolSpec {
+func listActiveQueriesTool(src client.Source, feed watch.Feed) ToolSpec {
 	return ToolSpec{
 		Name:        "list_active_queries",
 		Description: "Summarize active, slow, or blocked queries from the current snapshot.",
@@ -84,7 +84,7 @@ func listActiveQueriesTool(src db.Source, feed snapshot.Feed) ToolSpec {
 				limit = 10
 			}
 
-			filtered := make([]db.Query, 0, len(queries))
+			filtered := make([]client.Query, 0, len(queries))
 			for _, q := range queries {
 				if minMS > 0 && q.Duration < time.Duration(minMS)*time.Millisecond {
 					continue
@@ -120,7 +120,7 @@ func listActiveQueriesTool(src db.Source, feed snapshot.Feed) ToolSpec {
 	}
 }
 
-func blockingTreeTool(src db.Source, feed snapshot.Feed) ToolSpec {
+func blockingTreeTool(src client.Source, feed watch.Feed) ToolSpec {
 	return ToolSpec{
 		Name:        "blocking_tree",
 		Description: "Build a summary of the current lock blocking forest.",
@@ -170,7 +170,7 @@ func writeBlockingNode(b *strings.Builder, n *blocking.Node, depth int) {
 	}
 }
 
-func explainQueryTool(src db.Source) ToolSpec {
+func explainQueryTool(src client.Source) ToolSpec {
 	return ToolSpec{
 		Name:        "explain_query",
 		Description: "Run safe EXPLAIN (never ANALYZE) through tusk's 6-layer planning guard.",
@@ -188,10 +188,10 @@ func explainQueryTool(src db.Source) ToolSpec {
 			// Never set ConfirmedRisk automatically from an agent tool call;
 			// tusk's 6-layer guard will refuse privileged roles unless a human
 			// explicitly confirms.
-			res, err := src.Explain(ctx, db.ExplainRequest{
+			res, err := src.Explain(ctx, client.ExplainRequest{
 				SQL:           sqlText,
 				Database:      database,
-				Source:        db.FromActivity,
+				Source:        client.FromActivity,
 				ConfirmedRisk: false,
 			})
 			if err != nil {
@@ -205,7 +205,7 @@ func explainQueryTool(src db.Source) ToolSpec {
 	}
 }
 
-func maintenanceStatusTool(src db.Source) ToolSpec {
+func maintenanceStatusTool(src client.Source) ToolSpec {
 	return ToolSpec{
 		Name:        "maintenance_status",
 		Description: "Summarize XID freeze risk, dead tuples, active vacuum jobs, and xmin holders.",
@@ -321,7 +321,7 @@ func validateCELRuleTool() ToolSpec {
 	}
 }
 
-func fetchQueries(ctx context.Context, src db.Source, feed snapshot.Feed) ([]db.Query, error) {
+func fetchQueries(ctx context.Context, src client.Source, feed watch.Feed) ([]client.Query, error) {
 	if feed != nil {
 		if snap, ok := feed.Latest(); ok && snap.QueriesErr == nil {
 			return snap.Queries, nil
@@ -333,7 +333,7 @@ func fetchQueries(ctx context.Context, src db.Source, feed snapshot.Feed) ([]db.
 	return src.GetActiveQueries(ctx)
 }
 
-func fetchBlockingInputs(ctx context.Context, src db.Source, feed snapshot.Feed) ([]db.Lock, []db.Query, []db.Transaction, error) {
+func fetchBlockingInputs(ctx context.Context, src client.Source, feed watch.Feed) ([]client.Lock, []client.Query, []client.Transaction, error) {
 	if feed != nil {
 		if snap, ok := feed.Latest(); ok && snap.LocksErr == nil {
 			return snap.Locks, snap.Queries, snap.Transactions, nil

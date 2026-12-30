@@ -15,8 +15,8 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/audit"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/config"
-	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -51,10 +51,10 @@ func (f *faultyAudit) text() string   { f.mu.Lock(); defer f.mu.Unlock(); return
 // one (not superuser, not replication), so the blast-radius guards allow it.
 type plainRoles []string
 
-func (p plainRoles) RoleAttributes(context.Context) ([]db.RoleAttr, error) {
-	attrs := make([]db.RoleAttr, len(p))
+func (p plainRoles) RoleAttributes(context.Context) ([]client.RoleAttr, error) {
+	attrs := make([]client.RoleAttr, len(p))
 	for i, name := range p {
-		attrs[i] = db.RoleAttr{Name: name}
+		attrs[i] = client.RoleAttr{Name: name}
 	}
 	return attrs, nil
 }
@@ -67,7 +67,7 @@ type execCounter struct {
 	n  int
 }
 
-func (c *execCounter) Execute(context.Context, db.Source, db.Target) error {
+func (c *execCounter) Execute(context.Context, client.Source, client.Target) error {
 	c.mu.Lock()
 	c.n++
 	c.mu.Unlock()
@@ -115,7 +115,7 @@ var _ = Describe("--audit-required", func() {
 		return engine, aw
 	}
 	tick := func(engine *rules.Engine) {
-		evaluate(context.Background(), engine, fetch(&fakeSource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 5, State: "active", BackendType: "client backend", User: "app_user"}}}}))
+		evaluate(context.Background(), engine, fetch(&fakeSource{queries: []client.Query{{ResourceBase: client.ResourceBase{PID: 5, State: "active", BackendType: "client backend", User: "app_user"}}}}))
 	}
 	readyz := func() *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()

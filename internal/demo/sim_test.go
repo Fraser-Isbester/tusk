@@ -12,27 +12,27 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/gleak"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/demo"
 	"github.com/fraser-isbester/tusk/internal/health"
 	"github.com/fraser-isbester/tusk/internal/rules"
-	"github.com/fraser-isbester/tusk/internal/snapshot"
+	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
 // frame is everything the simulation can be asked, at one moment.
 type frame struct {
 	Now          time.Time
-	Queries      []db.Query
-	Transactions []db.Transaction
-	Locks        []db.Lock
-	Info         *db.ServerInfo
-	Stats        *db.DatabaseStats
-	Conns        []db.ConnectionGroup
-	Tables       []db.TableInfo
-	Indexes      []db.IndexInfo
-	Slow         []db.SlowQuery
-	Repl         *db.ReplicationStatus
-	Maint        *db.MaintenanceStatus
+	Queries      []client.Query
+	Transactions []client.Transaction
+	Locks        []client.Lock
+	Info         *client.ServerInfo
+	Stats        *client.DatabaseStats
+	Conns        []client.ConnectionGroup
+	Tables       []client.TableInfo
+	Indexes      []client.IndexInfo
+	Slow         []client.SlowQuery
+	Repl         *client.ReplicationStatus
+	Maint        *client.MaintenanceStatus
 }
 
 func capture(s *demo.Sim) frame {
@@ -147,7 +147,7 @@ var _ = Describe("the simulation", func() {
 
 		It("starts with an idle-in-transaction holder and a blocking chain behind it", func() {
 			txns, _ := s.GetTransactions(ctx)
-			var holder *db.Transaction
+			var holder *client.Transaction
 			for i := range txns {
 				if txns[i].PID == demo.PIDHolder {
 					holder = &txns[i]
@@ -172,7 +172,7 @@ var _ = Describe("the simulation", func() {
 
 		It("has a slow query, a running vacuum and two standbys", func() {
 			qs, _ := s.GetActiveQueries(ctx)
-			var slow *db.Query
+			var slow *client.Query
 			for i := range qs {
 				if qs[i].PID == demo.PIDSlow {
 					slow = &qs[i]
@@ -223,9 +223,9 @@ var _ = Describe("the simulation", func() {
 
 		Describe("terminate", func() {
 			It("makes the backend disappear and releases the chain, one link at a time", func() {
-				Expect(s.TerminateBackendByID(ctx, db.BackendTarget(db.BackendID{PID: demo.PIDHolder}))).To(Succeed())
+				Expect(s.TerminateBackendByID(ctx, client.BackendTarget(client.BackendID{PID: demo.PIDHolder}))).To(Succeed())
 				qs, _ := s.GetActiveQueries(ctx)
-				Expect(pids(qs, func(q db.Query) int { return q.PID })).NotTo(ContainElement(demo.PIDHolder))
+				Expect(pids(qs, func(q client.Query) int { return q.PID })).NotTo(ContainElement(demo.PIDHolder))
 
 				s.Step(time.Second)
 				locks, _ := s.GetLocks(ctx)
@@ -244,12 +244,12 @@ var _ = Describe("the simulation", func() {
 			})
 
 			It("keeps a terminated scripted backend gone", func() {
-				Expect(s.TerminateBackendByID(ctx, db.BackendTarget(db.BackendID{PID: demo.PIDHolder}))).To(Succeed())
+				Expect(s.TerminateBackendByID(ctx, client.BackendTarget(client.BackendID{PID: demo.PIDHolder}))).To(Succeed())
 				for i := 0; i < 90; i++ {
 					s.Step(time.Second)
 				}
 				txns, _ := s.GetTransactions(ctx)
-				Expect(pids(txns, func(t db.Transaction) int { return t.PID })).NotTo(ContainElement(demo.PIDHolder))
+				Expect(pids(txns, func(t client.Transaction) int { return t.PID })).NotTo(ContainElement(demo.PIDHolder))
 			})
 
 			It("replaces a terminated worker with a new connection", func() {
@@ -262,22 +262,22 @@ var _ = Describe("the simulation", func() {
 					}
 				}
 				Expect(worker).NotTo(BeZero())
-				Expect(s.TerminateBackendByID(ctx, db.BackendTarget(db.BackendID{PID: worker}))).To(Succeed())
+				Expect(s.TerminateBackendByID(ctx, client.BackendTarget(client.BackendID{PID: worker}))).To(Succeed())
 				s.Step(time.Second)
 				after, _ := s.GetActiveQueries(ctx)
-				Expect(pids(after, func(q db.Query) int { return q.PID })).NotTo(ContainElement(worker))
+				Expect(pids(after, func(q client.Query) int { return q.PID })).NotTo(ContainElement(worker))
 				Expect(len(after)).To(BeNumerically(">=", len(before)-1))
 			})
 
 			It("ignores a backend that is not there", func() {
-				Expect(s.TerminateBackendByID(ctx, db.BackendTarget(db.BackendID{PID: 999999}))).To(Succeed())
+				Expect(s.TerminateBackendByID(ctx, client.BackendTarget(client.BackendID{PID: 999999}))).To(Succeed())
 				Expect(s.Terminated()).To(BeZero())
 			})
 		})
 
 		Describe("cancel", func() {
 			It("ends the slow query but leaves the backend", func() {
-				Expect(s.CancelQueryByID(ctx, db.BackendTarget(db.BackendID{PID: demo.PIDSlow}))).To(Succeed())
+				Expect(s.CancelQueryByID(ctx, client.BackendTarget(client.BackendID{PID: demo.PIDSlow}))).To(Succeed())
 				qs, _ := s.GetActiveQueries(ctx)
 				for _, q := range qs {
 					if q.PID == demo.PIDSlow {
@@ -288,9 +288,9 @@ var _ = Describe("the simulation", func() {
 			})
 
 			It("has nothing to cancel on an idle-in-transaction session", func() {
-				Expect(s.CancelQueryByID(ctx, db.BackendTarget(db.BackendID{PID: demo.PIDHolder}))).To(Succeed())
+				Expect(s.CancelQueryByID(ctx, client.BackendTarget(client.BackendID{PID: demo.PIDHolder}))).To(Succeed())
 				txns, _ := s.GetTransactions(ctx)
-				Expect(pids(txns, func(t db.Transaction) int { return t.PID })).To(ContainElement(demo.PIDHolder))
+				Expect(pids(txns, func(t client.Transaction) int { return t.PID })).To(ContainElement(demo.PIDHolder))
 				Expect(s.Canceled()).To(BeZero())
 			})
 		})
@@ -317,7 +317,7 @@ var _ = Describe("the simulation", func() {
 				q, _ := s.GetActiveQueries(ctx)
 				t, _ := s.GetTransactions(ctx)
 				l, _ := s.GetLocks(ctx)
-				e.Evaluate(ctx, snapshot.Snapshot{At: time.Now(), Queries: q, Transactions: t, Locks: l})
+				e.Evaluate(ctx, watch.Snapshot{At: time.Now(), Queries: q, Transactions: t, Locks: l})
 			}
 			names := map[string]bool{}
 			for _, v := range e.RecentViolations() {

@@ -6,13 +6,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
-// capabilityProber is satisfied by *db.DB.
+// capabilityProber is satisfied by *client.DB.
 type capabilityProber interface {
-	Capabilities(ctx context.Context) (db.Capabilities, error)
+	Capabilities(ctx context.Context) (client.Capabilities, error)
 }
 
 // logCapabilities probes the role once at startup and logs what is degraded.
@@ -33,7 +33,7 @@ func logCapabilities(ctx context.Context, p capabilityProber, ruleCfgs []rules.R
 // capabilityWarnings builds the log lines for the given capabilities: one line
 // listing every problem, plus an explicit one when an enabled cancel/terminate
 // rule cannot work because the role may not signal other sessions.
-func capabilityWarnings(caps db.Capabilities, ruleCfgs []rules.RuleConfig) []string {
+func capabilityWarnings(caps client.Capabilities, ruleCfgs []rules.RuleConfig) []string {
 	problems := caps.Problems()
 	if len(problems) == 0 {
 		return nil
@@ -62,7 +62,7 @@ func capabilityWarnings(caps db.Capabilities, ruleCfgs []rules.RuleConfig) []str
 			out = append(out, "tuskd: level=warn msg="+quote("cancel/terminate rules will fail on other users' sessions: role lacks pg_signal_backend")+
 				" user="+quote(caps.User)+
 				" rules="+quote(strings.Join(names, ","))+
-				" fix="+quote("GRANT pg_signal_backend TO "+db.QuoteIdent(caps.User)+";"))
+				" fix="+quote("GRANT pg_signal_backend TO "+client.QuoteIdent(caps.User)+";"))
 		}
 	}
 	return out

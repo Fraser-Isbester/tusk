@@ -10,7 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/audit"
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -70,9 +70,9 @@ var _ = Describe("JSONSink as an ActionGate", func() {
 			audit.WithHealthObserver(func(healthy bool, _ error) { transitions = append(transitions, healthy) }),
 		)
 		tx = rules.Violation{
-			RuleName: "kill", ResourceType: rules.ResourceTransaction, Target: db.BackendTarget(db.BackendID{PID: 42}), ActionName: "terminate",
-			TransactionSnap: &db.Transaction{
-				ResourceBase: db.ResourceBase{PID: 42, User: "u", App: "a", Database: "d", State: "idle in transaction", BackendStart: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
+			RuleName: "kill", ResourceType: rules.ResourceTransaction, Target: client.BackendTarget(client.BackendID{PID: 42}), ActionName: "terminate",
+			TransactionSnap: &client.Transaction{
+				ResourceBase: client.ResourceBase{PID: 42, User: "u", App: "a", Database: "d", State: "idle in transaction", BackendStart: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
 				XactStart:    time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC),
 				QueryText:    "SELECT 1",
 			},

@@ -19,8 +19,8 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/types"
 
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/config"
-	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/pgtest"
 )
 
@@ -160,14 +160,14 @@ var _ = Describe("credential sources against PostgreSQL", Label("integration"), 
 	}
 
 	// open builds a pool for p exactly as cmd/tusk and cmd/tuskd do.
-	open := func(p config.Profile) (*db.DB, error) {
+	open := func(p config.Profile) (*client.DB, error) {
 		GinkgoHelper()
 		target, closer, err := Open(ctx, p)
 		if err != nil {
 			return nil, err
 		}
 		DeferCleanup(func() { _ = closer() })
-		d, err := db.New(target.DSN, target.Options()...)
+		d, err := client.New(target.DSN, target.Options()...)
 		if err != nil {
 			return nil, err
 		}
@@ -175,7 +175,7 @@ var _ = Describe("credential sources against PostgreSQL", Label("integration"), 
 		return d, nil
 	}
 
-	identity := func(d *db.DB) (user, database string, err error) {
+	identity := func(d *client.DB) (user, database string, err error) {
 		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		err = d.Pool().QueryRow(pctx, "SELECT current_user, current_database()").Scan(&user, &database)

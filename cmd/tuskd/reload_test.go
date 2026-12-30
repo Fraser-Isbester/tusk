@@ -17,8 +17,8 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/audit"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/config"
-	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -32,7 +32,7 @@ type blockingAction struct {
 
 func (a *blockingAction) Name() string { return "terminate" }
 
-func (a *blockingAction) Execute(context.Context, db.Source, db.Target) error {
+func (a *blockingAction) Execute(context.Context, client.Source, client.Target) error {
 	a.once.Do(func() {
 		close(a.entered)
 		<-a.release
@@ -324,8 +324,8 @@ var _ = Describe("reloader", func() {
 			go func() {
 				defer GinkgoRecover()
 				defer close(tickDone)
-				eng.Evaluate(context.Background(), rules.Snapshot{Queries: []db.Query{{
-					ResourceBase: db.ResourceBase{PID: 1, State: "active", BackendType: "client backend"},
+				eng.Evaluate(context.Background(), rules.Snapshot{Queries: []client.Query{{
+					ResourceBase: client.ResourceBase{PID: 1, State: "active", BackendType: "client backend"},
 				}}})
 			}()
 			Eventually(blocker.entered).Should(BeClosed())
@@ -413,7 +413,7 @@ var _ = Describe("reloader", func() {
 			DeferCleanup(func() { _ = closeAudit() })
 			rl = newReloader("p", reopen)
 			engine.SetEventSink(audit.NewJSONSink(out))
-			src := &fakeSource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 1, State: "active"}, Duration: 2 * time.Second}}}
+			src := &fakeSource{queries: []client.Query{{ResourceBase: client.ResourceBase{PID: 1, State: "active"}, Duration: 2 * time.Second}}}
 
 			evaluate(context.Background(), engine, fetch(src))
 			rotated := path + ".1"
@@ -468,7 +468,7 @@ var _ = Describe("reloader", func() {
 			}
 			return &config.Config{DefaultProfile: "p", Profiles: map[string]config.Profile{"p": {Rules: rc}}}, nil
 		}
-		src := &fakeSource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 7, State: "active"}}}}
+		src := &fakeSource{queries: []client.Query{{ResourceBase: client.ResourceBase{PID: 7, State: "active"}}}}
 
 		ctx, cancel := context.WithCancel(context.Background())
 		var wg sync.WaitGroup

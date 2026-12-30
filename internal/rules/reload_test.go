@@ -8,7 +8,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -21,7 +21,7 @@ type blockingAction struct {
 	release chan struct{}
 }
 
-func (a *blockingAction) Execute(ctx context.Context, d db.Source, t db.Target) error {
+func (a *blockingAction) Execute(ctx context.Context, d client.Source, t client.Target) error {
 	a.once.Do(func() {
 		close(a.entered)
 		<-a.release
@@ -48,7 +48,7 @@ var _ = Describe("Engine.Reload", func() {
 		return r
 	}
 	userSnap := func(pid int) rules.Snapshot {
-		return rules.Snapshot{Queries: []db.Query{clientQuery(pid, "app_user", "web")}}
+		return rules.Snapshot{Queries: []client.Query{clientQuery(pid, "app_user", "web")}}
 	}
 
 	It("applies a safety that protects a role, and skips actions against it", func() {

@@ -13,8 +13,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/config"
-	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -63,16 +63,16 @@ func newStore(t *telemetry, max int) *rules.ViolationStore {
 // liveTxns is a LiveSet in which only the transaction targets of record (one
 // per pid) are live.
 func liveTxns(pids ...int) rules.LiveSet {
-	m := map[db.TargetKey]bool{}
+	m := map[client.TargetKey]bool{}
 	for _, pid := range pids {
-		m[db.BackendTarget(db.BackendID{PID: pid}).Key()] = true
+		m[client.BackendTarget(client.BackendID{PID: pid}).Key()] = true
 	}
 	return rules.LiveSet{Transactions: m}
 }
 
 func record(s *rules.ViolationStore, pid int, dry bool) uint64 {
 	id, act := s.RecordOrUpdate(rules.Violation{
-		RuleName: "kill", ResourceType: rules.ResourceTransaction, Target: db.BackendTarget(db.BackendID{PID: pid}),
+		RuleName: "kill", ResourceType: rules.ResourceTransaction, Target: client.BackendTarget(client.BackendID{PID: pid}),
 		ActionName: "terminate", Active: true, DryRun: dry,
 		Events: []rules.ViolationEvent{{Time: time.Now(), Kind: rules.EventDetected}},
 	}, 0)
@@ -176,8 +176,8 @@ var _ = Describe("telemetry", func() {
 			engine.SetEventSink(multiSink{tel})
 			tel.SetRules(engine.Rules())
 
-			src := &fakeSource{txns: []db.Transaction{
-				{ResourceBase: db.ResourceBase{PID: 7, State: "idle in transaction"}, XactDuration: 5 * time.Second},
+			src := &fakeSource{txns: []client.Transaction{
+				{ResourceBase: client.ResourceBase{PID: 7, State: "idle in transaction"}, XactDuration: 5 * time.Second},
 			}}
 			evaluate(context.Background(), engine, fetch(src))
 
@@ -222,7 +222,7 @@ var _ = Describe("telemetry", func() {
 		It("reports per-resource errors and row counts", func() {
 			engine := rules.NewEngine(nil, nil, rules.WithRetention(time.Minute, 10))
 			src := &fakeSource{
-				queries: []db.Query{{}, {}},
+				queries: []client.Query{{}, {}},
 				txnErr:  errors.New("x"),
 			}
 			res := evaluate(context.Background(), engine, fetch(src))

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fraser-isbester/tusk/internal/db"
-	"github.com/fraser-isbester/tusk/internal/db/dbtest"
-	"github.com/fraser-isbester/tusk/internal/snapshot"
+	"github.com/fraser-isbester/tusk/internal/client"
+	"github.com/fraser-isbester/tusk/internal/client/clienttest"
+	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
 func TestModeBasics(t *testing.T) {
@@ -187,14 +187,14 @@ func TestResolveAPIKeyAndScrubEnv(t *testing.T) {
 }
 
 type richFake struct {
-	*dbtest.Fake
-	lastExplainReq db.ExplainRequest
-	explainRes     *db.ExplainResult
+	*clienttest.Fake
+	lastExplainReq client.ExplainRequest
+	explainRes     *client.ExplainResult
 	explainErr     error
-	maint          *db.MaintenanceStatus
+	maint          *client.MaintenanceStatus
 }
 
-func (r *richFake) Explain(_ context.Context, req db.ExplainRequest) (*db.ExplainResult, error) {
+func (r *richFake) Explain(_ context.Context, req client.ExplainRequest) (*client.ExplainResult, error) {
 	r.lastExplainReq = req
 	if r.explainErr != nil {
 		return nil, r.explainErr
@@ -202,10 +202,10 @@ func (r *richFake) Explain(_ context.Context, req db.ExplainRequest) (*db.Explai
 	if r.explainRes != nil {
 		return r.explainRes, nil
 	}
-	return &db.ExplainResult{Plan: "Seq Scan on orders (cost=0.00..10.00 rows=100 width=8)"}, nil
+	return &client.ExplainResult{Plan: "Seq Scan on orders (cost=0.00..10.00 rows=100 width=8)"}, nil
 }
 
-func (r *richFake) GetMaintenance(context.Context) (*db.MaintenanceStatus, error) {
+func (r *richFake) GetMaintenance(context.Context) (*client.MaintenanceStatus, error) {
 	if r.maint != nil {
 		return r.maint, nil
 	}
@@ -214,21 +214,21 @@ func (r *richFake) GetMaintenance(context.Context) (*db.MaintenanceStatus, error
 
 func TestPostgresTools(t *testing.T) {
 	ctx := context.Background()
-	base := &dbtest.Fake{
-		Queries: []db.Query{
+	base := &clienttest.Fake{
+		Queries: []client.Query{
 			{
-				ResourceBase: db.ResourceBase{PID: 101, User: "app", State: "active"},
+				ResourceBase: client.ResourceBase{PID: 101, User: "app", State: "active"},
 				Duration:     5 * time.Second,
 				QueryText:    "SELECT * FROM orders WHERE status = 'open'",
 				BlockedBy:    100,
 			},
 			{
-				ResourceBase: db.ResourceBase{PID: 100, User: "app", State: "idle in transaction"},
+				ResourceBase: client.ResourceBase{PID: 100, User: "app", State: "idle in transaction"},
 				Duration:     12 * time.Second,
 				QueryText:    "UPDATE orders SET status = 'closed' WHERE id = 1",
 			},
 		},
-		Locks: []db.Lock{
+		Locks: []client.Lock{
 			{
 				BlockedPID:   101,
 				BlockingPID:  100,
@@ -241,15 +241,15 @@ func TestPostgresTools(t *testing.T) {
 	}
 	src := &richFake{
 		Fake: base,
-		maint: &db.MaintenanceStatus{
+		maint: &client.MaintenanceStatus{
 			FreezeMaxAge: 200_000_000,
-			Jobs: []db.MaintenanceJob{
+			Jobs: []client.MaintenanceJob{
 				{PID: 200, Kind: "vacuum", Table: "public.orders", Phase: "scanning heap", Wraparound: true},
 			},
-			Databases: []db.DatabaseAge{
+			Databases: []client.DatabaseAge{
 				{Name: "appdb", XIDAge: 150_000_000},
 			},
-			Tables: []db.TableMaintenance{
+			Tables: []client.TableMaintenance{
 				{Schema: "public", Name: "orders", Live: 1000, Dead: 5000, XIDAge: 120_000_000, FreezeMaxAge: 200_000_000},
 			},
 		},
@@ -312,10 +312,10 @@ func TestPostgresTools(t *testing.T) {
 		t.Fatalf("validate_cel_rule invalid case unexpected: out=%q err=%v", out, err)
 	}
 
-	// Also verify snapshot.Feed is preferred when populated.
+	// Also verify watch.Feed is preferred when populated.
 	feed := &hubFeed{}
-	feed.Publish(snapshot.Snapshot{
-		Queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 999, User: "snap", State: "active"}, QueryText: "SELECT 999"}},
+	feed.Publish(watch.Snapshot{
+		Queries: []client.Query{{ResourceBase: client.ResourceBase{PID: 999, User: "snap", State: "active"}, QueryText: "SELECT 999"}},
 	})
 	regWithFeed := NewPostgresTools(src, feed)
 	spec, _ = regWithFeed.Get("list_active_queries")
@@ -326,7 +326,7 @@ func TestPostgresTools(t *testing.T) {
 }
 
 type hubFeed struct {
-	snapshot.Hub
+	watch.Hub
 }
 
 func (*hubFeed) Refresh() {}
@@ -347,9 +347,9 @@ func (p *scriptedProvider) Complete(_ context.Context, _ ProviderRequest) (Provi
 
 func TestSessionOfflineAndApprovalFlows(t *testing.T) {
 	ctx := context.Background()
-	fake := &dbtest.Fake{
-		Queries: []db.Query{
-			{ResourceBase: db.ResourceBase{PID: 42, User: "demo", State: "active"}, Duration: 3 * time.Second, QueryText: "SELECT pg_sleep(3)"},
+	fake := &clienttest.Fake{
+		Queries: []client.Query{
+			{ResourceBase: client.ResourceBase{PID: 42, User: "demo", State: "active"}, Duration: 3 * time.Second, QueryText: "SELECT pg_sleep(3)"},
 		},
 	}
 

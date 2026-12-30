@@ -16,8 +16,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/config"
-	"github.com/fraser-isbester/tusk/internal/db"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -38,24 +38,24 @@ func (f *fakeSource) cur() rules.Snapshot {
 	return f.snaps[min(f.tick, len(f.snaps)-1)]
 }
 
-func (f *fakeSource) GetActiveQueries(context.Context) ([]db.Query, error) {
+func (f *fakeSource) GetActiveQueries(context.Context) ([]client.Query, error) {
 	if f.failWith != nil {
 		return nil, f.failWith
 	}
 	return f.cur().Queries, nil
 }
-func (f *fakeSource) GetTransactions(context.Context) ([]db.Transaction, error) {
+func (f *fakeSource) GetTransactions(context.Context) ([]client.Transaction, error) {
 	return f.cur().Transactions, nil
 }
-func (f *fakeSource) GetLocks(context.Context) ([]db.Lock, error) {
+func (f *fakeSource) GetLocks(context.Context) ([]client.Lock, error) {
 	l := f.cur().Locks
 	f.tick++ // last read of a sample
 	return l, nil
 }
 
-func idleTxn(pid int) db.Transaction {
-	return db.Transaction{
-		ResourceBase: db.ResourceBase{PID: pid, User: "app", App: "web", Database: "shop", State: "idle in transaction",
+func idleTxn(pid int) client.Transaction {
+	return client.Transaction{
+		ResourceBase: client.ResourceBase{PID: pid, User: "app", App: "web", Database: "shop", State: "idle in transaction",
 			BackendStart: time.Unix(1_700_000_000+int64(pid), 0)},
 		XactStart:    time.Unix(1_700_001_000+int64(pid), 0),
 		XactDuration: 3 * time.Minute,
@@ -167,7 +167,7 @@ profiles:
 	Context("one snapshot", func() {
 		BeforeEach(func() {
 			writeConfig(cfg)
-			src.snaps = []rules.Snapshot{{Transactions: []db.Transaction{idleTxn(41), idleTxn(42)}}}
+			src.snaps = []rules.Snapshot{{Transactions: []client.Transaction{idleTxn(41), idleTxn(42)}}}
 		})
 
 		It("exits 0 when rules match, and prints matches, action, cooldown and dry_run", func() {
@@ -304,9 +304,9 @@ profiles:
         when: "int(app) > 0"
         action: log
 `)
-			src.snaps = []rules.Snapshot{{Queries: []db.Query{
-				{ResourceBase: db.ResourceBase{PID: 7, App: "web"}},
-				{ResourceBase: db.ResourceBase{PID: 8, App: "12"}},
+			src.snaps = []rules.Snapshot{{Queries: []client.Query{
+				{ResourceBase: client.ResourceBase{PID: 7, App: "web"}},
+				{ResourceBase: client.ResourceBase{PID: 8, App: "12"}},
 			}}}
 			out, _, code := run("-P", "dev")
 			Expect(code).To(Equal(1))
@@ -364,10 +364,10 @@ profiles:
 			writeConfig(cfg)
 			// 4 samples (6s at 2s): 41 present in samples 0,1,3; 42 only in 2,3.
 			src.snaps = []rules.Snapshot{
-				{Transactions: []db.Transaction{idleTxn(41)}},
-				{Transactions: []db.Transaction{idleTxn(41)}},
-				{Transactions: []db.Transaction{idleTxn(42)}},
-				{Transactions: []db.Transaction{idleTxn(41), idleTxn(42)}},
+				{Transactions: []client.Transaction{idleTxn(41)}},
+				{Transactions: []client.Transaction{idleTxn(41)}},
+				{Transactions: []client.Transaction{idleTxn(42)}},
+				{Transactions: []client.Transaction{idleTxn(41), idleTxn(42)}},
 			}
 		})
 
@@ -431,13 +431,13 @@ profiles:
 // The test command must be incapable of signaling a backend. Types enforce it
 // (rulesTestDeps.open yields a rules.Source); this pins the source file too.
 var _ = Describe("tusk rules test safety", func() {
-	It("rules_test_cmd.go references no executor, engine, db package or signaling call", func() {
+	It("rules_test_cmd.go references no executor, engine, client package or signaling call", func() {
 		fset := token.NewFileSet()
 		f, err := parser.ParseFile(fset, "rules_test_cmd.go", nil, 0)
 		Expect(err).NotTo(HaveOccurred())
 
 		for _, imp := range f.Imports {
-			Expect(imp.Path.Value).NotTo(Equal(`"github.com/fraser-isbester/tusk/internal/db"`))
+			Expect(imp.Path.Value).NotTo(Equal(`"github.com/fraser-isbester/tusk/internal/client"`))
 			Expect(imp.Path.Value).NotTo(ContainSubstring("pgx"))
 		}
 		forbidden := []string{"Execute", "Executor", "NewEngine", "Engine", "TerminateBackend", "CancelQuery",

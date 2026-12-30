@@ -9,36 +9,36 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
-	"github.com/fraser-isbester/tusk/internal/snapshot"
+	"github.com/fraser-isbester/tusk/internal/watch"
 )
 
 // fakeSource is a test snapshotter returning canned data (and optional errors).
 // It is safe for concurrent use because the poller calls it from its own goroutine.
 type fakeSource struct {
 	mu       sync.Mutex
-	queries  []db.Query
-	txns     []db.Transaction
-	locks    []db.Lock
+	queries  []client.Query
+	txns     []client.Transaction
+	locks    []client.Lock
 	queryErr error
 	txnErr   error
 	lockErr  error
 	calls    int
 }
 
-func (f *fakeSource) GetActiveQueries(_ context.Context) ([]db.Query, error) {
+func (f *fakeSource) GetActiveQueries(_ context.Context) ([]client.Query, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 	return f.queries, f.queryErr
 }
-func (f *fakeSource) GetTransactions(_ context.Context) ([]db.Transaction, error) {
+func (f *fakeSource) GetTransactions(_ context.Context) ([]client.Transaction, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.txns, f.txnErr
 }
-func (f *fakeSource) GetLocks(_ context.Context) ([]db.Lock, error) {
+func (f *fakeSource) GetLocks(_ context.Context) ([]client.Lock, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.locks, f.lockErr
@@ -71,9 +71,9 @@ var _ = Describe("evaluate", func() {
 	})
 
 	It("records violations from the snapshot", func() {
-		snap := snapshot.Snapshot{
-			Queries: []db.Query{
-				{ResourceBase: db.ResourceBase{PID: 42, State: "active"}, Duration: 5 * time.Second},
+		snap := watch.Snapshot{
+			Queries: []client.Query{
+				{ResourceBase: client.ResourceBase{PID: 42, State: "active"}, Duration: 5 * time.Second},
 			},
 		}
 		evaluate(context.Background(), engine, snap)
@@ -85,10 +85,10 @@ var _ = Describe("evaluate", func() {
 	})
 
 	It("continues evaluating healthy resources when one fetch errored", func() {
-		snap := snapshot.Snapshot{
+		snap := watch.Snapshot{
 			QueriesErr: errors.New("connection reset"),
-			Transactions: []db.Transaction{
-				{ResourceBase: db.ResourceBase{PID: 10, State: "idle in transaction"}, XactDuration: 60 * time.Second},
+			Transactions: []client.Transaction{
+				{ResourceBase: client.ResourceBase{PID: 10, State: "idle in transaction"}, XactDuration: 60 * time.Second},
 			},
 		}
 		// Must not panic despite the query fetch error; the transaction still matches.
@@ -108,9 +108,9 @@ var _ = Describe("evaluate", func() {
 		Expect(err).NotTo(HaveOccurred())
 		engine.UpdateRules(built)
 		ctx := context.Background()
-		good := snapshot.Snapshot{
-			Queries:      []db.Query{{ResourceBase: db.ResourceBase{PID: 42, State: "active"}}},
-			Transactions: []db.Transaction{{ResourceBase: db.ResourceBase{PID: 10, State: "idle in transaction"}}},
+		good := watch.Snapshot{
+			Queries:      []client.Query{{ResourceBase: client.ResourceBase{PID: 42, State: "active"}}},
+			Transactions: []client.Transaction{{ResourceBase: client.ResourceBase{PID: 10, State: "idle in transaction"}}},
 		}
 		sent := []rules.EventKind{rules.EventDetected, rules.EventAction, rules.EventCooldown, rules.EventSent}
 		kinds := func() [][]rules.EventKind {
@@ -130,7 +130,7 @@ var _ = Describe("evaluate", func() {
 		Expect(kinds()).To(Equal([][]rules.EventKind{sent, sent}))
 
 		down := errors.New("connection reset")
-		res := evaluate(ctx, engine, snapshot.Snapshot{QueriesErr: down, TransactionsErr: down, LocksErr: down})
+		res := evaluate(ctx, engine, watch.Snapshot{QueriesErr: down, TransactionsErr: down, LocksErr: down})
 		Expect(res.failed()).To(ConsistOf("queries", "transactions", "locks"))
 		Expect(kinds()).To(Equal([][]rules.EventKind{sent, sent}))
 		Expect(engine.ViolatedPIDs()).To(SatisfyAll(HaveKey(42), HaveKey(10)))
@@ -138,7 +138,7 @@ var _ = Describe("evaluate", func() {
 		evaluate(ctx, engine, good)
 		Expect(kinds()).To(Equal([][]rules.EventKind{sent, sent}))
 
-		evaluate(ctx, engine, snapshot.Snapshot{Queries: []db.Query{}, Transactions: []db.Transaction{}, Locks: []db.Lock{}})
+		evaluate(ctx, engine, watch.Snapshot{Queries: []client.Query{}, Transactions: []client.Transaction{}, Locks: []client.Lock{}})
 		closed := []rules.EventKind{rules.EventDetected, rules.EventAction, rules.EventCooldown, rules.EventSent, rules.EventClosed}
 		Expect(kinds()).To(Equal([][]rules.EventKind{closed, closed}))
 	})
@@ -154,7 +154,7 @@ var _ = Describe("runDaemon", func() {
 	It("evaluates once immediately and returns when the context is canceled", func() {
 		engine.UpdateRules([]rules.Rule{mustRule("r", "query", "true", "log")})
 		src := &fakeSource{
-			queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 1, State: "active"}}},
+			queries: []client.Query{{ResourceBase: client.ResourceBase{PID: 1, State: "active"}}},
 		}
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -174,8 +174,8 @@ var _ = Describe("runDaemon", func() {
 		engine.UpdateRules([]rules.Rule{mustRule("long-tx", "transaction", "xact_duration > duration('30s')", "log")})
 		src := &fakeSource{
 			queryErr: errors.New("connection reset"),
-			txns: []db.Transaction{
-				{ResourceBase: db.ResourceBase{PID: 10, State: "idle in transaction"}, XactDuration: 60 * time.Second},
+			txns: []client.Transaction{
+				{ResourceBase: client.ResourceBase{PID: 10, State: "idle in transaction"}, XactDuration: 60 * time.Second},
 			},
 		}
 
@@ -192,6 +192,6 @@ var _ = Describe("runDaemon", func() {
 })
 
 // fetch reads one snapshot from src synchronously, as the poller would.
-func fetch(src snapshotter) snapshot.Snapshot {
-	return snapshot.Fetch(context.Background(), src, snapshot.DefaultFetchTimeout)
+func fetch(src snapshotter) watch.Snapshot {
+	return watch.Fetch(context.Background(), src, watch.DefaultFetchTimeout)
 }

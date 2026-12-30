@@ -14,7 +14,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/fraser-isbester/tusk/internal/audit"
-	"github.com/fraser-isbester/tusk/internal/db"
+	"github.com/fraser-isbester/tusk/internal/client"
 	"github.com/fraser-isbester/tusk/internal/rules"
 )
 
@@ -27,7 +27,7 @@ var _ = Describe("audit output", func() {
 		engine := rules.NewEngine(nil, nil, rules.WithRetention(5*time.Minute, 100), rules.WithDirectory(plainRoles{"app_user"}))
 		engine.UpdateRules([]rules.Rule{mustRule("slow-query", "query", "true", "cancel")})
 		engine.SetEventSink(audit.NewJSONSink(out))
-		src := &fakeSource{queries: []db.Query{{ResourceBase: db.ResourceBase{PID: 5, State: "active", BackendType: "client backend", User: "app_user"}}}}
+		src := &fakeSource{queries: []client.Query{{ResourceBase: client.ResourceBase{PID: 5, State: "active", BackendType: "client backend", User: "app_user"}}}}
 		evaluate(context.Background(), engine, fetch(src))
 		Expect(closeAudit()).To(Succeed())
 
