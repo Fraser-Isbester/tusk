@@ -11,11 +11,11 @@ unknown key is an error, so a typo in `readonly` cannot leave a profile writable
 
 | Key | Means | Default |
 | --- | --- | --- |
-| `default_profile` | The profile used without `-P` | |
+| `default_profile` | The profile used without `-P` | the only profile, else `default` |
 | `profiles` | Profiles by name | |
 
-`clipboard`, `explain`, `skin` and `aliases` can also be set here. A profile's own value wins, and
-aliases are combined.
+`clipboard`, `explain`, `skin` and `aliases` can also be set here. A profile's own value wins.
+Aliases are combined, and the profile's wins for a name set in both.
 
 ## Connection
 
@@ -29,7 +29,7 @@ aliases are combined.
 | `password` | The password. See [alternatives](../connect/#passwords) | |
 | `password_command` | A program and its arguments that print the password | |
 | `password_command_timeout` | How long it may take | `10s` |
-| `pgpass_host`, `pgpass_port` | Which `~/.pgpass` line a tunnel uses | , `5432` |
+| `pgpass_host`, `pgpass_port` | Which `~/.pgpass` line a tunnel uses. Only with `connect`, and `pgpass_port` needs `pgpass_host` | , `5432` |
 | `connect` | A [tunnel](#tunnels) | direct |
 
 ### Tunnels
@@ -85,23 +85,25 @@ described in [Notifications](../notifications/#settings).
 | `color` | Colour of the profile's name, such as `red` or `#ff8700` | |
 | `explain` | `off` removes the [`e` key](../explain/) | `on` |
 | `clipboard` | [How to copy](../interface/#copy): `auto`, `osc52`, `native` or `off` | `auto` |
-| `skin` | `default`, `dracula`, `nord`, `solarized-dark`, `monokai`, `high-contrast`, or a file | `default` |
-| `aliases` | Your own names for views, such as `ps: queries` | |
+| `skin` | `default`, `dracula`, `nord`, `solarized-dark`, `monokai`, `high-contrast`, or the path of a skin file | `default` |
+| `aliases` | Your own names for views, such as `ps: queries`. No spaces in a name. An alias wins over a built-in name | |
 
 Some views poll less often, and never faster than `refresh_interval`: databases and replication
 every 5 seconds; slow statements, roles and maintenance every 10; tables and indexes every 30.
 
-A skin file is YAML with any of `logo`, `label`, `value`, `header_bg`, `table_header`, `fg`, `border`,
+A skin file is YAML with any of `name`, `logo`, `label`, `value`, `header_bg`, `table_header`, `fg`, `border`,
 `border_active`, `accent`, `ok`, `warning`, `error`, `muted`, `selected_bg`, `selected_fg`, `badge_bg`
-and `badge_fg`. What you leave out comes from the default skin.
+and `badge_fg`. Each colour is a name such as `red` or `#RRGGBB`. What you leave out comes from the
+default skin. A skin that is not found or does not parse is ignored, and the default is used.
 
-`hotkeys` and `plugins` are accepted and checked, but do nothing yet.
+`hotkeys` and `plugins` are accepted and checked, but nothing runs them yet. Setting `plugins` only
+adds a `P` entry to the key hints.
 
 ## Environment
 
 | Variable | Means |
 | --- | --- |
-| `TUSK_CONFIG` | The configuration file, unless `--config` is given |
+| `TUSK_CONFIG` | The configuration file, unless `--config` is given. A file named either way must exist |
 | `DATABASE_URL` | The connection, when there is no configuration file |
 | `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `PGSSLMODE` | The same, after `DATABASE_URL` |
 | `PGPASSFILE`, `PGSERVICEFILE` | Other places for `~/.pgpass` and `~/.pg_service.conf` |
