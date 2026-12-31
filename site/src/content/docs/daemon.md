@@ -12,6 +12,9 @@ tuskd -P production
 
 The profile needs at least one rule. Run only one `tuskd` per database, because each instance acts independently.
 
+It reads the file named by `--config`, else by `TUSK_CONFIG`, else `~/.config/tusk/config.yaml`. Rules are
+evaluated every 2 seconds, which `--interval` changes. The [tuskd command](../tuskd/) page lists every option.
+
 ## systemd
 
 The `.deb` and `.rpm` packages install a `tuskd` service and a `tusk` user, and start nothing. The
@@ -36,7 +39,8 @@ docker run --rm \
 ```
 
 The image is for `amd64` and `arm64`, and is tagged `latest`, `<major>.<minor>` and by exact version. It
-runs as user 65532, who must be able to read the file. It has no `kubectl` or `ssh`, so it needs a database it can reach directly.
+runs as user 65532, who must be able to read the file. The image sets `TUSK_CONFIG` to
+`/etc/tusk/config.yaml`, so mount the file there. It has no `kubectl` or `ssh`, so it needs a database it can reach directly.
 
 For Kubernetes, start from
 [this Deployment](https://github.com/Fraser-Isbester/tusk/blob/main/examples/kubernetes/tuskd.yaml).
@@ -54,8 +58,13 @@ tuskd -P production --listen 127.0.0.1:9187
 | `/healthz` | `200` while the process is up |
 | `/readyz` | `200` while it can see the database, otherwise `503` and why |
 
-Use `/readyz` to detect a daemon that is running but cannot read the database. There is no TLS or authentication, so
-listen on localhost or a private address only.
+Use `/readyz` to detect a daemon that is running but cannot read the database. It answers `503` until the first
+evaluation has finished, when the last evaluation could not read something, and when the last good evaluation
+is older than three intervals (at least 10 seconds). With `--audit-required` it also answers `503` while the
+[audit log](../audit/#require-audit-records) is failing.
+
+Without `--listen`, nothing is served. There is no TLS or authentication, so listen on localhost or a private
+address only.
 
 `tuskd` logs to standard error. `--log-format json` makes that machine-readable. Rule events go
 to a separate [audit log](../audit/).

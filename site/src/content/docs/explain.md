@@ -18,7 +18,10 @@ tusk does not explain a statement when:
 - **It has placeholders** such as `$1` and the server is older than PostgreSQL 16. From 16 on you
   get the generic plan.
 - **It ran in another database.** Switch with `:db`.
-- **It is more than one statement**, or one that cannot be explained.
+- **It is more than one statement**, or one that cannot be explained. tusk plans `SELECT`, `INSERT`,
+  `UPDATE`, `DELETE`, `MERGE`, `VALUES` and `TABLE` statements.
+- **The server hides the text.** tusk's role needs `pg_read_all_stats` or `pg_monitor` to see the
+  statements of other users.
 
 ## Security
 
@@ -38,6 +41,8 @@ profiles:
   untrusted:
     explain: off
 ```
+
+Set `explain: off` at the top level of the file to make it the default for every profile.
 
 `readonly` does not change any of this.
 

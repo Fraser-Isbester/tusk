@@ -28,7 +28,8 @@ profiles:
 ```
 
 A webhook URL is a credential, so prefer `url_env` to `url`. tusk never logs URLs or headers. Only
-`tuskd` sends notifications; the terminal interface does not.
+`tuskd` sends notifications; the terminal interface does not. A rule that lists a notifier the profile does
+not define is a configuration error.
 
 ## Events
 
@@ -51,15 +52,15 @@ A webhook URL is a credential, so prefer `url_env` to `url`. tusk never logs URL
 | `timeout` | Limit for one attempt, at most `1m` | `5s` |
 | `min_interval` | Least time between `detected`, `closed` and `dry_run` messages | `0` (no limit) |
 | `dedupe` | How long to suppress repeats of one event for one violation. `0` sends them all | `60s` |
-| `allow_insecure` | Allow plain `http` to other machines | `false` |
+| `allow_insecure` | Allow plain `http` to other machines. `http` to localhost is always allowed | `false` |
 
 ## Message format
 
-Slack gets one line: the rule, the action and its result, the session, and the start of the query. Query
-text is escaped, so it cannot mention people or insert links.
+Slack gets one line: the rule, the action and its result, the profile, the session, and the first 200
+characters of the query. Query text is escaped, so it cannot mention people or insert links.
 
-A webhook gets a `POST` with the [audit record](../audit/#records) of the event, plus `schema`
-(currently `1`), `profile` and `tuskd` (the daemon's version).
+A webhook gets a JSON `POST` with the fields of the [audit record](../audit/#records) of the event, plus
+`schema` (currently `1`), `profile` and `tuskd` (the daemon's version), all in one object.
 
 ## Delivery
 

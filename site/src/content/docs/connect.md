@@ -4,7 +4,8 @@ description: Passwords, tokens, tunnels, read-only profiles and role privileges.
 ---
 
 A profile says how to reach one database. Give it a `url`, or separate `host`, `port`, `user`,
-`database` and `sslmode` fields. Every key is in the [configuration reference](../config/).
+`database` and `sslmode` fields. A `url` is used as written, and the separate fields are then
+ignored. Every key is in the [configuration reference](../config/).
 
 ## Passwords
 
@@ -63,8 +64,12 @@ profiles:
     pgpass_host: db.internal
 ```
 
-`service: prod` reads an entry from `~/.pg_service.conf`. Fields on the profile win over the
-service's. `service` and `url` cannot be combined.
+`pgpass_port` is `5432` unless you set it. `pgpass_host` is not used when the profile has a
+`password` or `PGPASSWORD` is set.
+
+`service: prod` reads an entry from `~/.pg_service.conf`, or the file `PGSERVICEFILE` names. Fields on
+the profile win over the service's, and the profile's usual defaults for port, user, database and
+`sslmode` are not applied. `service` and `url` cannot be combined.
 
 ## Tunnels
 
@@ -109,7 +114,7 @@ The tunnel supplies the host and port. The profile supplies the rest.
 :::caution
 A configuration with `password_command` or `via: exec` runs programs as you. tusk refuses to load one
 unless you or root own the file and its directory, and nobody else can write to them. The error
-prints the `chmod` that fixes it. Windows is not checked.
+prints the `chmod` or `chown` that fixes it. Windows is not checked.
 :::
 
 ## Read-only

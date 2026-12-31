@@ -33,7 +33,7 @@ go install github.com/fraser-isbester/tusk/cmd/tuskd@latest
 tusk --demo
 ```
 
-The demo runs the full interface against a simulated server. It makes no connections and reads no
+`tusk demo` does the same. The demo runs the full interface against a simulated server. It makes no connections and reads no
 configuration. In the simulation, an idle transaction holds locks that three sessions are waiting for:
 
 1. Type `:blocking` and press `Enter`. The session at the top of the tree holds the locks.
@@ -69,6 +69,13 @@ profiles:
 ```sh
 tusk -P production
 ```
+
+| Flag | Does |
+| --- | --- |
+| `-P`, `--profile` | Use a named profile |
+| `--config` | Read another configuration file. `TUSK_CONFIG` does the same |
+| `--readonly` | Never cancel or terminate. Rule actions become dry runs |
+| `--refresh` | Set the refresh interval. The default is `2s` and the minimum `500ms` |
 
 [Connections](../connect/) covers passwords, tunnels and cloud databases.
 

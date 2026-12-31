@@ -72,4 +72,6 @@ cooldown. `--format json` prints the findings as [one document](../rule-referenc
 A match opens a **violation**, which stays open until the condition stops being true. Its history
 shows when it was found, what was done, and why something was skipped. Open one from `:violations`,
 or see it in the activity pane of any query or transaction. `Enter` on it there fires the rule's action
-by hand, after asking. This also runs the action of a dry-run rule.
+by hand. `cancel` and `terminate` ask first, as the `c` and `t` keys do. This also runs the action of a dry-run rule. The
+[guards](../safety/#guards) are checked before anything is sent, and the rate limits do not apply. A
+[read-only profile](../connect/#read-only) refuses it.
