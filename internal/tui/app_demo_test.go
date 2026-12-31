@@ -153,7 +153,8 @@ var _ = Describe("the demo", func() {
 			w.onUI(func() { has = w.a.pages.HasPage("message-detail") })
 			return has
 		}).Should(BeTrue())
-		Expect(w.text()).To(ContainSubstring("Not available"))
+		// The page exists before the screen is redrawn, so wait for the draw.
+		Eventually(w.text).Should(ContainSubstring("Not available"))
 	})
 })
 
